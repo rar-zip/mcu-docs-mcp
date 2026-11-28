@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcu-docs-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "Line-level MCU manual locator with interactive MCP App viewer, CMSIS-SVD/Pin AF lookup, silicon timing calculators, and CubeMX .ioc / Keil .uvprojx semantic diff & auditor."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -34,7 +34,9 @@ dev = [
 
 [project.scripts]
 mcu-docs = "mcu_docs_mcp.cli:main"
+mcu-docs-zh = "mcu_docs_mcp.cli:main_zh"
 mcu-docs-mcp = "mcu_docs_mcp.mcp_server:main"
+mcu-docs-mcp-zh = "mcu_docs_mcp.mcp_server:main_zh"
 
 [project.urls]
 Homepage = "https://github.com/rar-zip/mcu-docs-mcp"

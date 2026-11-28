@@ -7,7 +7,9 @@
 
 **Line-Level MCU PDF Manual Locator + Interactive MCP App Viewer + CMSIS-SVD / Pin AF / Silicon Calculators + CubeMX `.ioc` & Keil `.uvprojx` Semantic Diff & Hardware Auditor**
 
-[简体中文文档](./README.zh-CN.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
+> **中文用户**: 原生支持 **简体中文版**（含中文 PDF 全文检索引擎、中文硬件审计/Diff 报告、阅读器 `中/EN` 切换及开箱即用 `mcu-docs-mcp-zh` / `mcu-docs-zh` 命令）👉 [查看完整简体中文文档](./README.zh-CN.md)
+
+[简体中文版文档 (Chinese Edition)](./README.zh-CN.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
 
 ---
 
@@ -36,6 +38,8 @@ Yet existing embedded AI tools suffer from three structural gaps:
 
 ```bash
 uvx --from git+https://github.com/rar-zip/mcu-docs-mcp mcu-docs-mcp
+# Or launch in Simplified Chinese mode:
+uvx --from git+https://github.com/rar-zip/mcu-docs-mcp mcu-docs-mcp-zh
 ```
 
 ### Option B: Local Install (`pip`)

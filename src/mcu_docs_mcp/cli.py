@@ -11,6 +11,7 @@ import sys
 from .auditor import audit_project
 from .calculators import calc_can_bittiming, calc_tim_deadtime, calc_tim_pwm, calc_uart_baud
 from .fetcher import fetch_stm32_open_data
+from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
 from .mcp_server import main as serve_main
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
@@ -93,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mcu-docs", description="STM32/MCU Docs Locator, Calculators & CubeMX/Keil Diff CLI")
     parser.add_argument("--data-dir", default=None, help="SQLite index data directory")
     parser.add_argument("--demo-dir", default=None, help="Demo dataset directory")
+    parser.add_argument("--lang", choices=["auto", "zh", "en"], default=None, help="Output language (zh/en/auto)")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_idx = sub.add_parser("index", help="Index a PDF manual into SQLite FTS5 line-bbox index")
@@ -153,6 +155,8 @@ def main(argv: list[str] | None = None) -> int:
             serve_args.extend(["--data-dir", args.data_dir])
         if args.demo_dir:
             serve_args.extend(["--demo-dir", args.demo_dir])
+        if args.lang:
+            serve_args.extend(["--lang", args.lang])
         serve_main(serve_args)
         return 0
 
@@ -191,13 +195,18 @@ def main(argv: list[str] | None = None) -> int:
         after_ioc = None
         if args.ioc_before and args.ioc_after:
             after_ioc = parse_ioc_file(args.ioc_after)
-            ioc_d = diff_ioc(parse_ioc_file(args.ioc_before), after_ioc)
+            ioc_d = diff_ioc(parse_ioc_file(args.ioc_before), after_ioc, lang=args.lang)
         if args.uvprojx_before and args.uvprojx_after:
-            uv_d = diff_uvprojx(parse_uvprojx_file(args.uvprojx_before), parse_uvprojx_file(args.uvprojx_after), after_ioc=after_ioc)
+            uv_d = diff_uvprojx(
+                parse_uvprojx_file(args.uvprojx_before),
+                parse_uvprojx_file(args.uvprojx_after),
+                after_ioc=after_ioc,
+                lang=args.lang,
+            )
         if args.json:
             print(json.dumps({"ioc_diff": ioc_d, "uvprojx_diff": uv_d}, indent=2, ensure_ascii=False))
         else:
-            print(format_diff_markdown(ioc_d, uv_d))
+            print(format_diff_markdown(ioc_d, uv_d, lang=args.lang))
         return 0
 
     reg = WorkspaceRegistry(data_dir=args.data_dir, demo_dir=args.demo_dir)
@@ -221,20 +230,28 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "audit":
+            eff_lang = resolve_lang(args.lang)
             report = audit_project(
                 ioc_path=args.ioc_path,
                 uvprojx_path=args.uvprojx,
                 svd_db=reg.svd_db,
                 pin_db=reg.pin_db,
                 manual_index=reg.index,
+                lang=eff_lang,
             )
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
             else:
-                print(
-                    f"MCU: {report['mcu'].get('user_name')} | Findings: {report['finding_count']} "
-                    f"(CRITICAL: {report['critical_count']})"
-                )
+                if eff_lang == "zh":
+                    print(
+                        f"芯片型号: {report['mcu'].get('user_name')} | 审计告警: {report['finding_count']} 项"
+                        f" (严重 CRITICAL: {report['critical_count']} 项)"
+                    )
+                else:
+                    print(
+                        f"MCU: {report['mcu'].get('user_name')} | Findings: {report['finding_count']} "
+                        f"(CRITICAL: {report['critical_count']})"
+                    )
                 for idx, f in enumerate(report["findings"], start=1):
                     c_str = f" {f['citation']['citation']}" if f.get("citation") else ""
                     print(f"  {idx}. [{f['severity']}] {f['title']}{c_str}")
@@ -244,6 +261,14 @@ def main(argv: list[str] | None = None) -> int:
         reg.close()
 
     return 1
+
+
+def main_zh(argv: list[str] | None = None) -> int:
+    """Zero-config Simplified Chinese CLI entrypoint (`mcu-docs-zh`)."""
+    import os
+
+    os.environ.setdefault("MCU_DOCS_LANG", "zh")
+    return main(argv)
 
 
 if __name__ == "__main__":

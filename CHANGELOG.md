@@ -2,6 +2,16 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.2.0] - 2026-11-28
+
+### Added
+- **Full Bilingual (`zh-CN` / `en`) Adaptive Support (`i18n.py`)**:
+  - Automatic language detection via `--lang zh|en|auto`, `MCU_DOCS_LANG`, CJK query auto-detection, or host UI locale, plus zero-config Chinese entrypoints `mcu-docs-zh` and `mcu-docs-mcp-zh`.
+  - **Native CJK PDF Full-Text Indexing (`pdf_index.py`)**: Automatic CJK character segmentation inside SQLite FTS5 (`PRAGMA user_version = 2`) with multi-character Chinese phrase re-ranking, enabling instant search across Chinese MCU Reference Manuals without external tokenizers.
+  - **Bilingual MCP App Manual Viewer (`viewer.ts`)**: Localized Chinese/English UI, `中/EN` live toolbar switcher, and localized `Ask AI` / `Attach Context` prompts.
+  - **Bilingual Semantic Diff & Hardware Auditor (`semantic_diff.py`, `auditor.py`)**: Localized Chinese PR diff tables, derived clock/CAN drift warnings, and audit reports.
+  - **Chinese Showcase Assets**: Added `RM0090_STM32F407_ZH_Excerpt.pdf`, `docs/assets/hero-demo-zh.gif`, and `docs/assets/pr-diff-preview-zh.svg`.
+
 ## [0.1.0] - 2026-11-28
 
 ### Added

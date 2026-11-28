@@ -19,6 +19,7 @@ from .calculators import (
     calc_uart_baud,
 )
 from .fetcher import fetch_stm32_open_data
+from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
 from .pin_af import PinDatabase
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
@@ -50,9 +51,15 @@ def _load_viewer_html(explicit_path: str | None = None) -> str:
 class McpDocsServer:
     """Stateful MCP server exposing line-level PDF viewer, SVD, Pin AF, calculators, and .ioc diff/audit."""
 
-    def __init__(self, registry: WorkspaceRegistry, viewer_html_path: str | None = None) -> None:
+    def __init__(
+        self,
+        registry: WorkspaceRegistry,
+        viewer_html_path: str | None = None,
+        default_lang: str | None = None,
+    ) -> None:
         self.registry = registry
         self.viewer_html_path = viewer_html_path
+        self.default_lang = default_lang
 
     def _doc_summaries(self) -> list[dict]:
         return [
@@ -70,10 +77,12 @@ class McpDocsServer:
         banner_subtitle: str = "",
         banner_severity: str = "INFO",
         query: str = "",
+        lang: str | None = None,
     ) -> dict | None:
         docs = self._doc_summaries()
         if not docs:
             return None
+        eff_lang = resolve_lang(lang or self.default_lang, query_hint=query)
         target_doc = doc_id if doc_id and any(d["doc_id"] == doc_id for d in docs) else docs[0]["doc_id"]
         rendered = self.registry.index.render_page(
             doc_id=target_doc,
@@ -82,6 +91,7 @@ class McpDocsServer:
             dpi=125,
         )
         rendered["docs"] = docs
+        rendered["lang"] = eff_lang
         if hits is not None:
             rendered["hits"] = hits
         if banner_title:
@@ -230,6 +240,7 @@ class McpDocsServer:
             },
         }
         app_only_meta = {"ui": {"visibility": ["app"]}}
+        lang_prop = {"type": "string", "enum": ["auto", "zh", "en"], "description": "Output & viewer UI language ('zh' for Simplified Chinese, 'en' for English, 'auto' to detect)."}
 
         return [
             {
@@ -244,6 +255,7 @@ class McpDocsServer:
                         "line_start": {"type": "integer", "description": "First visual line number to highlight."},
                         "line_end": {"type": "integer", "description": "Last visual line number to highlight."},
                         "query": {"type": "string", "description": "Optional search query to jump directly to the best matching line."},
+                        "lang": lang_prop,
                     },
                 },
                 "_meta": pane_meta,
@@ -255,9 +267,10 @@ class McpDocsServer:
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "query": {"type": "string", "description": "Register name, bitfield, peripheral, or errata keywords (e.g. 'TIMx_BDTR DTG', 'SPI TXE BSY NSS', 'I2C1 BUSY')."},
+                        "query": {"type": "string", "description": "Register name, bitfield, peripheral, or errata keywords (e.g. 'TIMx_BDTR DTG', '死区时间', 'I2C1 BUSY')."},
                         "doc_id": {"type": "string", "description": "Optional document ID filter."},
                         "limit": {"type": "integer", "description": "Max hits to return (default 5).", "default": 5},
+                        "lang": lang_prop,
                     },
                     "required": ["query"],
                 },
@@ -287,6 +300,7 @@ class McpDocsServer:
                         "query": {"type": "string", "description": "Register or bitfield query, e.g. 'TIM1_BDTR', 'SPI1_SR', 'CAN1_BTR'."},
                         "peripheral": {"type": "string", "description": "Optional peripheral name filter, e.g. 'TIM1'."},
                         "decode_hex": {"type": "string", "description": "Optional 32-bit hex/int register value to decode bit-by-bit (e.g. '0x00008C22')."},
+                        "lang": lang_prop,
                     },
                     "required": ["query"],
                 },
@@ -340,6 +354,7 @@ class McpDocsServer:
                         "ioc_after": {"type": "string", "description": "Path to updated .ioc file."},
                         "uvprojx_before": {"type": "string", "description": "Optional path to baseline .uvprojx file."},
                         "uvprojx_after": {"type": "string", "description": "Optional path to updated .uvprojx file."},
+                        "lang": lang_prop,
                     },
                 },
             },
@@ -352,6 +367,7 @@ class McpDocsServer:
                     "properties": {
                         "ioc_path": {"type": "string", "description": "Path to CubeMX .ioc file."},
                         "uvprojx_path": {"type": "string", "description": "Optional path to Keil .uvprojx file."},
+                        "lang": lang_prop,
                     },
                     "required": ["ioc_path"],
                 },
@@ -386,6 +402,7 @@ class McpDocsServer:
                         "doc_id": {"type": "string"},
                         "page": {"type": "integer"},
                         "highlight_lines": {"type": "array", "items": {"type": "integer"}},
+                        "lang": lang_prop,
                     },
                     "required": ["doc_id", "page"],
                 },
@@ -400,6 +417,7 @@ class McpDocsServer:
                     "properties": {
                         "query": {"type": "string"},
                         "doc_id": {"type": ["string", "null"]},
+                        "lang": lang_prop,
                     },
                     "required": ["query"],
                 },
@@ -409,6 +427,8 @@ class McpDocsServer:
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self.registry.ensure_bootstrapped()
+        eff_lang = resolve_lang(args.get("lang") or self.default_lang, query_hint=str(args.get("query") or ""))
+        zh = eff_lang == "zh"
 
         if name == "open_manual_viewer":
             query = str(args.get("query") or "").strip()
@@ -427,12 +447,18 @@ class McpDocsServer:
                     doc_id = top.doc_id
                     page = top.page
                     hl_lines = list(range(top.line_no, top.line_end + 1))
-                    banner_title = f"Located {top.citation}"
+                    banner_title = f"已定位 {top.citation}" if zh else f"Located {top.citation}"
                     banner_sub = top.text
             elif args.get("line_start"):
                 ls = int(args["line_start"])
                 le = int(args.get("line_end") or ls)
                 hl_lines = list(range(ls, le + 1))
+            elif zh and not doc_id:
+                # Prefer Chinese excerpt when opening default viewer in Chinese mode
+                docs = self._doc_summaries()
+                zh_doc = next((d["doc_id"] for d in docs if "ZH" in d["doc_id"].upper()), None)
+                if zh_doc:
+                    doc_id = zh_doc
 
             viewer = self._build_viewer_state(
                 doc_id=doc_id,
@@ -442,12 +468,15 @@ class McpDocsServer:
                 banner_title=banner_title,
                 banner_subtitle=banner_sub,
                 query=query,
+                lang=eff_lang,
             )
             if viewer is None:
-                return {"content": [{"type": "text", "text": "No PDF manuals indexed yet. Call index_pdf_manual first."}]}
+                msg = "尚未索引任何 PDF 手册，请先调用 index_pdf_manual。" if zh else "No PDF manuals indexed yet. Call index_pdf_manual first."
+                return {"content": [{"type": "text", "text": msg}]}
             text_summary = (
-                f"Opened {viewer['doc_id']} Page {viewer['page']}/{viewer['page_count']}."
-                + (f" Highlighted lines {hl_lines}." if hl_lines else "")
+                (f"已打开 {viewer['doc_id']} 第 {viewer['page']}/{viewer['page_count']} 页。" + (f" 已高亮行 {hl_lines}。" if hl_lines else ""))
+                if zh
+                else (f"Opened {viewer['doc_id']} Page {viewer['page']}/{viewer['page_count']}." + (f" Highlighted lines {hl_lines}." if hl_lines else ""))
             )
             return {"content": [{"type": "text", "text": text_summary}], "structuredContent": {"viewer_state": viewer}}
 
@@ -458,8 +487,9 @@ class McpDocsServer:
             hits = self.registry.index.search(query, doc_id=doc_id, limit=limit)
             hits_data = [h.to_dict() for h in hits]
             if not hits:
+                msg = f"未在手册中找到与 '{query}' 匹配的内容。" if zh else f"No manual matches found for '{query}'."
                 return {
-                    "content": [{"type": "text", "text": f"No manual matches found for '{query}'."}],
+                    "content": [{"type": "text", "text": msg}],
                     "structuredContent": {"hits": []},
                 }
 
@@ -469,14 +499,17 @@ class McpDocsServer:
                 page=top.page,
                 highlight_lines=list(range(top.line_no, top.line_end + 1)),
                 hits=hits_data,
-                banner_title=f"Top Hit {top.citation}",
+                banner_title=f"最佳匹配 {top.citation}" if zh else f"Top Hit {top.citation}",
                 banner_subtitle=top.text,
                 query=query,
+                lang=eff_lang,
             )
-            lines_out = [f"Found {len(hits)} hit(s) for `{query}`:"]
+            header = f"共找到 {len(hits)} 条与 `{query}` 匹配的手册原文：" if zh else f"Found {len(hits)} hit(s) for `{query}`:"
+            lines_out = [header]
             for idx, h in enumerate(hits, start=1):
                 ctx = " | ".join(f"L{c['line_no']}: {c['text']}" for c in h.context_lines)
-                lines_out.append(f"{idx}. {h.citation} {h.text}\n   Context: {ctx}")
+                ctx_lbl = "上下文" if zh else "Context"
+                lines_out.append(f"{idx}. {h.citation} {h.text}\n   {ctx_lbl}: {ctx}")
             return {
                 "content": [{"type": "text", "text": "\n".join(lines_out)}],
                 "structuredContent": {"hits": hits_data, "viewer_state": viewer},
@@ -561,12 +594,12 @@ class McpDocsServer:
             if args.get("ioc_before") and args.get("ioc_after"):
                 b_ioc = parse_ioc_file(args["ioc_before"])
                 after_ioc = parse_ioc_file(args["ioc_after"])
-                ioc_d = diff_ioc(b_ioc, after_ioc)
+                ioc_d = diff_ioc(b_ioc, after_ioc, lang=eff_lang)
             if args.get("uvprojx_before") and args.get("uvprojx_after"):
                 b_uv = parse_uvprojx_file(args["uvprojx_before"])
                 a_uv = parse_uvprojx_file(args["uvprojx_after"])
-                uv_d = diff_uvprojx(b_uv, a_uv, after_ioc=after_ioc)
-            md = format_diff_markdown(ioc_d, uv_d)
+                uv_d = diff_uvprojx(b_uv, a_uv, after_ioc=after_ioc, lang=eff_lang)
+            md = format_diff_markdown(ioc_d, uv_d, lang=eff_lang)
             return {"content": [{"type": "text", "text": md}], "structuredContent": {"ioc_diff": ioc_d, "uvprojx_diff": uv_d, "markdown": md}}
 
         if name == "audit_project":
@@ -576,6 +609,7 @@ class McpDocsServer:
                 svd_db=self.registry.svd_db,
                 pin_db=self.registry.pin_db,
                 manual_index=self.registry.index,
+                lang=eff_lang,
             )
             viewer = None
             cite = report.get("primary_citation")
@@ -584,14 +618,21 @@ class McpDocsServer:
                     doc_id=cite["doc_id"],
                     page=cite["page"],
                     highlight_lines=list(range(cite["line_no"], cite["line_end"] + 1)),
-                    banner_title=f"Audit Finding: {report['findings'][0]['title']}",
+                    banner_title=(
+                        f"审计命中: {report['findings'][0]['title']}"
+                        if zh
+                        else f"Audit Finding: {report['findings'][0]['title']}"
+                    ),
                     banner_subtitle=cite["citation"],
                     banner_severity=report["findings"][0]["severity"],
+                    lang=eff_lang,
                 )
-            lines_txt = [
-                f"Hardware Audit for {report['mcu'].get('user_name') or report['ioc_file']}: "
-                f"{report['finding_count']} finding(s) ({report['critical_count']} CRITICAL)"
-            ]
+            hdr = (
+                f"{report['mcu'].get('user_name') or report['ioc_file']} 硬件审计报告：共 {report['finding_count']} 项告警（严重 CRITICAL：{report['critical_count']} 项）"
+                if zh
+                else f"Hardware Audit for {report['mcu'].get('user_name') or report['ioc_file']}: {report['finding_count']} finding(s) ({report['critical_count']} CRITICAL)"
+            )
+            lines_txt = [hdr]
             for idx, f in enumerate(report["findings"], start=1):
                 c_str = f" {f['citation']['citation']}" if f.get("citation") else ""
                 lines_txt.append(f"{idx}. [{f['severity']}] {f['title']}{c_str}\n   {f['detail']}")
@@ -620,6 +661,7 @@ class McpDocsServer:
                 doc_id=args["doc_id"],
                 page=int(args["page"]),
                 highlight_lines=[int(x) for x in (args.get("highlight_lines") or [])],
+                lang=eff_lang,
             )
             return {
                 "content": [{"type": "text", "text": f"Rendered {args['doc_id']} page {args['page']}"}],
@@ -637,17 +679,19 @@ class McpDocsServer:
                     page=top.page,
                     highlight_lines=[top.line_no],
                     hits=hits_data,
-                    banner_title=f"Located {top.citation}",
+                    banner_title=f"已定位 {top.citation}" if zh else f"Located {top.citation}",
                     banner_subtitle=top.text,
                     query=query,
+                    lang=eff_lang,
                 )
             else:
                 viewer = self._build_viewer_state(
                     doc_id=args.get("doc_id"),
                     page=1,
                     hits=[],
-                    banner_title=f"No hits for '{query}'",
+                    banner_title=f"未找到 '{query}'" if zh else f"No hits for '{query}'",
                     query=query,
+                    lang=eff_lang,
                 )
             return {
                 "content": [{"type": "text", "text": f"Found {len(hits_data)} hits"}],
@@ -689,6 +733,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--docs-dir", default=None, help="Explicit manual PDF directory")
     parser.add_argument("--demo-dir", default=None, help="Optional demo dataset directory")
     parser.add_argument("--viewer-html", default=None, help="Override path to viewer.html for live UI dev")
+    parser.add_argument("--lang", choices=["auto", "zh", "en"], default=None, help="Default UI/output language")
     args = parser.parse_args(argv)
 
     registry = WorkspaceRegistry(
@@ -697,11 +742,17 @@ def main(argv: list[str] | None = None) -> None:
         docs_dir=args.docs_dir,
         demo_dir=args.demo_dir,
     )
-    server = McpDocsServer(registry=registry, viewer_html_path=args.viewer_html)
+    server = McpDocsServer(registry=registry, viewer_html_path=args.viewer_html, default_lang=args.lang)
     try:
         run_stdio_server(server)
     finally:
         registry.close()
+
+
+def main_zh(argv: list[str] | None = None) -> None:
+    """Zero-config Simplified Chinese entrypoint (`mcu-docs-mcp-zh`)."""
+    os.environ.setdefault("MCU_DOCS_LANG", "zh")
+    main(argv)
 
 
 if __name__ == "__main__":

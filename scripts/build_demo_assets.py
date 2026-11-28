@@ -799,12 +799,129 @@ NVIC.TIM1_UP_TIM10_IRQn=true:1:0
     )
 
 
+def build_rm0090_zh_pdf(out_path: Path) -> None:
+    """Generate a crisp 4-page Chinese STM32F407 Reference Manual excerpt using PyMuPDF built-in CJK font."""
+    doc = pymupdf.open()
+    total = 4
+    toc = []
+
+    # Page 1: 第 6 章 复位和时钟控制 (RCC)
+    p1 = doc.new_page(width=595, height=842)
+    _header_footer(p1, "RM0090 中文节选", "STM32F407 参考手册", 1, total)
+    toc.append([1, "6 复位和时钟控制 (RCC)", 1, 68])
+    toc.append([2, "6.2 总线时钟频率上限与定时器倍频规则", 1, 114])
+    p1.insert_text((48, 82), "6 复位和时钟控制 (RCC)", fontsize=15, fontname="china-ss", color=(0.08, 0.14, 0.28))
+    p1.insert_text((48, 118), "6.2 总线时钟频率上限与定时器倍频规则", fontsize=12, fontname="china-ss", color=(0.12, 0.22, 0.42))
+    lines_p1 = [
+        "系统主频 SYSCLK 最大频率：168 MHz（VOS = 1 模式下）。",
+        "AHB 总线 (HCLK) 最大频率：168 MHz。",
+        "APB1 低速外设总线 (PCLK1) 最大频率：42 MHz（严禁超过 42 MHz）。",
+        "APB2 高速外设总线 (PCLK2) 最大频率：84 MHz。",
+        "定时器时钟倍频规则：若 APBx 分频系数为 1，则 TIMxCLK = PCLKx；否则 TIMxCLK = 2 * PCLKx。",
+        "因此在 SYSCLK=168 MHz、APB1=/4 (42 MHz)、APB2=/2 (84 MHz) 时：",
+        "  - APB1 定时器 (TIM2..TIM7) 实际输入时钟为 84 MHz。",
+        "  - APB2 高级定时器 (TIM1, TIM8) 实际输入时钟为 168 MHz（CKD=00 时 t_DTS = 5.9524 ns）。",
+        "警告：Keil 工程预处理宏 HSE_VALUE 必须与 CubeMX 中的 RCC.HSE_VALUE 严格保持一致！",
+    ]
+    y = 148
+    for ln in lines_p1:
+        p1.insert_text((48, y), ln, fontsize=9.8, fontname="china-ss", color=(0.12, 0.14, 0.18))
+        y += 19
+
+    # Page 2: 17.3.11 互补输出与死区时间插入
+    p2 = doc.new_page(width=595, height=842)
+    _header_footer(p2, "RM0090 中文节选", "高级控制定时器 (TIM1/TIM8)", 2, total)
+    toc.append([1, "17 高级控制定时器 (TIM1 和 TIM8)", 2, 68])
+    toc.append([2, "17.3.11 互补输出与死区时间插入", 2, 108])
+    p2.insert_text((48, 82), "17 高级控制定时器 (TIM1 和 TIM8)", fontsize=15, fontname="china-ss", color=(0.08, 0.14, 0.28))
+    p2.insert_text((48, 112), "17.3.11 互补输出与死区时间插入", fontsize=12, fontname="china-ss", color=(0.12, 0.22, 0.42))
+    lines_p2 = [
+        "TIM1 和 TIM8 可输出带硬件死区的互补通道 OCx 与 OCxN，用于驱动半桥或三相电机逆变器。",
+        "为防止高侧与低侧 MOSFET 开关瞬间同时导通造成直通炸管，硬件死区生成器会延迟上升沿 t_DTG。",
+        "安全警告：启用 CHx 与 CHxN 互补输出时若将 TIM1_BDTR.DTG[7:0] 设为 0，极易引发直通短路！",
+        "死区时间基准周期 t_DTS 由内部定时器时钟 f_CK_INT 与 TIMx_CR1.CKD[1:0] 共同决定：",
+        "  - CKD[1:0] = 00 -> t_DTS = t_CK_INT（168 MHz 下约为 5.9524 ns）",
+        "  - CKD[1:0] = 01 -> t_DTS = 2 * t_CK_INT",
+        "  - CKD[1:0] = 10 -> t_DTS = 4 * t_CK_INT",
+    ]
+    y = 140
+    for ln in lines_p2:
+        p2.insert_text((48, y), ln, fontsize=9.8, fontname="china-ss", color=(0.12, 0.14, 0.18))
+        y += 18
+    _draw_deadtime_waveform(p2, 48, y + 10, 499)
+
+    # Page 3: 17.4.18 刹车和死区寄存器 (TIMx_BDTR)
+    p3 = doc.new_page(width=595, height=842)
+    _header_footer(p3, "RM0090 中文节选", "TIM1/TIM8 寄存器定义", 3, total)
+    toc.append([2, "17.4.18 刹车和死区寄存器 (TIMx_BDTR)", 3, 68])
+    p3.insert_text((48, 82), "17.4.18 刹车和死区寄存器 (TIMx_BDTR)", fontsize=13.5, fontname="china-ss", color=(0.08, 0.14, 0.28))
+    p3.insert_text((48, 102), "偏移地址: 0x44   |   TIM1 基址: 0x40010000 (绝对地址: 0x40010044)   |   复位值: 0x00000000", fontsize=8.8, fontname="china-ss", color=(0.25, 0.30, 0.40))
+    y = _draw_register_grid(
+        p3,
+        48,
+        118,
+        499,
+        [
+            (15, 15, "MOE", "rw"),
+            (14, 14, "AOE", "rw"),
+            (13, 13, "BKP", "rw"),
+            (12, 12, "BKE", "rw"),
+            (11, 11, "OSSR", "rw"),
+            (10, 10, "OSSI", "rw"),
+            (9, 8, "LOCK[1:0]", "rw"),
+            (7, 0, "DTG[7:0]", "rw"),
+        ],
+    )
+    lines_p3 = [
+        "位 15 MOE：主输出使能（置 1 后，已使能 CCxE/CCxNE 的通道方可输出 PWM）。",
+        "位 12 BKE：刹车使能（置 1 允许外部 BRK 故障引脚硬件强制封锁输出）。",
+        "位 7:0 DTG[7:0]：死区发生器配置。按高 3 位划分四段非线性编码公式：",
+        "  区间 0: DTG[7:5] = 0xx (0x00..0x7F) -> DT = DTG[6:0] * t_DTS，步长 1 * t_DTS。",
+        "  区间 1: DTG[7:6] = 10  (0x80..0xBF) -> DT = (64 + DTG[5:0]) * 2 * t_DTS，步长 2 * t_DTS。",
+        "  区间 2: DTG[7:5] = 110 (0xC0..0xDF) -> DT = (32 + DTG[4:0]) * 8 * t_DTS，步长 8 * t_DTS。",
+        "  区间 3: DTG[7:5] = 111 (0xE0..0xFF) -> DT = (32 + DTG[4:0]) * 16 * t_DTS，步长 16 * t_DTS。",
+        "示例（168 MHz, CKD=00, 目标 200 ns 死区）：DTG = 34 (0x22) -> 实际死区 = 202.38 ns。",
+        "示例（168 MHz, 目标 1000 ns 死区）：DTG = 0x94 (148) -> 实际死区 = 1000.0 ns。",
+    ]
+    y += 8
+    for ln in lines_p3:
+        p3.insert_text((48, y), ln, fontsize=9.4, fontname="china-ss", color=(0.10, 0.14, 0.20))
+        y += 19
+
+    # Page 4: 28.3.9 SPI DMA 传输结束与 NSS 片选关闭时序要求
+    p4 = doc.new_page(width=595, height=842)
+    _header_footer(p4, "RM0090 中文节选", "串行外设接口 (SPI)", 4, total)
+    toc.append([1, "28 串行外设接口 (SPI)", 4, 68])
+    toc.append([2, "28.3.9 SPI DMA 传输结束与 NSS 片选关闭时序要求", 4, 108])
+    p4.insert_text((48, 82), "28 串行外设接口 (SPI)", fontsize=15, fontname="china-ss", color=(0.08, 0.14, 0.28))
+    p4.insert_text((48, 112), "28.3.9 SPI DMA 传输结束与 NSS 片选关闭时序要求", fontsize=12, fontname="china-ss", color=(0.12, 0.22, 0.42))
+    lines_p4 = [
+        "使用 DMA 发送 SPI1 数据帧时，最后一字节写入 SPI_DR 发送缓冲区后就会触发 DMA 传输完成中断，",
+        "但此时移位寄存器仍在将最后几位数据通过 MOSI 和 SCK 串行发送出去！",
+        "关闭 SPI 或拉高片选 NSS (CS) 前必须严格执行以下三步：",
+        "  1. 等待 SPI_SR.TXE = 1（发送缓冲区为空）。",
+        "  2. 等待 SPI_SR.BSY = 0（移位寄存器最后一个时钟沿已彻底传输完成）。",
+        "  3. 然后方可拉高 NSS 片选引脚并清除 SPI_CR1.SPE = 0。",
+        "若直接在 DMA 完成中断里立刻拉高 NSS，会导致最后一字节数据被截断损坏。",
+    ]
+    y = 140
+    for ln in lines_p4:
+        p4.insert_text((48, y), ln, fontsize=9.8, fontname="china-ss", color=(0.12, 0.14, 0.18))
+        y += 19
+    _draw_spi_waveform(p4, 48, y + 10, 499)
+
+    doc.set_toc(toc)
+    doc.save(str(out_path))
+    doc.close()
+
+
 def main() -> None:
     (OUT_DIR / "docs").mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "svd").mkdir(parents=True, exist_ok=True)
     (OUT_DIR / "pin_db").mkdir(parents=True, exist_ok=True)
 
     build_rm0090_pdf(OUT_DIR / "docs" / "RM0090_STM32F407_Excerpt.pdf")
+    build_rm0090_zh_pdf(OUT_DIR / "docs" / "RM0090_STM32F407_ZH_Excerpt.pdf")
     build_es0182_pdf(OUT_DIR / "docs" / "ES0182_STM32F407_Errata.pdf")
     build_svd(OUT_DIR / "svd" / "STM32F407_demo.svd")
     build_pin_xml(OUT_DIR / "pin_db" / "STM32F407VGTx_pins.xml")

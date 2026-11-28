@@ -19,7 +19,13 @@ _STOPWORDS = {
     "a", "an", "the", "is", "are", "was", "were", "in", "on", "at", "to", "for",
     "of", "and", "or", "with", "how", "what", "why", "when", "where", "which",
     "can", "do", "does", "set", "use", "using", "register", "manual", "datasheet",
+    "怎么", "如何", "什么", "为什么", "请问", "一下", "哪个", "哪些",
 }
+
+
+def _fts_cjk_segment(text: str) -> str:
+    """Insert spaces around CJK ideographs so SQLite unicode61 FTS5 indexes every Chinese character."""
+    return re.sub(r"([\u4e00-\u9fff])", r" \1 ", text)
 
 
 def _split_section(title: str) -> tuple[str, str]:
@@ -105,6 +111,16 @@ class ManualIndex:
 
     def _init_schema(self) -> None:
         cur = self._conn.cursor()
+        ver = cur.execute("PRAGMA user_version").fetchone()[0]
+        if ver < 2:
+            cur.executescript(
+                """
+                DROP TABLE IF EXISTS lines_fts;
+                DROP TABLE IF EXISTS lines;
+                DROP TABLE IF EXISTS documents;
+                PRAGMA user_version = 2;
+                """
+            )
         cur.executescript(
             """
             PRAGMA journal_mode=WAL;
@@ -137,8 +153,6 @@ class ManualIndex:
                 doc_id UNINDEXED,
                 section_title,
                 text,
-                content='lines',
-                content_rowid='id',
                 tokenize='unicode61 tokenchars ''_-.'''
             );
             """
@@ -350,12 +364,21 @@ class ManualIndex:
                 """,
                 line_rows,
             )
-            cur.execute(
-                """
-                INSERT INTO lines_fts(rowid, doc_id, section_title, text)
-                SELECT id, doc_id, section_title, text FROM lines WHERE doc_id = ?
-                """,
+            inserted_rows = cur.execute(
+                "SELECT id, doc_id, section_title, text FROM lines WHERE doc_id = ?",
                 (resolved_id,),
+            ).fetchall()
+            cur.executemany(
+                "INSERT INTO lines_fts(rowid, doc_id, section_title, text) VALUES (?, ?, ?, ?)",
+                [
+                    (
+                        r["id"],
+                        r["doc_id"],
+                        _fts_cjk_segment(r["section_title"]),
+                        _fts_cjk_segment(r["text"]),
+                    )
+                    for r in inserted_rows
+                ],
             )
             self._conn.commit()
             return {
@@ -370,23 +393,54 @@ class ManualIndex:
             doc.close()
 
     @staticmethod
+    def _extract_query_terms(query: str) -> tuple[list[str], list[str]]:
+        raw_tokens = re.findall(r"[A-Za-z0-9_.\u4e00-\u9fff]+", query)
+        fts_tokens: list[str] = []
+        boost_phrases: list[str] = []
+        seen_fts: set[str] = set()
+        seen_phrase: set[str] = set()
+
+        for tok in raw_tokens:
+            if tok.lower() in _STOPWORDS:
+                continue
+            if re.search(r"[\u4e00-\u9fff]", tok):
+                # Keep full CJK phrase for re-ranking, segment CJK chars + ASCII chunks for FTS5
+                if len(tok) >= 2 and tok not in seen_phrase:
+                    seen_phrase.add(tok)
+                    boost_phrases.append(tok)
+                for sub in re.findall(r"[A-Za-z0-9_.]+|[\u4e00-\u9fff]", tok):
+                    if sub.lower() in _STOPWORDS:
+                        continue
+                    sl = sub.lower()
+                    if sl not in seen_fts:
+                        seen_fts.add(sl)
+                        fts_tokens.append(sub)
+            else:
+                if len(tok) >= 2:
+                    tl = tok.lower()
+                    if tl not in seen_fts:
+                        seen_fts.add(tl)
+                        fts_tokens.append(tok)
+                    if tl not in seen_phrase:
+                        seen_phrase.add(tl)
+                        boost_phrases.append(tok)
+
+        if not fts_tokens and raw_tokens:
+            for tok in raw_tokens:
+                for sub in re.findall(r"[A-Za-z0-9_.]+|[\u4e00-\u9fff]", tok):
+                    sl = sub.lower()
+                    if sl not in seen_fts:
+                        seen_fts.add(sl)
+                        fts_tokens.append(sub)
+        return fts_tokens, boost_phrases
+
+    @staticmethod
     def _tokenize_query(query: str) -> list[str]:
-        tokens = re.findall(r"[A-Za-z0-9_.\u4e00-\u9fff]+", query)
-        filtered = [t for t in tokens if t.lower() not in _STOPWORDS and len(t) >= 2]
-        if not filtered:
-            filtered = [t for t in tokens if t]
-        # Deduplicate while preserving order
-        seen: set[str] = set()
-        out: list[str] = []
-        for t in filtered:
-            tl = t.lower()
-            if tl not in seen:
-                seen.add(tl)
-                out.append(t)
-        return out
+        tokens, _ = ManualIndex._extract_query_terms(query)
+        return tokens
 
     def search(self, query: str, doc_id: str | None = None, limit: int = 6) -> list[ManualHit]:
-        tokens = self._tokenize_query(query)
+        tokens, boost_phrases = self._extract_query_terms(query)
         if not tokens:
             return []
 
@@ -394,14 +448,15 @@ class ManualIndex:
         and_expr = " AND ".join(quoted)
         or_expr = " OR ".join(quoted)
 
-        rows = self._run_fts(and_expr, doc_id=doc_id, limit=limit * 2)
+        rows = self._run_fts(and_expr, doc_id=doc_id, limit=limit * 3)
         if not rows and len(quoted) > 1:
-            rows = self._run_fts(or_expr, doc_id=doc_id, limit=limit * 3)
+            rows = self._run_fts(or_expr, doc_id=doc_id, limit=limit * 4)
 
         # Fallback substring search if FTS finds nothing (e.g. partial register suffix)
         if not rows:
-            like_clauses = " OR ".join(["text LIKE ?"] * len(tokens))
-            params: list = [f"%{t}%" for t in tokens]
+            like_terms = boost_phrases or tokens
+            like_clauses = " OR ".join(["text LIKE ?"] * len(like_terms))
+            params: list = [f"%{t}%" for t in like_terms]
             sql = f"""
                 SELECT l.*, d.title AS doc_title, 0.0 AS rank
                 FROM lines l
@@ -412,18 +467,20 @@ class ManualIndex:
                 sql += " AND l.doc_id = ?"
                 params.append(doc_id)
             sql += " LIMIT ?"
-            params.append(limit * 2)
+            params.append(limit * 3)
             rows = self._conn.execute(sql, params).fetchall()
 
-        # Re-rank by token match density + BM25 and merge adjacent hits on same page
+        # Re-rank by CJK/phrase match + token match density + BM25 and merge adjacent hits on same page
         lower_tokens = [t.lower() for t in tokens]
+        lower_phrases = [p.lower() for p in boost_phrases]
         scored_rows = []
         for r in rows:
             hay = f"{r['section_title']} {r['text']}".lower()
+            phrase_hits = sum(1 for p in lower_phrases if p in hay)
             overlap = sum(1 for t in lower_tokens if t in hay)
-            exact_phrase = 2.0 if query.strip().lower() in hay else 0.0
+            exact_phrase = 8.0 if query.strip().lower() in hay else 0.0
             bm25_bonus = max(0.0, -float(r["rank"]))
-            total_score = overlap * 10.0 + exact_phrase + bm25_bonus
+            total_score = phrase_hits * 25.0 + overlap * 8.0 + exact_phrase + bm25_bonus
             scored_rows.append((total_score, r))
         scored_rows.sort(key=lambda item: (-item[0], item[1]["doc_id"], item[1]["page"], item[1]["line_no"]))
 

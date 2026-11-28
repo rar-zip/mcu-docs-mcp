@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from .calculators import calc_tim_deadtime, calc_uart_baud, eval_can_bittiming
+from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
 from .pdf_index import ManualIndex
 from .pin_af import PinDatabase
@@ -30,8 +31,10 @@ def audit_project(
     svd_db: SvdDatabase | None = None,
     pin_db: PinDatabase | None = None,
     manual_index: ManualIndex | None = None,
+    lang: str | None = None,
 ) -> dict:
     """Audit an STM32 project across CubeMX .ioc, Keil .uvprojx, SVD, Pin XML, and Errata manuals."""
+    zh = resolve_lang(lang) == "zh"
     ioc = parse_ioc_file(ioc_path)
     uv = parse_uvprojx_file(uvprojx_path) if uvprojx_path else None
 
@@ -52,8 +55,16 @@ def audit_project(
             {
                 "severity": "CRITICAL",
                 "code": "SYSCLK_OVERCLOCK",
-                "title": f"SYSCLK ({sysclk} MHz) exceeds {profile.max_sysclk_mhz:g} MHz {profile.series_name} max",
-                "detail": f"Reduce PLLN or adjust PLLP to keep SYSCLK <= {profile.max_sysclk_mhz:g} MHz.",
+                "title": (
+                    f"系统主频 SYSCLK ({sysclk} MHz) 超过 {profile.series_name} 上限 {profile.max_sysclk_mhz:g} MHz"
+                    if zh
+                    else f"SYSCLK ({sysclk} MHz) exceeds {profile.max_sysclk_mhz:g} MHz {profile.series_name} max"
+                ),
+                "detail": (
+                    f"请调低 PLLN 或调整 PLLP 分频，使 SYSCLK <= {profile.max_sysclk_mhz:g} MHz。"
+                    if zh
+                    else f"Reduce PLLN or adjust PLLP to keep SYSCLK <= {profile.max_sysclk_mhz:g} MHz."
+                ),
                 "citation": None,
             }
         )
@@ -62,8 +73,16 @@ def audit_project(
             {
                 "severity": "CRITICAL",
                 "code": "APB1_OVERCLOCK",
-                "title": f"APB1 ({apb1} MHz) exceeds {profile.max_apb1_mhz:g} MHz {profile.series_name} limit",
-                "detail": f"Increase RCC.APB1CLKDivider so PCLK1 <= {profile.max_apb1_mhz:g} MHz.",
+                "title": (
+                    f"APB1 总线频率 ({apb1} MHz) 超过 {profile.series_name} 上限 {profile.max_apb1_mhz:g} MHz"
+                    if zh
+                    else f"APB1 ({apb1} MHz) exceeds {profile.max_apb1_mhz:g} MHz {profile.series_name} limit"
+                ),
+                "detail": (
+                    f"请增大 RCC.APB1CLKDivider 分频系数，确保 PCLK1 <= {profile.max_apb1_mhz:g} MHz。"
+                    if zh
+                    else f"Increase RCC.APB1CLKDivider so PCLK1 <= {profile.max_apb1_mhz:g} MHz."
+                ),
                 "citation": None,
             }
         )
@@ -72,8 +91,16 @@ def audit_project(
             {
                 "severity": "CRITICAL",
                 "code": "APB2_OVERCLOCK",
-                "title": f"APB2 ({apb2} MHz) exceeds {profile.max_apb2_mhz:g} MHz {profile.series_name} limit",
-                "detail": f"Increase RCC.APB2CLKDivider so PCLK2 <= {profile.max_apb2_mhz:g} MHz.",
+                "title": (
+                    f"APB2 总线频率 ({apb2} MHz) 超过 {profile.series_name} 上限 {profile.max_apb2_mhz:g} MHz"
+                    if zh
+                    else f"APB2 ({apb2} MHz) exceeds {profile.max_apb2_mhz:g} MHz {profile.series_name} limit"
+                ),
+                "detail": (
+                    f"请增大 RCC.APB2CLKDivider 分频系数，确保 PCLK2 <= {profile.max_apb2_mhz:g} MHz。"
+                    if zh
+                    else f"Increase RCC.APB2CLKDivider so PCLK2 <= {profile.max_apb2_mhz:g} MHz."
+                ),
                 "citation": None,
             }
         )
@@ -90,10 +117,15 @@ def audit_project(
                             {
                                 "severity": "CRITICAL",
                                 "code": "HSE_VALUE_MISMATCH",
-                                "title": f"HSE_VALUE mismatch (.ioc={ioc_hse} Hz vs Keil '{tgt['target_name']}' {d})",
+                                "title": (
+                                    f"晶振宏定义 HSE_VALUE 不一致（.ioc={ioc_hse} Hz vs Keil '{tgt['target_name']}' {d}）"
+                                    if zh
+                                    else f"HSE_VALUE mismatch (.ioc={ioc_hse} Hz vs Keil '{tgt['target_name']}' {d})"
+                                ),
                                 "detail": (
-                                    "HAL UART/CAN/SysTick timing macros use Keil's HSE_VALUE define, while CubeMX "
-                                    "PLL dividers assume .ioc HSE_VALUE. All peripherals will run at the wrong frequency!"
+                                    "HAL 库的串口/CAN/SysTick 时基宏依赖 Keil 中的 HSE_VALUE 宏，但 CubeMX PLL 分频按 .ioc 的晶振频率生成，会导致所有外设时序整体错频！"
+                                    if zh
+                                    else "HAL UART/CAN/SysTick timing macros use Keil's HSE_VALUE define, while CubeMX PLL dividers assume .ioc HSE_VALUE. All peripherals will run at the wrong frequency!"
                                 ),
                                 "citation": None,
                             }
@@ -108,14 +140,22 @@ def audit_project(
         if not sig.startswith(("GPIO_", "RCC_", "SYS_")):
             signal_owners.setdefault(sig, []).append(pin_name)
         if pin_db is not None:
-            ok, af = pin_db.supports_signal(pin_name, sig)
+            ok, _ = pin_db.supports_signal(pin_name, sig)
             if not ok:
                 findings.append(
                     {
                         "severity": "CRITICAL",
                         "code": "INVALID_PIN_AF",
-                        "title": f"Pin {pin_name} does not support signal {sig}",
-                        "detail": f"Verified against {pin_db.mcu_name} pin database.",
+                        "title": (
+                            f"引脚 {pin_name} 不支持外设信号 {sig}"
+                            if zh
+                            else f"Pin {pin_name} does not support signal {sig}"
+                        ),
+                        "detail": (
+                            f"已对照 {pin_db.mcu_name} 官方引脚数据库校验。"
+                            if zh
+                            else f"Verified against {pin_db.mcu_name} pin database."
+                        ),
                         "citation": None,
                     }
                 )
@@ -125,8 +165,16 @@ def audit_project(
                 {
                     "severity": "HIGH",
                     "code": "DUPLICATE_SIGNAL_PIN",
-                    "title": f"Signal {sig} assigned to multiple pins: {', '.join(owner_pins)}",
-                    "detail": "Multiple pins mapped to the same peripheral channel can cause input contention.",
+                    "title": (
+                        f"信号 {sig} 被重复分配到多个引脚: {', '.join(owner_pins)}"
+                        if zh
+                        else f"Signal {sig} assigned to multiple pins: {', '.join(owner_pins)}"
+                    ),
+                    "detail": (
+                        "同一外设通道映射到多个物理引脚可能引发输入竞争冲突。"
+                        if zh
+                        else "Multiple pins mapped to the same peripheral channel can cause input contention."
+                    ),
                     "citation": None,
                 }
             )
@@ -145,21 +193,35 @@ def audit_project(
             if svd_db is not None:
                 regs = svd_db.lookup_register(f"{tim_name}_BDTR")
                 if regs:
-                    reg_info = f" Register {regs[0]['full_name']} @ {regs[0]['absolute_address']}."
+                    reg_info = (
+                        f" 寄存器 {regs[0]['full_name']} @ {regs[0]['absolute_address']}。"
+                        if zh
+                        else f" Register {regs[0]['full_name']} @ {regs[0]['absolute_address']}."
+                    )
             citation = None
             if manual_index is not None:
-                hits = manual_index.search("TIMx_BDTR DTG dead-time", limit=1)
+                hits = []
+                if zh:
+                    hits = manual_index.search("TIMx_BDTR DTG 死区", doc_id="RM0090_STM32F407_ZH_Excerpt", limit=1)
+                if not hits:
+                    hits = manual_index.search("TIMx_BDTR DTG dead-time", limit=1)
                 if hits:
                     citation = hits[0].to_dict()
             findings.append(
                 {
                     "severity": "CRITICAL",
                     "code": "TIM_SHOOT_THROUGH_ZERO_DEADTIME",
-                    "title": f"{tim_name} complementary PWM outputs active with DeadTime=0",
+                    "title": (
+                        f"{tim_name} 启用了互补 PWM 输出但 DeadTime=0（炸管风险）"
+                        if zh
+                        else f"{tim_name} complementary PWM outputs active with DeadTime=0"
+                    ),
                     "detail": (
-                        f"Half-bridge shoot-through risk.{reg_info} "
-                        f"For 200 ns at {tim_clk:g} MHz, set DTG={suggested['dtg_hex']} "
-                        f"({suggested['actual_ns']} ns)."
+                        f"存在半桥上下管直通炸管风险。{reg_info}"
+                        f"在 {tim_clk:g} MHz 下若需 200 ns 死区，应配置 DTG={suggested['dtg_hex']}（实际 {suggested['actual_ns']} ns）。"
+                        if zh
+                        else f"Half-bridge shoot-through risk.{reg_info} "
+                        f"For 200 ns at {tim_clk:g} MHz, set DTG={suggested['dtg_hex']} ({suggested['actual_ns']} ns)."
                     ),
                     "citation": citation,
                 }
@@ -185,12 +247,14 @@ def audit_project(
                         "severity": "HIGH",
                         "code": "CAN_BITRATE_DRIFT",
                         "title": (
-                            f"CAN1 actual bitrate is {can_eval['bitrate_kbps']} kbps "
-                            f"(expected ~{expected_kbps} kbps at APB1={apb1:g} MHz)"
+                            f"CAN1 实际波特率为 {can_eval['bitrate_kbps']} kbps（在 APB1={apb1:g} MHz 下偏离目标 ~{expected_kbps} kbps）"
+                            if zh
+                            else f"CAN1 actual bitrate is {can_eval['bitrate_kbps']} kbps (expected ~{expected_kbps} kbps at APB1={apb1:g} MHz)"
                         ),
                         "detail": (
-                            f"Current BRP={brp}, TS1={ts1}, TS2={ts2} gives {can_eval['bitrate_kbps']} kbps "
-                            f"and sample point {can_eval['sample_point_pct']}%."
+                            f"当前 BRP={brp}, TS1={ts1}, TS2={ts2} 对应波特率 {can_eval['bitrate_kbps']} kbps，采样点 {can_eval['sample_point_pct']}%。"
+                            if zh
+                            else f"Current BRP={brp}, TS1={ts1}, TS2={ts2} gives {can_eval['bitrate_kbps']} kbps and sample point {can_eval['sample_point_pct']}%."
                         ),
                         "citation": citation,
                     }
@@ -208,8 +272,16 @@ def audit_project(
                         {
                             "severity": u_res["status"],
                             "code": "UART_BAUD_ERROR",
-                            "title": f"{p_name} baudrate error {u_res['error_percent']:+.3f}%",
-                            "detail": f"Target {baud} bps -> actual {u_res['actual_baud']} bps (BRR={u_res['brr_hex']}).",
+                            "title": (
+                                f"{p_name} 波特率误差过高 ({u_res['error_percent']:+.3f}%)"
+                                if zh
+                                else f"{p_name} baudrate error {u_res['error_percent']:+.3f}%"
+                            ),
+                            "detail": (
+                                f"目标 {baud} bps -> 实际 {u_res['actual_baud']} bps（BRR={u_res['brr_hex']}）。"
+                                if zh
+                                else f"Target {baud} bps -> actual {u_res['actual_baud']} bps (BRR={u_res['brr_hex']})."
+                            ),
                             "citation": None,
                         }
                     )
@@ -223,24 +295,41 @@ def audit_project(
                     {
                         "severity": "WARN",
                         "code": "ERRATA_I2C1_BUSY",
-                        "title": "I2C1 active: check STM32F4 Errata §2.1.13 (BUSY flag lockup)",
+                        "title": (
+                            "启用了 I2C1：请核查 STM32F4 勘误表 §2.1.13（BUSY 标志锁死缺陷）"
+                            if zh
+                            else "I2C1 active: check STM32F4 Errata §2.1.13 (BUSY flag lockup)"
+                        ),
                         "detail": (
-                            f"Ref {hits[0].citation}: {hits[0].text} "
-                            "Ensure I2C_CR1 SWRST recovery routine is present in initialization."
+                            f"参考 {hits[0].citation}: {hits[0].text} — 建议在初始化前加入 I2C_CR1.SWRST 复位及 9 个 SCL 时钟释放流程。"
+                            if zh
+                            else f"Ref {hits[0].citation}: {hits[0].text} Ensure I2C_CR1 SWRST recovery routine is present in initialization."
                         ),
                         "citation": hits[0].to_dict(),
                     }
                 )
         has_spi1_dma = any(d.get("request", "").startswith("SPI1") for d in dma.values())
         if "SPI1" in periphs and (has_spi1_dma or "NSS" in str(periphs["SPI1"])):
-            hits = manual_index.search("SPI TXE BSY NSS", limit=1)
+            hits = []
+            if zh:
+                hits = manual_index.search("SPI DMA TXE BSY NSS 片选", doc_id="RM0090_STM32F407_ZH_Excerpt", limit=1)
+            if not hits:
+                hits = manual_index.search("SPI TXE BSY NSS", limit=1)
             if hits:
                 findings.append(
                     {
                         "severity": "WARN",
                         "code": "ERRATA_SPI1_NSS_CLOSE",
-                        "title": "SPI1 DMA/NSS active: verify TXE=1 & BSY=0 closing sequence",
-                        "detail": f"Ref {hits[0].citation}: {hits[0].text}",
+                        "title": (
+                            "启用了 SPI1 DMA/NSS：务必在 TXE=1 且 BSY=0 后再拉高片选 NSS"
+                            if zh
+                            else "SPI1 DMA/NSS active: verify TXE=1 & BSY=0 closing sequence"
+                        ),
+                        "detail": (
+                            f"参考 {hits[0].citation}: {hits[0].text}"
+                            if zh
+                            else f"Ref {hits[0].citation}: {hits[0].text}"
+                        ),
                         "citation": hits[0].to_dict(),
                     }
                 )

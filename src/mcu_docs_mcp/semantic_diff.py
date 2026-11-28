@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .calculators import calc_uart_baud, eval_can_bittiming
+from .i18n import resolve_lang
 from .silicon_profiles import resolve_silicon_profile
 
 
@@ -29,8 +30,9 @@ def _parse_int_loose(val: str | None) -> int | None:
     return int(nums[-1]) if nums else None
 
 
-def diff_ioc(before: dict, after: dict) -> dict:
+def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
     """Compute semantic diff between two parsed .ioc structures."""
+    eff_lang = resolve_lang(lang)
     pin_changes: list[dict] = []
     b_pins = before.get("pins", {})
     a_pins = after.get("pins", {})
@@ -112,15 +114,20 @@ def diff_ioc(before: dict, after: dict) -> dict:
             old_can = eval_can_bittiming(float(b_apb1), int(b_brp), int(b_ts1), int(b_ts2))
             new_can = eval_can_bittiming(float(a_apb1), int(a_brp), int(a_ts1), int(a_ts2))
             if abs(old_can["bitrate_kbps"] - new_can["bitrate_kbps"]) > 0.5:
+                msg = (
+                    f"APB1 时钟从 {b_apb1:g} MHz 变为 {a_apb1:g} MHz 但未重调 CAN1 参数："
+                    f"实际波特率已从 {old_can['bitrate_kbps']} kbps 漂移至 {new_can['bitrate_kbps']} kbps"
+                    f"（采样点 {new_can['sample_point_pct']}%）。"
+                    if eff_lang == "zh"
+                    else f"APB1 clock shifted {b_apb1:g} MHz -> {a_apb1:g} MHz without re-tuning CAN1: "
+                    f"actual CAN bitrate drifted from {old_can['bitrate_kbps']} kbps to "
+                    f"{new_can['bitrate_kbps']} kbps (SP {new_can['sample_point_pct']}%)."
+                )
                 warnings.append(
                     {
                         "severity": "CRITICAL",
                         "category": "CAN_BITRATE_DRIFT",
-                        "message": (
-                            f"APB1 clock shifted {b_apb1:g} MHz -> {a_apb1:g} MHz without re-tuning CAN1: "
-                            f"actual CAN bitrate drifted from {old_can['bitrate_kbps']} kbps to "
-                            f"{new_can['bitrate_kbps']} kbps (SP {new_can['sample_point_pct']}%)."
-                        ),
+                        "message": msg,
                     }
                 )
 
@@ -138,14 +145,18 @@ def diff_ioc(before: dict, after: dict) -> dict:
         if isinstance(a_pclk, (int, float)) and a_pclk > 0:
             res = calc_uart_baud(float(a_pclk), baud)
             if res["status"] != "OK":
+                msg = (
+                    f"{p_name} 目标波特率 {baud} bps 在 {pclk_key.upper()}={a_pclk:g} MHz 下误差达 "
+                    f"{res['error_percent']:+.3f}%（BRR={res['brr_hex']}）。"
+                    if eff_lang == "zh"
+                    else f"{p_name} @ {baud} bps on {pclk_key.upper()}={a_pclk:g} MHz has "
+                    f"{res['error_percent']:+.3f}% error (BRR={res['brr_hex']})."
+                )
                 warnings.append(
                     {
                         "severity": res["status"],
                         "category": "UART_BAUD_ERROR",
-                        "message": (
-                            f"{p_name} @ {baud} bps on {pclk_key.upper()}={a_pclk:g} MHz has "
-                            f"{res['error_percent']:+.3f}% error (BRR={res['brr_hex']})."
-                        ),
+                        "message": msg,
                     }
                 )
 
@@ -163,14 +174,18 @@ def diff_ioc(before: dict, after: dict) -> dict:
         )
         dead_time = _parse_int_loose(a_per[tim_name].get("DeadTime"))
         if has_ch and has_chn and (dead_time is None or dead_time == 0):
+            msg = (
+                f"{tim_name} 启用了互补输出（CHx + CHxN）但 DeadTime=0！"
+                f"存在半桥直通炸管风险，请立即配置 {tim_name}_BDTR.DTG[7:0]。"
+                if eff_lang == "zh"
+                else f"{tim_name} uses complementary outputs (CHx + CHxN) with DeadTime=0! "
+                f"Risk of half-bridge shoot-through; configure {tim_name}_BDTR.DTG[7:0]."
+            )
             warnings.append(
                 {
                     "severity": "CRITICAL",
                     "category": "COMPLEMENTARY_SHOOT_THROUGH",
-                    "message": (
-                        f"{tim_name} uses complementary outputs (CHx + CHxN) with DeadTime=0! "
-                        f"Risk of half-bridge shoot-through; configure {tim_name}_BDTR.DTG[7:0]."
-                    ),
+                    "message": msg,
                 }
             )
 
@@ -183,8 +198,9 @@ def diff_ioc(before: dict, after: dict) -> dict:
     }
 
 
-def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None) -> dict:
+def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None, lang: str | None = None) -> dict:
     """Compute semantic diff between two parsed Keil .uvprojx files."""
+    eff_lang = resolve_lang(lang)
     b_targets = {t["target_name"]: t for t in before.get("targets", [])}
     a_targets = {t["target_name"]: t for t in after.get("targets", [])}
 
@@ -210,14 +226,16 @@ def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None) -> di
         added_includes = sorted(a_inc - b_inc)
 
         if removed_files:
+            msg = (
+                f"Keil 目标 '{tname}' 在更新后丢失了 {len(removed_files)} 个源文件：" + ", ".join(removed_files)
+                if eff_lang == "zh"
+                else f"Target '{tname}' lost {len(removed_files)} source file(s) after update: " + ", ".join(removed_files)
+            )
             warnings.append(
                 {
                     "severity": "HIGH",
                     "category": "KEIL_REMOVED_FILES",
-                    "message": (
-                        f"Target '{tname}' lost {len(removed_files)} source file(s) after update: "
-                        + ", ".join(removed_files)
-                    ),
+                    "message": msg,
                 }
             )
 
@@ -227,14 +245,18 @@ def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None) -> di
             keil_hse_raw = def_map.get("HSE_VALUE")
             keil_hse = _parse_int_loose(keil_hse_raw)
             if isinstance(ioc_hse, (int, float)) and keil_hse is not None and int(ioc_hse) != keil_hse:
+                msg = (
+                    f"外部晶振宏定义冲突：.ioc 中为 HSE_VALUE={int(ioc_hse)} Hz，但 Keil 目标 '{tname}' "
+                    f"预处理宏仍为 HSE_VALUE={keil_hse_raw}！"
+                    if eff_lang == "zh"
+                    else f"Clock mismatch between .ioc (HSE_VALUE={int(ioc_hse)} Hz) and Keil target "
+                    f"'{tname}' preprocessor define (HSE_VALUE={keil_hse_raw})!"
+                )
                 warnings.append(
                     {
                         "severity": "CRITICAL",
                         "category": "HSE_VALUE_MISMATCH",
-                        "message": (
-                            f"Clock mismatch between .ioc (HSE_VALUE={int(ioc_hse)} Hz) and Keil target "
-                            f"'{tname}' preprocessor define (HSE_VALUE={keil_hse_raw})!"
-                        ),
+                        "message": msg,
                     }
                 )
 
@@ -255,9 +277,10 @@ def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None) -> di
     return {"target_diffs": target_diffs, "warnings": warnings}
 
 
-def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None = None) -> str:
+def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None = None, lang: str | None = None) -> str:
     """Format semantic .ioc + .uvprojx diff into PR-ready Markdown."""
-    lines: list[str] = ["## MCU Configuration Semantic Diff", ""]
+    zh = resolve_lang(lang) == "zh"
+    lines: list[str] = ["## MCU 硬件配置语义对比报告" if zh else "## MCU Configuration Semantic Diff", ""]
 
     all_warnings = []
     if ioc_diff:
@@ -266,7 +289,7 @@ def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None
         all_warnings.extend(uvprojx_diff.get("warnings", []))
 
     if all_warnings:
-        lines.append("### Derived Hardware Impact Warnings")
+        lines.append("### 衍生硬件影响预警" if zh else "### Derived Hardware Impact Warnings")
         lines.append("")
         for w in all_warnings:
             lines.append(f"- **[{w['severity']}] {w['category']}**: {w['message']}")
@@ -275,8 +298,8 @@ def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None
     if ioc_diff:
         pins = ioc_diff.get("pin_changes", [])
         if pins:
-            lines.append("### Pinout Changes")
-            lines.append("| Pin | Before | After | Label (Before -> After) |")
+            lines.append("### 引脚分配变更" if zh else "### Pinout Changes")
+            lines.append("| 引脚 | 变更前 | 变更后 | 标签 (前 -> 后) |" if zh else "| Pin | Before | After | Label (Before -> After) |")
             lines.append("| :--- | :--- | :--- | :--- |")
             for p in pins:
                 lbl = f"{p['before_label'] or '-'} -> {p['after_label'] or '-'}"
@@ -285,8 +308,8 @@ def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None
 
         clocks = ioc_diff.get("clock_changes", [])
         if clocks:
-            lines.append("### Clock Tree Changes")
-            lines.append("| Clock Domain | Before | After |")
+            lines.append("### 时钟树变更" if zh else "### Clock Tree Changes")
+            lines.append("| 时钟域 | 变更前 | 变更后 |" if zh else "| Clock Domain | Before | After |")
             lines.append("| :--- | :--- | :--- |")
             for c in clocks:
                 lines.append(f"| `{c['domain']}` | `{c['before']}` | `{c['after']}` |")
@@ -294,8 +317,8 @@ def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None
 
         periphs = ioc_diff.get("peripheral_changes", [])
         if periphs:
-            lines.append("### Peripheral Parameter Changes")
-            lines.append("| Peripheral | Parameter | Before | After |")
+            lines.append("### 外设参数变更" if zh else "### Peripheral Parameter Changes")
+            lines.append("| 外设 | 参数 | 变更前 | 变更后 |" if zh else "| Peripheral | Parameter | Before | After |")
             lines.append("| :--- | :--- | :--- | :--- |")
             for pr in periphs:
                 lines.append(f"| `{pr['peripheral']}` | `{pr['parameter']}` | `{pr['before']}` | `{pr['after']}` |")
@@ -303,18 +326,23 @@ def format_diff_markdown(ioc_diff: dict | None = None, uvprojx_diff: dict | None
 
     if uvprojx_diff:
         for td in uvprojx_diff.get("target_diffs", []):
-            lines.append(f"### Keil Target `{td['target']}` Changes")
+            lines.append(f"### Keil 目标工程 `{td['target']}` 变更" if zh else f"### Keil Target `{td['target']}` Changes")
             if td["removed_files"]:
-                lines.append("- **Removed Files**: " + ", ".join(f"`{f}`" for f in td["removed_files"]))
+                lbl = "丢失的源文件" if zh else "Removed Files"
+                lines.append(f"- **{lbl}**: " + ", ".join(f"`{f}`" for f in td["removed_files"]))
             if td["added_files"]:
-                lines.append("- **Added Files**: " + ", ".join(f"`{f}`" for f in td["added_files"]))
+                lbl = "新增的源文件" if zh else "Added Files"
+                lines.append(f"- **{lbl}**: " + ", ".join(f"`{f}`" for f in td["added_files"]))
             if td["removed_defines"]:
-                lines.append("- **Removed Defines**: " + ", ".join(f"`{d}`" for d in td["removed_defines"]))
+                lbl = "移除的预处理宏" if zh else "Removed Defines"
+                lines.append(f"- **{lbl}**: " + ", ".join(f"`{d}`" for d in td["removed_defines"]))
             if td["added_defines"]:
-                lines.append("- **Added Defines**: " + ", ".join(f"`{d}`" for d in td["added_defines"]))
+                lbl = "新增的预处理宏" if zh else "Added Defines"
+                lines.append(f"- **{lbl}**: " + ", ".join(f"`{d}`" for d in td["added_defines"]))
             if td["optimization_before"] != td["optimization_after"]:
+                lbl = "编译优化等级" if zh else "Optimization"
                 lines.append(
-                    f"- **Optimization**: `{td['optimization_before']}` -> `{td['optimization_after']}`"
+                    f"- **{lbl}**: `{td['optimization_before']}` -> `{td['optimization_after']}`"
                 )
             lines.append("")
 

@@ -4,6 +4,8 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
+type Lang = "en" | "zh";
+
 interface TocEntry {
   level: number;
   title: string;
@@ -67,7 +69,57 @@ interface ViewerState {
   banner_subtitle?: string;
   banner_severity?: string;
   query?: string;
+  lang?: Lang;
 }
+
+const I18N: Record<Lang, Record<string, string>> = {
+  en: {
+    toc: "TOC",
+    searchPlaceholder: "Search register, formula, errata...",
+    find: "Find",
+    ruler: "L#",
+    hits: "Hits",
+    chapters: "Chapters",
+    noToc: "No TOC bookmarks",
+    copy: "Copy Citation",
+    attach: "Attach Context",
+    ask: "Ask AI",
+    waiting: "Waiting for MCU manual page...",
+    loadingPage: "Loading page...",
+    searching: "Searching manual...",
+    located: "Located",
+    noHits: "No hits",
+    clickHint: "Click any line (L1..L{n}) to cite or ask AI",
+    copiedPrefix: "Copied",
+    attachedPrefix: "Attached",
+    attachedSuffix: "to next message",
+    pageShort: "P.{p}/{t}",
+    langToggle: "中/EN",
+  },
+  zh: {
+    toc: "目录",
+    searchPlaceholder: "搜索寄存器、死区公式、芯片勘误...",
+    find: "查找",
+    ruler: "行号",
+    hits: "命中结果",
+    chapters: "章节目录",
+    noToc: "暂无目录书签",
+    copy: "复制引用",
+    attach: "附加到对话",
+    ask: "问 AI",
+    waiting: "正在加载芯片手册页面...",
+    loadingPage: "正在翻页加载...",
+    searching: "正在检索手册...",
+    located: "已定位",
+    noHits: "未找到匹配项",
+    clickHint: "点击页面任意行（L1..L{n}）即可复制引用或追问 AI",
+    copiedPrefix: "已复制",
+    attachedPrefix: "已附加",
+    attachedSuffix: "到下一轮对话",
+    pageShort: "第 {p}/{t} 页",
+    langToggle: "中/EN",
+  },
+};
 
 const root = document.getElementById("app")!;
 
@@ -78,8 +130,17 @@ let showSidebar = true;
 let zoomPct = 100;
 let searchResults: SearchHit[] = [];
 let statusToast = "";
+let currentLang: Lang =
+  typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
+    ? "zh"
+    : "en";
+let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.1.0" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.2.0" }, {});
+
+function t(key: string): string {
+  return I18N[currentLang][key] ?? I18N.en[key] ?? key;
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -101,6 +162,10 @@ function applyPayload(structured: unknown): void {
   const viewer = (obj.viewer_state as ViewerState | undefined) ?? (obj as unknown as ViewerState);
   if (!viewer || !viewer.image_data_url) return;
 
+  if (!userChoseLang && (viewer.lang === "zh" || viewer.lang === "en")) {
+    currentLang = viewer.lang;
+  }
+
   state = viewer;
   if (Array.isArray(viewer.hits)) {
     searchResults = viewer.hits;
@@ -117,7 +182,6 @@ function applyPayload(structured: unknown): void {
   }
   render();
 
-  // Auto-scroll highlighted line into view
   requestAnimationFrame(() => {
     const target = document.getElementById("primary-hl");
     if (target) {
@@ -128,16 +192,16 @@ function applyPayload(structured: unknown): void {
 
 async function loadPage(docId: string, page: number, highlightLines: number[] = []): Promise<void> {
   try {
-    statusToast = "Loading page...";
+    statusToast = t("loadingPage");
     render();
     const res = await app.callServerTool({
       name: "app_render_page",
-      arguments: { doc_id: docId, page, highlight_lines: highlightLines },
+      arguments: { doc_id: docId, page, highlight_lines: highlightLines, lang: currentLang },
     });
     statusToast = "";
     applyPayload(res.structuredContent);
   } catch (err) {
-    statusToast = `Failed to load page: ${err instanceof Error ? err.message : String(err)}`;
+    statusToast = `${err instanceof Error ? err.message : String(err)}`;
     render();
   }
 }
@@ -145,23 +209,23 @@ async function loadPage(docId: string, page: number, highlightLines: number[] = 
 async function runDocSearch(query: string): Promise<void> {
   if (!query.trim()) return;
   try {
-    statusToast = "Searching manual...";
+    statusToast = t("searching");
     render();
     const res = await app.callServerTool({
       name: "app_search_in_doc",
-      arguments: { query: query.trim(), doc_id: state?.doc_id ?? null },
+      arguments: { query: query.trim(), doc_id: state?.doc_id ?? null, lang: currentLang },
     });
     statusToast = "";
     applyPayload(res.structuredContent);
   } catch (err) {
-    statusToast = `Search error: ${err instanceof Error ? err.message : String(err)}`;
+    statusToast = `${err instanceof Error ? err.message : String(err)}`;
     render();
   }
 }
 
 function render(): void {
   if (!state) {
-    root.innerHTML = `<div class="shell"><div class="empty-state">Waiting for MCU manual page...</div></div>`;
+    root.innerHTML = `<div class="shell"><div class="empty-state">${escapeHtml(t("waiting"))}</div></div>`;
     return;
   }
 
@@ -170,11 +234,14 @@ function render(): void {
   const canUpdateCtx = Boolean(caps?.updateModelContext);
   const docs = state.docs ?? [{ doc_id: state.doc_id, title: state.doc_title, page_count: state.page_count }];
   const bannerCls = state.banner_severity === "CRITICAL" ? "banner critical" : "banner";
+  const pageText = t("pageShort")
+    .replace("{p}", String(state.page))
+    .replace("{t}", String(state.page_count));
   const bannerTitle =
     state.banner_title ||
     (state.highlights.length > 0
-      ? `Located ${buildCitation(state.highlights[0])}`
-      : `${state.doc_id} · Page ${state.page}/${state.page_count}`);
+      ? `${t("located")} ${buildCitation(state.highlights[0])}`
+      : `${state.doc_id} · ${pageText}`);
   const bannerSub =
     state.banner_subtitle ||
     (state.highlights.length > 0 ? state.highlights[0].text : state.doc_title);
@@ -218,12 +285,12 @@ function render(): void {
     .join("");
 
   const tocHtml = state.toc
-    .map((t) => {
-      const activeCls = t.page === state!.page ? "active" : "";
-      const lvlCls = t.level >= 2 ? "toc-lvl-2" : "";
-      return `<button class="toc-item ${lvlCls} ${activeCls}" data-toc-page="${t.page}" title="${escapeHtml(t.title)}">
-        <span>${escapeHtml(t.title)}</span>
-        <span class="toc-pg">P.${t.page}</span>
+    .map((tItem) => {
+      const activeCls = tItem.page === state!.page ? "active" : "";
+      const lvlCls = tItem.level >= 2 ? "toc-lvl-2" : "";
+      return `<button class="toc-item ${lvlCls} ${activeCls}" data-toc-page="${tItem.page}" title="${escapeHtml(tItem.title)}">
+        <span>${escapeHtml(tItem.title)}</span>
+        <span class="toc-pg">P.${tItem.page}</span>
       </button>`;
     })
     .join("");
@@ -231,7 +298,7 @@ function render(): void {
   const hitsHtml =
     searchResults.length > 0
       ? `<div class="search-results">
-          <div class="sidebar-hdr">Hits (${searchResults.length})</div>
+          <div class="sidebar-hdr">${escapeHtml(t("hits"))} (${searchResults.length})</div>
           ${searchResults
             .map(
               (h) => `<button class="hit-item" data-hit-doc="${escapeHtml(h.doc_id)}" data-hit-page="${h.page}" data-hit-line="${h.line_no}">
@@ -246,12 +313,12 @@ function render(): void {
   const activeLine = selectedLine;
   const footerText = activeLine
     ? `${buildCitation(activeLine)} — ${activeLine.text}`
-    : statusToast || `Click any line (L1..L${state.lines.length}) to cite or ask AI`;
+    : statusToast || t("clickHint").replace("{n}", String(state.lines.length));
 
   root.innerHTML = `
     <div class="shell">
       <div class="toolbar">
-        <button id="btn-toc" class="btn ${showSidebar ? "btn-active" : ""}" title="Toggle Chapters">TOC</button>
+        <button id="btn-toc" class="btn ${showSidebar ? "btn-active" : ""}">${escapeHtml(t("toc"))}</button>
         <select id="doc-select" aria-label="Document">
           ${docs
             .map(
@@ -261,14 +328,15 @@ function render(): void {
             .join("")}
         </select>
         <form id="search-form" class="search-wrap">
-          <input id="search-input" type="search" placeholder="Search register, formula, errata..." value="${escapeHtml(state.query || "")}" />
-          <button type="submit" class="btn">Find</button>
+          <input id="search-input" type="search" placeholder="${escapeHtml(t("searchPlaceholder"))}" value="${escapeHtml(state.query || "")}" />
+          <button type="submit" class="btn">${escapeHtml(t("find"))}</button>
         </form>
         <button id="btn-prev" class="btn" ${state.page <= 1 ? "disabled" : ""}>&lsaquo;</button>
-        <span class="page-pill">P.${state.page}/${state.page_count}</span>
+        <span class="page-pill">${escapeHtml(pageText)}</span>
         <button id="btn-next" class="btn" ${state.page >= state.page_count ? "disabled" : ""}>&rsaquo;</button>
-        <button id="btn-ruler" class="btn ${showRuler ? "btn-active" : ""}" title="Toggle Line Numbers">L#</button>
+        <button id="btn-ruler" class="btn ${showRuler ? "btn-active" : ""}">${escapeHtml(t("ruler"))}</button>
         <button id="btn-zoom" class="btn">${zoomPct}%</button>
+        <button id="btn-lang" class="btn" title="Switch Chinese / English">${escapeHtml(t("langToggle"))}</button>
       </div>
 
       <div class="${bannerCls}">
@@ -279,8 +347,8 @@ function render(): void {
       <div class="workspace">
         <aside class="sidebar ${showSidebar ? "" : "hidden"}">
           ${hitsHtml}
-          <div class="sidebar-hdr">Chapters</div>
-          ${tocHtml || '<div style="padding:6px;opacity:.6">No TOC bookmarks</div>'}
+          <div class="sidebar-hdr">${escapeHtml(t("chapters"))}</div>
+          ${tocHtml || `<div style="padding:6px;opacity:.6">${escapeHtml(t("noToc"))}</div>`}
         </aside>
 
         <div class="viewport">
@@ -298,15 +366,14 @@ function render(): void {
       <div class="footer-bar">
         <span class="footer-cite" title="${escapeHtml(footerText)}">${escapeHtml(footerText)}</span>
         <div class="footer-actions">
-          <button id="btn-copy" class="btn" ${activeLine ? "" : "disabled"}>Copy Citation</button>
-          ${canUpdateCtx ? `<button id="btn-attach" class="btn" ${activeLine ? "" : "disabled"}>Attach Context</button>` : ""}
-          ${canMessage ? `<button id="btn-ask" class="btn btn-primary" ${activeLine ? "" : "disabled"}>Ask AI</button>` : ""}
+          <button id="btn-copy" class="btn" ${activeLine ? "" : "disabled"}>${escapeHtml(t("copy"))}</button>
+          ${canUpdateCtx ? `<button id="btn-attach" class="btn" ${activeLine ? "" : "disabled"}>${escapeHtml(t("attach"))}</button>` : ""}
+          ${canMessage ? `<button id="btn-ask" class="btn btn-primary" ${activeLine ? "" : "disabled"}>${escapeHtml(t("ask"))}</button>` : ""}
         </div>
       </div>
     </div>
   `;
 
-  // Bind toolbar handlers
   document.getElementById("btn-toc")?.addEventListener("click", () => {
     showSidebar = !showSidebar;
     render();
@@ -319,6 +386,12 @@ function render(): void {
 
   document.getElementById("btn-zoom")?.addEventListener("click", () => {
     zoomPct = zoomPct === 100 ? 125 : zoomPct === 125 ? 150 : 100;
+    render();
+  });
+
+  document.getElementById("btn-lang")?.addEventListener("click", () => {
+    userChoseLang = true;
+    currentLang = currentLang === "zh" ? "en" : "zh";
     render();
   });
 
@@ -370,7 +443,7 @@ function render(): void {
     const text = `${buildCitation(activeLine)} ${activeLine.text}`;
     try {
       await navigator.clipboard.writeText(text);
-      statusToast = `Copied ${buildCitation(activeLine)}`;
+      statusToast = `${t("copiedPrefix")} ${buildCitation(activeLine)}`;
     } catch {
       statusToast = buildCitation(activeLine);
     }
@@ -380,30 +453,37 @@ function render(): void {
   document.getElementById("btn-attach")?.addEventListener("click", async () => {
     if (!activeLine) return;
     const citation = `${buildCitation(activeLine)} ${activeLine.text}`;
+    const payloadText =
+      currentLang === "zh"
+        ? `用户选中的芯片手册引用：${citation}`
+        : `Manual citation selected by user: ${citation}`;
     await app.updateModelContext({
-      content: [{ type: "text", text: `Manual citation selected by user: ${citation}` }],
+      content: [{ type: "text", text: payloadText }],
     });
-    statusToast = `Attached ${buildCitation(activeLine)} to next message`;
+    statusToast = `${t("attachedPrefix")} ${buildCitation(activeLine)} ${t("attachedSuffix")}`;
     render();
   });
 
   document.getElementById("btn-ask")?.addEventListener("click", async () => {
     if (!activeLine) return;
     const citation = buildCitation(activeLine);
+    const prompt =
+      currentLang === "zh"
+        ? `请结合手册原文 ${citation}：“${activeLine.text}”，详细解释其硬件机制及对应的 STM32 寄存器/HAL 配置要点。`
+        : `Explain ${citation}: "${activeLine.text}" and show the exact STM32 register/HAL implication.`;
     await app.sendMessage({
       role: "user",
       content: {
         type: "text",
-        text: `Explain ${citation}: "${activeLine.text}" and show the exact STM32 register/HAL implication.`,
+        text: prompt,
       },
     });
   });
 }
 
-// Register lifecycle handlers BEFORE app.connect() per SEP-1865 / Antigravity MCP Apps spec.
 app.ontoolinput = ({ arguments: args }) => {
   const q = args && typeof args === "object" ? String((args as Record<string, unknown>).query ?? "") : "";
-  statusToast = q ? `Inspecting "${q}"...` : "Loading manual...";
+  statusToast = q ? `${t("searching")} "${q}"` : t("waiting");
   if (!state) {
     root.innerHTML = `<div class="shell"><div class="empty-state">${escapeHtml(statusToast)}</div></div>`;
   }
@@ -416,6 +496,10 @@ app.ontoolresult = (result) => {
 app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (!userChoseLang && ctx.locale) {
+    currentLang = ctx.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
+    render();
+  }
 };
 
 async function init(): Promise<void> {
@@ -424,14 +508,20 @@ async function init(): Promise<void> {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  if (!userChoseLang && ctx?.locale) {
+    currentLang = ctx.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
+  }
 
-  // If opened from side-pane "+" menu with no initial tool result yet, fetch Page 1
   if (!state) {
     try {
       const docsRes = await app.callServerTool({ name: "app_list_docs", arguments: {} });
       const data = docsRes.structuredContent as { docs?: DocSummary[] } | undefined;
       if (data?.docs && data.docs.length > 0) {
-        await loadPage(data.docs[0].doc_id, 1, []);
+        const preferred =
+          currentLang === "zh"
+            ? data.docs.find((d) => d.doc_id.toUpperCase().includes("ZH")) ?? data.docs[0]
+            : data.docs[0];
+        await loadPage(preferred.doc_id, 1, []);
       }
     } catch {
       // Wait for host tool result
