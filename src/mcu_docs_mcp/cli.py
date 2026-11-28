@@ -1,0 +1,250 @@
+"""Rich/JSON CLI for mcu-docs-mcp: index, search, calc, ioc2json, uvprojx2json, diff, audit, fetch, norm, git-install, serve."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+from .auditor import audit_project
+from .calculators import calc_can_bittiming, calc_tim_deadtime, calc_tim_pwm, calc_uart_baud
+from .fetcher import fetch_stm32_open_data
+from .ioc_parser import parse_ioc_file
+from .mcp_server import main as serve_main
+from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
+from .uvprojx_parser import parse_uvprojx_file
+from .workspace_state import WorkspaceRegistry
+
+
+def _format_norm_text(path: Path) -> str:
+    """Produce deterministically sorted text for `git diff` textconv on .ioc or .uvprojx."""
+    suf = path.suffix.lower()
+    if suf == ".ioc":
+        data = parse_ioc_file(path)
+        lines = [
+            f"# MCU: {data['mcu'].get('user_name') or data['mcu'].get('name')} ({data['mcu'].get('package')})",
+            f"# Toolchain: {data['mcu'].get('toolchain')}",
+            "",
+            "[Clocks]",
+        ]
+        for k, v in sorted(data.get("clocks", {}).items()):
+            lines.append(f"  {k} = {v}")
+        lines.append("")
+        lines.append("[Pins]")
+        for pin, info in sorted(data.get("pins", {}).items()):
+            lbl = f" [{info['label']}]" if info.get("label") else ""
+            lines.append(f"  {pin}: {info.get('signal')}{lbl}")
+        lines.append("")
+        lines.append("[Peripherals]")
+        for pname, params in sorted(data.get("peripherals", {}).items()):
+            for pk, pv in sorted(params.items()):
+                lines.append(f"  {pname}.{pk} = {pv}")
+        lines.append("")
+        lines.append("[DMA]")
+        for dk, dv in sorted(data.get("dma", {}).items()):
+            lines.append(f"  {dk} = {json.dumps(dv, sort_keys=True)}")
+        return "\n".join(lines) + "\n"
+
+    if suf == ".uvprojx":
+        data = parse_uvprojx_file(path)
+        lines = []
+        for tgt in data.get("targets", []):
+            lines.append(f"[Target: {tgt['target_name']}]")
+            lines.append(f"  device = {tgt['device']}")
+            lines.append(f"  optimization = {tgt['optimization']}")
+            lines.append(f"  scatter_file = {tgt['scatter_file']}")
+            lines.append("  [Defines]")
+            for d in tgt.get("defines", []):
+                lines.append(f"    {d}")
+            lines.append("  [IncludePaths]")
+            for inc in tgt.get("include_paths", []):
+                lines.append(f"    {inc}")
+            lines.append("  [Files]")
+            for fp in tgt.get("files", []):
+                lines.append(f"    {fp}")
+        return "\n".join(lines) + "\n"
+
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def install_git_textconv(repo_dir: Path) -> dict:
+    """Install mcu-docs norm as git diff textconv driver for .ioc and .uvprojx in `repo_dir`."""
+    git_dir = repo_dir / ".git"
+    if not git_dir.exists():
+        raise FileNotFoundError(f"Not a git repository: {repo_dir}")
+
+    attr_path = repo_dir / ".gitattributes"
+    existing = attr_path.read_text(encoding="utf-8") if attr_path.exists() else ""
+    rules = ["*.ioc diff=mcu-ioc", "*.uvprojx diff=mcu-uvprojx"]
+    new_lines = [ln for ln in existing.splitlines() if ln.strip()]
+    for rule in rules:
+        if rule not in new_lines:
+            new_lines.append(rule)
+    attr_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+
+    subprocess.run(["git", "-C", str(repo_dir), "config", "diff.mcu-ioc.textconv", "mcu-docs norm"], check=True)
+    subprocess.run(["git", "-C", str(repo_dir), "config", "diff.mcu-uvprojx.textconv", "mcu-docs norm"], check=True)
+    return {"gitattributes": str(attr_path), "drivers": ["mcu-ioc", "mcu-uvprojx"]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="mcu-docs", description="STM32/MCU Docs Locator, Calculators & CubeMX/Keil Diff CLI")
+    parser.add_argument("--data-dir", default=None, help="SQLite index data directory")
+    parser.add_argument("--demo-dir", default=None, help="Demo dataset directory")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_idx = sub.add_parser("index", help="Index a PDF manual into SQLite FTS5 line-bbox index")
+    p_idx.add_argument("pdf_path")
+    p_idx.add_argument("--doc-id", default=None)
+    p_idx.add_argument("--title", default=None)
+
+    p_search = sub.add_parser("search", help="Search indexed PDF manuals down to [Doc §Sec, P.x, L.y]")
+    p_search.add_argument("query")
+    p_search.add_argument("--doc-id", default=None)
+    p_search.add_argument("--limit", type=int, default=5)
+
+    p_calc = sub.add_parser("calc", help="Run silicon timing calculators")
+    p_calc.add_argument("mode", choices=["tim_deadtime", "tim_pwm", "uart_baud", "can_bittiming"])
+    p_calc.add_argument("--clk-mhz", type=float, required=True)
+    p_calc.add_argument("--target-ns", type=float, default=200.0)
+    p_calc.add_argument("--ckd-div", type=int, default=1)
+    p_calc.add_argument("--freq-hz", type=float, default=20000.0)
+    p_calc.add_argument("--duty", type=float, default=50.0)
+    p_calc.add_argument("--baud", type=int, default=115200)
+    p_calc.add_argument("--kbps", type=float, default=500.0)
+
+    p_ioc = sub.add_parser("ioc2json", help="Convert CubeMX .ioc to structured JSON")
+    p_ioc.add_argument("ioc_path")
+
+    p_uv = sub.add_parser("uvprojx2json", help="Convert Keil .uvprojx to structured JSON")
+    p_uv.add_argument("uvprojx_path")
+
+    p_norm = sub.add_parser("norm", help="Normalize .ioc or .uvprojx into sorted text (for git diff textconv)")
+    p_norm.add_argument("file_path")
+
+    p_gi = sub.add_parser("git-install", help="Configure .gitattributes and git diff textconv for .ioc/.uvprojx")
+    p_gi.add_argument("--repo", default=".", help="Path to target git repository")
+
+    p_fetch = sub.add_parser("fetch", help="Fetch official STM32_open_pin_data XML and CMSIS-SVD for an MCU part")
+    p_fetch.add_argument("part")
+    p_fetch.add_argument("--out-dir", default=None)
+
+    p_diff = sub.add_parser("diff", help="Semantic diff of .ioc and/or .uvprojx files")
+    p_diff.add_argument("--ioc-before", default=None)
+    p_diff.add_argument("--ioc-after", default=None)
+    p_diff.add_argument("--uvprojx-before", default=None)
+    p_diff.add_argument("--uvprojx-after", default=None)
+    p_diff.add_argument("--json", action="store_true", help="Output JSON instead of Markdown")
+
+    p_audit = sub.add_parser("audit", help="Cross-audit .ioc + .uvprojx against SVD, Pins & Errata")
+    p_audit.add_argument("ioc_path")
+    p_audit.add_argument("--uvprojx", default=None)
+    p_audit.add_argument("--json", action="store_true")
+
+    sub.add_parser("serve", help="Run MCP stdio server")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "serve":
+        serve_args = []
+        if args.data_dir:
+            serve_args.extend(["--data-dir", args.data_dir])
+        if args.demo_dir:
+            serve_args.extend(["--demo-dir", args.demo_dir])
+        serve_main(serve_args)
+        return 0
+
+    if args.cmd == "ioc2json":
+        print(json.dumps(parse_ioc_file(args.ioc_path), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "uvprojx2json":
+        print(json.dumps(parse_uvprojx_file(args.uvprojx_path), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "norm":
+        sys.stdout.write(_format_norm_text(Path(args.file_path)))
+        return 0
+
+    if args.cmd == "git-install":
+        res = install_git_textconv(Path(args.repo).resolve())
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.cmd == "calc":
+        if args.mode == "tim_deadtime":
+            res = calc_tim_deadtime(args.clk_mhz, args.target_ns, args.ckd_div)
+        elif args.mode == "tim_pwm":
+            res = calc_tim_pwm(args.clk_mhz, args.freq_hz, args.duty)
+        elif args.mode == "uart_baud":
+            res = calc_uart_baud(args.clk_mhz, args.baud)
+        else:
+            res = calc_can_bittiming(args.clk_mhz, args.kbps)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "diff":
+        ioc_d = None
+        uv_d = None
+        after_ioc = None
+        if args.ioc_before and args.ioc_after:
+            after_ioc = parse_ioc_file(args.ioc_after)
+            ioc_d = diff_ioc(parse_ioc_file(args.ioc_before), after_ioc)
+        if args.uvprojx_before and args.uvprojx_after:
+            uv_d = diff_uvprojx(parse_uvprojx_file(args.uvprojx_before), parse_uvprojx_file(args.uvprojx_after), after_ioc=after_ioc)
+        if args.json:
+            print(json.dumps({"ioc_diff": ioc_d, "uvprojx_diff": uv_d}, indent=2, ensure_ascii=False))
+        else:
+            print(format_diff_markdown(ioc_d, uv_d))
+        return 0
+
+    reg = WorkspaceRegistry(data_dir=args.data_dir, demo_dir=args.demo_dir)
+    try:
+        if args.cmd == "fetch":
+            dest = Path(args.out_dir) if args.out_dir else reg.data_dir
+            res = fetch_stm32_open_data(args.part, dest)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+
+        reg.ensure_bootstrapped()
+        if args.cmd == "index":
+            res = reg.index.index_pdf(Path(args.pdf_path), doc_id=args.doc_id, title=args.title, force=True)
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+
+        if args.cmd == "search":
+            hits = reg.index.search(args.query, doc_id=args.doc_id, limit=args.limit)
+            for idx, h in enumerate(hits, start=1):
+                print(f"{idx}. {h.citation} {h.text}")
+            return 0
+
+        if args.cmd == "audit":
+            report = audit_project(
+                ioc_path=args.ioc_path,
+                uvprojx_path=args.uvprojx,
+                svd_db=reg.svd_db,
+                pin_db=reg.pin_db,
+                manual_index=reg.index,
+            )
+            if args.json:
+                print(json.dumps(report, indent=2, ensure_ascii=False))
+            else:
+                print(
+                    f"MCU: {report['mcu'].get('user_name')} | Findings: {report['finding_count']} "
+                    f"(CRITICAL: {report['critical_count']})"
+                )
+                for idx, f in enumerate(report["findings"], start=1):
+                    c_str = f" {f['citation']['citation']}" if f.get("citation") else ""
+                    print(f"  {idx}. [{f['severity']}] {f['title']}{c_str}")
+                    print(f"     {f['detail']}")
+            return 0
+    finally:
+        reg.close()
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

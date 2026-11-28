@@ -1,0 +1,167 @@
+"""STM32_open_pin_data XML parser for alternate-function (GPIO_AF) lookup and conflict checks."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+import xml.etree.ElementTree as ET
+
+
+def _strip_ns(tag: str) -> str:
+    return tag.split("}", 1)[-1]
+
+
+def _extract_af_code(raw: str) -> str:
+    m = re.search(r"GPIO_AF(\d+)", raw)
+    if m:
+        return f"AF{m.group(1)}"
+    m2 = re.search(r"AF(\d+)", raw)
+    if m2:
+        return f"AF{m2.group(1)}"
+    return raw.strip()
+
+
+@dataclass
+class PinSignalEntry:
+    signal: str
+    af: str = ""
+    af_macro: str = ""
+    iomodes: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "signal": self.signal,
+            "af": self.af,
+            "af_macro": self.af_macro,
+            "iomodes": self.iomodes,
+        }
+
+
+@dataclass
+class PinEntry:
+    name: str
+    position: str
+    pin_type: str
+    signals: list[PinSignalEntry] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {
+            "pin": self.name,
+            "position": self.position,
+            "type": self.pin_type,
+            "signals": [s.to_dict() for s in self.signals],
+        }
+
+
+class PinDatabase:
+    """In-memory pinout and alternate-function mapping database parsed from CubeMX MCU XML."""
+
+    def __init__(self, mcu_name: str, family: str, package: str, pins: dict[str, PinEntry]) -> None:
+        self.mcu_name = mcu_name
+        self.family = family
+        self.package = package
+        self.pins = pins
+
+    @classmethod
+    def from_xml(cls, path: str | Path) -> "PinDatabase":
+        tree = ET.parse(str(path))
+        root = tree.getroot()
+        mcu_name = root.attrib.get("RefName", Path(path).stem)
+        family = root.attrib.get("Family", "")
+        package = root.attrib.get("Package", "")
+
+        pins: dict[str, PinEntry] = {}
+        for elem in root:
+            if _strip_ns(elem.tag) != "Pin":
+                continue
+            pin_name = elem.attrib.get("Name", "").strip()
+            if not pin_name:
+                continue
+            position = elem.attrib.get("Position", "")
+            pin_type = elem.attrib.get("Type", "")
+
+            signals: list[PinSignalEntry] = []
+            for child in elem:
+                if _strip_ns(child.tag) != "Signal":
+                    continue
+                sig_name = child.attrib.get("Name", "").strip()
+                if not sig_name:
+                    continue
+                af_macro = child.attrib.get("GPIO_AF", "")
+                iomodes = child.attrib.get("IOModes", "")
+                for sub in child:
+                    if _strip_ns(sub.tag) == "SpecificParameter" and sub.attrib.get("Name") == "GPIO_AF":
+                        pv = next((c for c in sub if _strip_ns(c.tag) == "PossibleValue" and c.text), None)
+                        if pv is not None and pv.text:
+                            af_macro = pv.text.strip()
+                af_code = _extract_af_code(af_macro) if af_macro else ""
+                signals.append(
+                    PinSignalEntry(
+                        signal=sig_name,
+                        af=af_code,
+                        af_macro=af_macro,
+                        iomodes=iomodes,
+                    )
+                )
+
+            pins[pin_name] = PinEntry(
+                name=pin_name,
+                position=position,
+                pin_type=pin_type,
+                signals=signals,
+            )
+
+        return cls(mcu_name=mcu_name, family=family, package=package, pins=pins)
+
+    def supports_signal(self, pin_name: str, signal_name: str) -> tuple[bool, str]:
+        """Check whether `pin_name` supports `signal_name` (ignoring CubeMX GPIO_* generic modes)."""
+        pin_key = pin_name.split("-", 1)[0].strip().upper()
+        pin = next((p for k, p in self.pins.items() if k.upper() == pin_key), None)
+        if pin is None:
+            return True, ""
+        if signal_name.startswith(("GPIO_", "RCC_", "SYS_")):
+            # Still verify GPIO_Output / Input / Analog or exact signal if present
+            if signal_name in {"GPIO_Output", "GPIO_Input", "GPIO_Analog"} or signal_name.startswith("GPIO_EXTI"):
+                return True, ""
+        for sig in pin.signals:
+            if sig.signal.upper() == signal_name.upper():
+                return True, sig.af or sig.af_macro
+        return False, ""
+
+    def lookup(self, query: str, limit: int = 20) -> dict:
+        """Look up by pin name (e.g. 'PA9') or signal/peripheral (e.g. 'TIM1_CH2', 'USART1')."""
+        q = query.strip().upper()
+        # Direct pin match
+        exact_pin = next((p for k, p in self.pins.items() if k.upper() == q or k.upper().split("-")[0] == q), None)
+        if exact_pin is not None:
+            return {
+                "mcu": self.mcu_name,
+                "package": self.package,
+                "query_type": "pin",
+                "pin": exact_pin.to_dict(),
+                "matches": [],
+            }
+
+        # Signal / peripheral search across all pins
+        matches: list[dict] = []
+        for pin in self.pins.values():
+            for sig in pin.signals:
+                if q in sig.signal.upper() or (sig.af and q == sig.af.upper()):
+                    matches.append(
+                        {
+                            "pin": pin.name,
+                            "position": pin.position,
+                            "signal": sig.signal,
+                            "af": sig.af,
+                            "af_macro": sig.af_macro,
+                        }
+                    )
+        return {
+            "mcu": self.mcu_name,
+            "package": self.package,
+            "query_type": "signal",
+            "query": query,
+            "pin": None,
+            "matches": matches[:limit],
+        }

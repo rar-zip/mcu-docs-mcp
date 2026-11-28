@@ -1,0 +1,12 @@
+{
+  "name": "mcu-docs-mcp",
+  "version": "0.1.0",
+  "description": "Line-level MCU PDF manual viewer with yellow bbox highlights, CMSIS-SVD register decoder, deterministic STM32 timing calculators, and CubeMX .ioc / Keil .uvprojx semantic diff & hardware auditor.",
+  "author": {
+    "name": "rar-zip",
+    "url": "https://github.com/rar-zip"
+  },
+  "repository": "https://github.com/rar-zip/mcu-docs-mcp",
+  "license": "MIT",
+  "keywords": ["stm32", "mcu", "embedded", "cubemx", "keil", "svd", "mcp", "mcp-apps"]
+}

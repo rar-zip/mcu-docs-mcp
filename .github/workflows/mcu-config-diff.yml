@@ -1,0 +1,76 @@
+name: MCU CubeMX & Keil Config Semantic Diff
+
+on:
+  pull_request:
+    paths:
+      - "**/*.ioc"
+      - "**/*.uvprojx"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  mcu-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install mcu-docs-mcp
+        run: pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
+
+      - name: Compute semantic .ioc / .uvprojx diff
+        run: |
+          IOC_FILE=$(git diff --name-only HEAD~1 HEAD -- '*.ioc' | head -n 1 || true)
+          UV_FILE=$(git diff --name-only HEAD~1 HEAD -- '*.uvprojx' | head -n 1 || true)
+          mkdir -p /tmp/base_cfg
+          ARGS=""
+          if [ -n "$IOC_FILE" ] && git cat-file -e "HEAD~1:$IOC_FILE" 2>/dev/null; then
+            git show "HEAD~1:$IOC_FILE" > /tmp/base_cfg/before.ioc
+            ARGS="$ARGS --ioc-before /tmp/base_cfg/before.ioc --ioc-after $IOC_FILE"
+          fi
+          if [ -n "$UV_FILE" ] && git cat-file -e "HEAD~1:$UV_FILE" 2>/dev/null; then
+            git show "HEAD~1:$UV_FILE" > /tmp/base_cfg/before.uvprojx
+            ARGS="$ARGS --uvprojx-before /tmp/base_cfg/before.uvprojx --uvprojx-after $UV_FILE"
+          fi
+          echo "<!-- mcu-docs-mcp-diff -->" > /tmp/mcu_diff.md
+          if [ -n "$ARGS" ]; then
+            mcu-docs diff $ARGS >> /tmp/mcu_diff.md
+          else
+            echo "No modified .ioc or .uvprojx compared to base commit." >> /tmp/mcu_diff.md
+          fi
+
+      - name: Comment or update PR semantic diff
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- mcu-docs-mcp-diff -->';
+            const body = fs.readFileSync('/tmp/mcu_diff.md', 'utf8');
+            const { data: comments } = await github.rest.issues.listComments({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                issue_number: context.issue.number,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body,
+              });
+            }

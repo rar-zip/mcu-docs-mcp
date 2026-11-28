@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<device schemaVersion="1.1">
+  <name>STM32F407</name>
+  <version>1.0</version>
+  <description>STM32F407VG Cortex-M4 Motor Drive Reference Subset SVD</description>
+  <size>32</size>
+  <access>read-write</access>
+  <resetValue>0x00000000</resetValue>
+  <peripherals>
+    <peripheral>
+      <name>TIM1</name>
+      <groupName>TIM</groupName>
+      <description>Advanced-control timer 1</description>
+      <baseAddress>0x40010000</baseAddress>
+      <registers>
+        <register>
+          <name>CR1</name>
+          <description>Control register 1</description>
+          <addressOffset>0x00</addressOffset>
+          <size>32</size>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field><name>CKD</name><bitOffset>8</bitOffset><bitWidth>2</bitWidth><description>Clock division for dead-time and digital filters</description>
+              <enumeratedValues>
+                <enumeratedValue><name>Div1</name><value>0</value></enumeratedValue>
+                <enumeratedValue><name>Div2</name><value>1</value></enumeratedValue>
+                <enumeratedValue><name>Div4</name><value>2</value></enumeratedValue>
+              </enumeratedValues>
+            </field>
+            <field><name>ARPE</name><bitOffset>7</bitOffset><bitWidth>1</bitWidth><description>Auto-reload preload enable</description></field>
+            <field><name>CEN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><description>Counter enable</description></field>
+          </fields>
+        </register>
+        <register>
+          <name>PSC</name>
+          <description>Prescaler</description>
+          <addressOffset>0x28</addressOffset>
+          <fields><field><name>PSC</name><bitOffset>0</bitOffset><bitWidth>16</bitWidth><description>Prescaler value (CK_CNT = f_CK_PSC / (PSC + 1))</description></field></fields>
+        </register>
+        <register>
+          <name>ARR</name>
+          <description>Auto-reload register</description>
+          <addressOffset>0x2C</addressOffset>
+          <resetValue>0x0000FFFF</resetValue>
+          <fields><field><name>ARR</name><bitOffset>0</bitOffset><bitWidth>16</bitWidth><description>Auto-reload value</description></field></fields>
+        </register>
+        <register>
+          <name>BDTR</name>
+          <description>Break and dead-time register</description>
+          <addressOffset>0x44</addressOffset>
+          <size>32</size>
+          <resetValue>0x00000000</resetValue>
+          <fields>
+            <field><name>MOE</name><bitOffset>15</bitOffset><bitWidth>1</bitWidth><description>Main output enable</description></field>
+            <field><name>AOE</name><bitOffset>14</bitOffset><bitWidth>1</bitWidth><description>Automatic output enable</description></field>
+            <field><name>BKP</name><bitOffset>13</bitOffset><bitWidth>1</bitWidth><description>Break polarity</description></field>
+            <field><name>BKE</name><bitOffset>12</bitOffset><bitWidth>1</bitWidth><description>Break enable</description></field>
+            <field><name>OSSR</name><bitOffset>11</bitOffset><bitWidth>1</bitWidth><description>Off-state selection for Run mode</description></field>
+            <field><name>OSSI</name><bitOffset>10</bitOffset><bitWidth>1</bitWidth><description>Off-state selection for Idle mode</description></field>
+            <field><name>LOCK</name><bitOffset>8</bitOffset><bitWidth>2</bitWidth><description>Lock configuration</description></field>
+            <field><name>DTG</name><bitRange>[7:0]</bitRange><description>Dead-time generator setup (4 nonlinear ranges)</description></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral derivedFrom="TIM1">
+      <name>TIM8</name>
+      <description>Advanced-control timer 8</description>
+      <baseAddress>0x40010400</baseAddress>
+    </peripheral>
+    <peripheral>
+      <name>USART1</name>
+      <groupName>USART</groupName>
+      <description>Universal synchronous asynchronous receiver transmitter 1</description>
+      <baseAddress>0x40011000</baseAddress>
+      <registers>
+        <register>
+          <name>SR</name>
+          <description>Status register</description>
+          <addressOffset>0x00</addressOffset>
+          <resetValue>0x00C00000</resetValue>
+          <fields>
+            <field><name>TXE</name><bitOffset>7</bitOffset><bitWidth>1</bitWidth><description>Transmit data register empty</description></field>
+            <field><name>TC</name><bitOffset>6</bitOffset><bitWidth>1</bitWidth><description>Transmission complete</description></field>
+            <field><name>RXNE</name><bitOffset>5</bitOffset><bitWidth>1</bitWidth><description>Read data register not empty</description></field>
+            <field><name>ORE</name><bitOffset>3</bitOffset><bitWidth>1</bitWidth><description>Overrun error</description></field>
+          </fields>
+        </register>
+        <register>
+          <name>BRR</name>
+          <description>Baud rate register</description>
+          <addressOffset>0x08</addressOffset>
+          <fields>
+            <field><name>DIV_Mantissa</name><bitOffset>4</bitOffset><bitWidth>12</bitWidth><description>Mantissa of USARTDIV</description></field>
+            <field><name>DIV_Fraction</name><bitOffset>0</bitOffset><bitWidth>4</bitWidth><description>Fraction of USARTDIV (1/16ths when OVER8=0)</description></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>SPI1</name>
+      <groupName>SPI</groupName>
+      <description>Serial peripheral interface 1</description>
+      <baseAddress>0x40013000</baseAddress>
+      <registers>
+        <register>
+          <name>CR1</name>
+          <description>Control register 1</description>
+          <addressOffset>0x00</addressOffset>
+          <fields>
+            <field><name>SSM</name><bitOffset>9</bitOffset><bitWidth>1</bitWidth><description>Software slave management</description></field>
+            <field><name>SPE</name><bitOffset>6</bitOffset><bitWidth>1</bitWidth><description>SPI enable</description></field>
+            <field><name>BR</name><bitOffset>3</bitOffset><bitWidth>3</bitWidth><description>Baud rate control</description></field>
+            <field><name>MSTR</name><bitOffset>2</bitOffset><bitWidth>1</bitWidth><description>Master selection</description></field>
+          </fields>
+        </register>
+        <register>
+          <name>SR</name>
+          <description>Status register</description>
+          <addressOffset>0x08</addressOffset>
+          <resetValue>0x00000002</resetValue>
+          <fields>
+            <field><name>BSY</name><bitOffset>7</bitOffset><bitWidth>1</bitWidth><description>Busy flag (do not raise NSS while BSY=1)</description></field>
+            <field><name>TXE</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth><description>Transmit buffer empty</description></field>
+            <field><name>RXNE</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><description>Receive buffer not empty</description></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>I2C1</name>
+      <groupName>I2C</groupName>
+      <description>Inter-integrated circuit 1</description>
+      <baseAddress>0x40005400</baseAddress>
+      <registers>
+        <register>
+          <name>CR1</name>
+          <description>Control register 1</description>
+          <addressOffset>0x00</addressOffset>
+          <fields>
+            <field><name>SWRST</name><bitOffset>15</bitOffset><bitWidth>1</bitWidth><description>Software reset (used in ES0182 2.1.13 BUSY recovery)</description></field>
+            <field><name>PE</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth><description>Peripheral enable</description></field>
+          </fields>
+        </register>
+        <register>
+          <name>SR2</name>
+          <description>Status register 2</description>
+          <addressOffset>0x18</addressOffset>
+          <fields>
+            <field><name>BUSY</name><bitOffset>1</bitOffset><bitWidth>1</bitWidth><description>Bus busy flag</description></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+    <peripheral>
+      <name>CAN1</name>
+      <groupName>CAN</groupName>
+      <description>Controller area network 1</description>
+      <baseAddress>0x40006400</baseAddress>
+      <registers>
+        <register>
+          <name>BTR</name>
+          <description>Bit timing register</description>
+          <addressOffset>0x1C</addressOffset>
+          <resetValue>0x01230000</resetValue>
+          <fields>
+            <field><name>SJW</name><bitOffset>24</bitOffset><bitWidth>2</bitWidth><description>Resynchronization jump width - 1</description></field>
+            <field><name>TS2</name><bitOffset>20</bitOffset><bitWidth>3</bitWidth><description>Time segment 2 - 1</description></field>
+            <field><name>TS1</name><bitOffset>16</bitOffset><bitWidth>4</bitWidth><description>Time segment 1 - 1</description></field>
+            <field><name>BRP</name><bitOffset>0</bitOffset><bitWidth>10</bitWidth><description>Baud rate prescaler - 1</description></field>
+          </fields>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

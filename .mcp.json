@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "mcu_docs_mcp": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/rar-zip/mcu-docs-mcp",
+        "mcu-docs-mcp"
+      ]
+    }
+  }
+}

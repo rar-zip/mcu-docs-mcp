@@ -1,0 +1,80 @@
+"""Keil MDK .uvprojx XML parser producing deterministic structured JSON."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+
+def _find_text(elem: ET.Element | None, path: str, default: str = "") -> str:
+    if elem is None:
+        return default
+    node = elem.find(path)
+    if node is None or node.text is None:
+        return default
+    return node.text.strip()
+
+
+def _split_semicolon_list(raw: str) -> list[str]:
+    if not raw:
+        return []
+    parts = [p.strip().replace("\\", "/") for p in raw.split(";")]
+    return [p for p in parts if p]
+
+
+def _split_defines(raw: str) -> list[str]:
+    if not raw:
+        return []
+    parts = [p.strip() for p in raw.replace(";", ",").split(",")]
+    return [p for p in parts if p]
+
+
+def parse_uvprojx_file(path: str | Path) -> dict:
+    """Parse a Keil uVision5 .uvprojx project XML into deterministic structured JSON."""
+    proj_path = Path(path)
+    tree = ET.parse(str(proj_path))
+    root = tree.getroot()
+
+    targets = []
+    for t_elem in root.findall("./Targets/Target"):
+        target_name = _find_text(t_elem, "TargetName")
+        t_opt = t_elem.find("TargetOption")
+        t_comm = t_opt.find("TargetCommonOption") if t_opt is not None else None
+        cads = t_opt.find("./TargetArmAds/Cads") if t_opt is not None else None
+        vc = cads.find("VariousControls") if cads is not None else None
+        lads = t_opt.find("./TargetArmAds/LDads") if t_opt is not None else None
+
+        defines = _split_defines(_find_text(vc, "Define"))
+        include_paths = _split_semicolon_list(_find_text(vc, "IncludePath"))
+
+        groups: dict[str, list[str]] = {}
+        all_files: list[str] = []
+        for g_elem in t_elem.findall("./Groups/Group"):
+            g_name = _find_text(g_elem, "GroupName")
+            g_files: list[str] = []
+            for f_elem in g_elem.findall("./Files/File"):
+                fp = _find_text(f_elem, "FilePath").replace("\\", "/")
+                if fp:
+                    g_files.append(fp)
+                    all_files.append(fp)
+            groups[g_name] = sorted(g_files)
+
+        targets.append(
+            {
+                "target_name": target_name,
+                "device": _find_text(t_comm, "Device"),
+                "vendor": _find_text(t_comm, "Vendor"),
+                "output_name": _find_text(t_comm, "OutputName"),
+                "optimization": _find_text(cads, "Optim"),
+                "defines": sorted(defines),
+                "include_paths": include_paths,
+                "scatter_file": _find_text(lads, "ScatterFile").replace("\\", "/"),
+                "groups": dict(sorted(groups.items())),
+                "files": sorted(all_files),
+            }
+        )
+
+    return {
+        "source_file": str(proj_path),
+        "targets": targets,
+    }

@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mcu-docs-mcp"
+version = "0.1.0"
+description = "Line-level MCU manual locator with interactive MCP App viewer, CMSIS-SVD/Pin AF lookup, silicon timing calculators, and CubeMX .ioc / Keil .uvprojx semantic diff & auditor."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "mcu-docs-mcp contributors" }
+]
+keywords = ["stm32", "mcu", "mcp", "mcp-apps", "cubemx", "keil", "svd", "embedded", "firmware"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Embedded Systems",
+]
+dependencies = [
+  "pymupdf>=1.24.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.4.0",
+]
+
+[project.scripts]
+mcu-docs = "mcu_docs_mcp.cli:main"
+mcu-docs-mcp = "mcu_docs_mcp.mcp_server:main"
+
+[project.urls]
+Homepage = "https://github.com/rar-zip/mcu-docs-mcp"
+Repository = "https://github.com/rar-zip/mcu-docs-mcp"
+Issues = "https://github.com/rar-zip/mcu-docs-mcp/issues"
+Changelog = "https://github.com/rar-zip/mcu-docs-mcp/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mcu_docs_mcp = ["static/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

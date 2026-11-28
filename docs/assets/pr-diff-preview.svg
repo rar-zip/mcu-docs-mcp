@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="410" viewBox="0 0 880 410">
+  <rect width="880" height="410" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <!-- Header -->
+  <rect x="1" y="1" width="878" height="44" rx="11" fill="#161b22"/>
+  <line x1="1" y1="45" x2="879" y2="45" stroke="#30363d" stroke-width="1"/>
+  <circle cx="24" cy="23" r="10" fill="#238636"/>
+  <text x="44" y="28" font-family="Segoe UI, system-ui, sans-serif" font-size="13" font-weight="600" fill="#e6edf3">github-actions[bot]</text>
+  <text x="180" y="28" font-family="Segoe UI, system-ui, sans-serif" font-size="12" fill="#8b949e">commented on Pull Request · mcu-docs diff</text>
+
+  <!-- Title -->
+  <text x="24" y="76" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#e6edf3">MCU Configuration Semantic Diff</text>
+
+  <!-- Warning Cards -->
+  <rect x="24" y="92" width="832" height="32" rx="6" fill="#3b1219" stroke="#f85149" stroke-width="1"/>
+  <text x="36" y="113" font-family="Consolas, monospace" font-size="12" fill="#ffa198">[CRITICAL] CAN_BITRATE_DRIFT: APB1 shifted 42 MHz -&gt; 24 MHz; CAN1 drifted 500.0 -&gt; 285.714 kbps</text>
+
+  <rect x="24" y="132" width="832" height="32" rx="6" fill="#3b1219" stroke="#f85149" stroke-width="1"/>
+  <text x="36" y="153" font-family="Consolas, monospace" font-size="12" fill="#ffa198">[CRITICAL] COMPLEMENTARY_SHOOT_THROUGH: TIM1 CH1/CH1N active with DeadTime=0 (set DTG=0x22)</text>
+
+  <rect x="24" y="172" width="832" height="32" rx="6" fill="#3b1219" stroke="#f85149" stroke-width="1"/>
+  <text x="36" y="193" font-family="Consolas, monospace" font-size="12" fill="#ffa198">[CRITICAL] HSE_VALUE_MISMATCH: .ioc HSE_VALUE=25000000 Hz vs Keil HSE_VALUE=8000000U</text>
+
+  <rect x="24" y="212" width="832" height="32" rx="6" fill="#342209" stroke="#d29922" stroke-width="1"/>
+  <text x="36" y="233" font-family="Consolas, monospace" font-size="12" fill="#f2cc60">[HIGH] KEIL_REMOVED_FILES: Target 'motor_ctrl' dropped ../App/Src/drv_gate_driver.c</text>
+
+  <!-- Pinout Diff Table -->
+  <text x="24" y="272" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="600" fill="#e6edf3">Pinout Changes</text>
+  <rect x="24" y="284" width="832" height="104" rx="6" fill="#161b22" stroke="#30363d"/>
+  <line x1="24" y1="312" x2="856" y2="312" stroke="#30363d"/>
+  <line x1="24" y1="338" x2="856" y2="338" stroke="#21262d"/>
+  <line x1="24" y1="364" x2="856" y2="364" stroke="#21262d"/>
+
+  <text x="40" y="303" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#8b949e">Pin</text>
+  <text x="160" y="303" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#8b949e">Before</text>
+  <text x="380" y="303" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#8b949e">After</text>
+  <text x="610" y="303" font-family="Segoe UI, sans-serif" font-size="12" font-weight="600" fill="#8b949e">Label</text>
+
+  <text x="40" y="330" font-family="Consolas, monospace" font-size="12" fill="#79c0ff">PA9</text>
+  <text x="160" y="330" font-family="Consolas, monospace" font-size="12" fill="#ffa198">USART1_TX</text>
+  <text x="380" y="330" font-family="Consolas, monospace" font-size="12" fill="#7ee787">GPIO_Output</text>
+  <text x="610" y="330" font-family="Consolas, monospace" font-size="12" fill="#e6edf3">DBG_TX -&gt; STATUS_LED</text>
+
+  <text x="40" y="356" font-family="Consolas, monospace" font-size="12" fill="#79c0ff">PB6</text>
+  <text x="160" y="356" font-family="Consolas, monospace" font-size="12" fill="#8b949e">(unassigned)</text>
+  <text x="380" y="356" font-family="Consolas, monospace" font-size="12" fill="#7ee787">I2C1_SCL</text>
+  <text x="610" y="356" font-family="Consolas, monospace" font-size="12" fill="#8b949e">- -&gt; -</text>
+
+  <text x="40" y="381" font-family="Consolas, monospace" font-size="12" fill="#79c0ff">PB7</text>
+  <text x="160" y="381" font-family="Consolas, monospace" font-size="12" fill="#8b949e">(unassigned)</text>
+  <text x="380" y="381" font-family="Consolas, monospace" font-size="12" fill="#7ee787">I2C1_SDA</text>
+  <text x="610" y="381" font-family="Consolas, monospace" font-size="12" fill="#8b949e">- -&gt; -</text>
+</svg>

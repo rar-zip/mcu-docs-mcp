@@ -1,0 +1,708 @@
+"""Binary-safe JSON-RPC 2.0 MCP stdio server with full SEP-1865 MCP Apps UI support."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import traceback
+from typing import Any
+
+from . import __version__
+from .auditor import audit_project
+from .calculators import (
+    calc_can_bittiming,
+    calc_tim_deadtime,
+    calc_tim_pwm,
+    calc_uart_baud,
+)
+from .fetcher import fetch_stm32_open_data
+from .ioc_parser import parse_ioc_file
+from .pin_af import PinDatabase
+from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
+from .svd_index import SvdDatabase
+from .uvprojx_parser import parse_uvprojx_file
+from .workspace_state import WorkspaceRegistry
+
+APP_URI = "ui://mcu-docs/viewer.html"
+UI_MIME = "text/html;profile=mcp-app"
+
+
+def _resolve_viewer_html_path(explicit_path: str | None = None) -> Path:
+    env_path = explicit_path or os.environ.get("MCU_DOCS_VIEWER_HTML")
+    if env_path:
+        return Path(env_path)
+    return Path(__file__).resolve().parent / "static" / "viewer.html"
+
+
+def _load_viewer_html(explicit_path: str | None = None) -> str:
+    p = _resolve_viewer_html_path(explicit_path)
+    if p.exists():
+        return p.read_text(encoding="utf-8")
+    return (
+        "<!DOCTYPE html><html><body><h3>MCU Manual Viewer HTML not built yet.</h3>"
+        "<p>Run <code>node ui/build.mjs</code>.</p></body></html>"
+    )
+
+
+class McpDocsServer:
+    """Stateful MCP server exposing line-level PDF viewer, SVD, Pin AF, calculators, and .ioc diff/audit."""
+
+    def __init__(self, registry: WorkspaceRegistry, viewer_html_path: str | None = None) -> None:
+        self.registry = registry
+        self.viewer_html_path = viewer_html_path
+
+    def _doc_summaries(self) -> list[dict]:
+        return [
+            {"doc_id": d["doc_id"], "title": d["title"], "page_count": d["page_count"]}
+            for d in self.registry.index.list_documents()
+        ]
+
+    def _build_viewer_state(
+        self,
+        doc_id: str | None = None,
+        page: int = 1,
+        highlight_lines: list[int] | None = None,
+        hits: list[dict] | None = None,
+        banner_title: str = "",
+        banner_subtitle: str = "",
+        banner_severity: str = "INFO",
+        query: str = "",
+    ) -> dict | None:
+        docs = self._doc_summaries()
+        if not docs:
+            return None
+        target_doc = doc_id if doc_id and any(d["doc_id"] == doc_id for d in docs) else docs[0]["doc_id"]
+        rendered = self.registry.index.render_page(
+            doc_id=target_doc,
+            page=page,
+            highlight_lines=highlight_lines or [],
+            dpi=125,
+        )
+        rendered["docs"] = docs
+        if hits is not None:
+            rendered["hits"] = hits
+        if banner_title:
+            rendered["banner_title"] = banner_title
+        if banner_subtitle:
+            rendered["banner_subtitle"] = banner_subtitle
+        rendered["banner_severity"] = banner_severity
+        if query:
+            rendered["query"] = query
+        return rendered
+
+    def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
+        method = req.get("method")
+        req_id = req.get("id")
+        params = req.get("params") or {}
+
+        # Notifications have no id and require no response
+        if req_id is None:
+            return None
+
+        try:
+            if method == "initialize":
+                proto = params.get("protocolVersion") or "2025-03-26"
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "protocolVersion": proto,
+                        "capabilities": {
+                            "tools": {"listChanged": False},
+                            "resources": {"subscribe": False, "listChanged": False},
+                            "prompts": {"listChanged": False},
+                        },
+                        "serverInfo": {"name": "mcu-docs-mcp", "version": __version__},
+                    },
+                }
+
+            if method == "ping":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+            if method == "resources/list":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "resources": [
+                            {
+                                "uri": APP_URI,
+                                "name": "MCU Manual Viewer",
+                                "description": "Interactive PDF manual viewer with line-level bounding-box highlights and chapter TOC.",
+                                "mimeType": UI_MIME,
+                                "_meta": {"ui": {"prefersBorder": False}},
+                            }
+                        ]
+                    },
+                }
+
+            if method == "resources/read":
+                uri = params.get("uri")
+                if uri != APP_URI:
+                    return self._error(req_id, -32602, f"Unknown resource URI: {uri}")
+                html = _load_viewer_html(self.viewer_html_path)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "contents": [
+                            {
+                                "uri": APP_URI,
+                                "mimeType": UI_MIME,
+                                "text": html,
+                                "_meta": {"ui": {"prefersBorder": False}},
+                            }
+                        ]
+                    },
+                }
+
+            if method == "prompts/list":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "prompts": [
+                            {
+                                "name": "audit-cubemx-project",
+                                "description": "Audit a CubeMX .ioc and Keil .uvprojx project against silicon limits, SVD registers, and errata manuals.",
+                                "arguments": [
+                                    {"name": "ioc_path", "description": "Path to .ioc file", "required": True},
+                                    {"name": "uvprojx_path", "description": "Optional path to .uvprojx file", "required": False},
+                                ],
+                            }
+                        ]
+                    },
+                }
+
+            if method == "prompts/get":
+                pname = params.get("name")
+                pargs = params.get("arguments") or {}
+                if pname == "audit-cubemx-project":
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "description": "Audit CubeMX .ioc and Keil .uvprojx hardware config",
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": {
+                                        "type": "text",
+                                        "text": f"Run audit_project on ioc_path={pargs.get('ioc_path', '')} and inspect any critical findings in the manual viewer.",
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                return self._error(req_id, -32602, f"Unknown prompt: {pname}")
+
+            if method == "tools/list":
+                return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": self._tool_definitions()}}
+
+            if method == "tools/call":
+                name = params.get("name")
+                args = params.get("arguments") or {}
+                res = self._call_tool(name, args)
+                return {"jsonrpc": "2.0", "id": req_id, "result": res}
+
+            return self._error(req_id, -32601, f"Method not found: {method}")
+        except Exception as exc:
+            sys.stderr.write(f"[mcu-docs-mcp] Error in {method}: {exc}\n{traceback.format_exc()}\n")
+            return self._error(req_id, -32603, str(exc))
+
+    @staticmethod
+    def _error(req_id: Any, code: int, message: str) -> dict[str, Any]:
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+
+    @staticmethod
+    def _tool_definitions() -> list[dict[str, Any]]:
+        inline_meta = {"ui": {"resourceUri": APP_URI}}
+        pane_meta = {
+            "ui": {"resourceUri": APP_URI},
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "MCU Manual Viewer"},
+                    {"type": "global", "title": "MCU Manual Viewer"},
+                ]
+            },
+        }
+        app_only_meta = {"ui": {"visibility": ["app"]}}
+
+        return [
+            {
+                "name": "open_manual_viewer",
+                "title": "MCU Manual Viewer",
+                "description": "Open the interactive MCU PDF manual viewer at a specific document, page, line range, or search query.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "doc_id": {"type": "string", "description": "Optional indexed document ID."},
+                        "page": {"type": "integer", "description": "1-based page number to open."},
+                        "line_start": {"type": "integer", "description": "First visual line number to highlight."},
+                        "line_end": {"type": "integer", "description": "Last visual line number to highlight."},
+                        "query": {"type": "string", "description": "Optional search query to jump directly to the best matching line."},
+                    },
+                },
+                "_meta": pane_meta,
+            },
+            {
+                "name": "search_manual",
+                "title": "Search MCU Manual (Chapter, Page & Line)",
+                "description": "Search indexed MCU reference manuals, datasheets, and errata PDFs. Returns exact [doc §section, P.page, L.line] citations and opens the interactive viewer highlighted on the top hit.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Register name, bitfield, peripheral, or errata keywords (e.g. 'TIMx_BDTR DTG', 'SPI TXE BSY NSS', 'I2C1 BUSY')."},
+                        "doc_id": {"type": "string", "description": "Optional document ID filter."},
+                        "limit": {"type": "integer", "description": "Max hits to return (default 5).", "default": 5},
+                    },
+                    "required": ["query"],
+                },
+                "_meta": inline_meta,
+            },
+            {
+                "name": "index_pdf_manual",
+                "title": "Index Local PDF Manual",
+                "description": "Index any local MCU reference manual, datasheet, or sensor PDF into the line-level SQLite FTS5 locator.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Absolute or workspace-relative path to a PDF file."},
+                        "doc_id": {"type": "string", "description": "Optional short ID (defaults to file stem)."},
+                        "title": {"type": "string", "description": "Optional display title."},
+                    },
+                    "required": ["path"],
+                },
+            },
+            {
+                "name": "lookup_register",
+                "title": "Lookup SVD Register & Bitfields",
+                "description": "Look up exact peripheral register base/absolute addresses, reset values, and bitfields from CMSIS-SVD, optionally decoding a 32-bit hex snapshot and jumping the manual viewer to the register section.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Register or bitfield query, e.g. 'TIM1_BDTR', 'SPI1_SR', 'CAN1_BTR'."},
+                        "peripheral": {"type": "string", "description": "Optional peripheral name filter, e.g. 'TIM1'."},
+                        "decode_hex": {"type": "string", "description": "Optional 32-bit hex/int register value to decode bit-by-bit (e.g. '0x00008C22')."},
+                    },
+                    "required": ["query"],
+                },
+                "_meta": inline_meta,
+            },
+            {
+                "name": "lookup_pin_af",
+                "title": "Lookup STM32 Pin & Alternate Function",
+                "description": "Query STM32 pinout XML for valid alternate functions (GPIO_AFx) by pin name (e.g. 'PA9') or peripheral signal (e.g. 'TIM1_CH1N', 'USART1_TX').",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Pin name (PA9, PB6) or signal/peripheral (TIM1_CH2, USART1)."},
+                    },
+                    "required": ["query"],
+                },
+            },
+            {
+                "name": "calc_peripheral_timing",
+                "title": "Calculate STM32 Peripheral Timing & Register Values",
+                "description": "Deterministic silicon calculator for STM32 TIMx_BDTR.DTG[7:0] nonlinear dead-time, TIM PWM PSC/ARR/CCR, USART_BRR baudrate, and bxCAN CAN_BTR timing.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "enum": ["tim_deadtime", "tim_pwm", "uart_baud", "can_bittiming"],
+                            "description": "Calculator mode.",
+                        },
+                        "clk_mhz": {"type": "number", "description": "Input peripheral/timer clock in MHz (e.g. 168, 84, 42)."},
+                        "target_ns": {"type": "number", "description": "Target dead-time in nanoseconds (for tim_deadtime)."},
+                        "ckd_div": {"type": "integer", "description": "TIMx_CR1.CKD clock division 1, 2, or 4 (default 1)."},
+                        "target_freq_hz": {"type": "number", "description": "Target PWM frequency in Hz (for tim_pwm)."},
+                        "duty_percent": {"type": "number", "description": "PWM duty cycle 0..100 (default 50)."},
+                        "baudrate": {"type": "integer", "description": "Target UART baudrate (for uart_baud, e.g. 115200)."},
+                        "oversampling": {"type": "integer", "description": "UART oversampling 16 or 8 (default 16)."},
+                        "bitrate_kbps": {"type": "number", "description": "Target CAN bitrate in kbps (for can_bittiming, e.g. 500)."},
+                        "sample_point_pct": {"type": "number", "description": "Target CAN sample point % (default 87.5)."},
+                    },
+                    "required": ["mode", "clk_mhz"],
+                },
+            },
+            {
+                "name": "diff_project_configs",
+                "title": "Semantic Diff .ioc & .uvprojx",
+                "description": "Compute human- and AI-readable semantic diff between before/after CubeMX .ioc and/or Keil .uvprojx files, including derived CAN/UART bitrate drift and lost-file warnings.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ioc_before": {"type": "string", "description": "Path to baseline .ioc file."},
+                        "ioc_after": {"type": "string", "description": "Path to updated .ioc file."},
+                        "uvprojx_before": {"type": "string", "description": "Optional path to baseline .uvprojx file."},
+                        "uvprojx_after": {"type": "string", "description": "Optional path to updated .uvprojx file."},
+                    },
+                },
+            },
+            {
+                "name": "audit_project",
+                "title": "Audit CubeMX & Keil Hardware Config",
+                "description": "Cross-audit an STM32 .ioc (and optional .uvprojx) against clock limits, HSE_VALUE consistency, pin alternate functions, TIM dead-time shoot-through, CAN/UART timing, and indexed Errata PDFs. Opens the viewer on the primary triggered manual/errata line.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "ioc_path": {"type": "string", "description": "Path to CubeMX .ioc file."},
+                        "uvprojx_path": {"type": "string", "description": "Optional path to Keil .uvprojx file."},
+                    },
+                    "required": ["ioc_path"],
+                },
+                "_meta": inline_meta,
+            },
+            {
+                "name": "fetch_stm32_data",
+                "title": "Fetch Official STM32 Pin XML & SVD",
+                "description": "Download and load official STM32_open_pin_data XML and CMSIS-SVD files for any STM32 part number (e.g. STM32G474RETx, STM32H743VITx).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "part": {"type": "string", "description": "STM32 part number or prefix (e.g. 'STM32F407VGTx', 'STM32G474')."},
+                    },
+                    "required": ["part"],
+                },
+            },
+            {
+                "name": "app_list_docs",
+                "title": "List Indexed Manuals (App Only)",
+                "description": "Internal UI tool returning indexed manual summaries.",
+                "inputSchema": {"type": "object", "properties": {}},
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_render_page",
+                "title": "Render Manual Page (App Only)",
+                "description": "Internal UI tool rendering a PDF page with highlights and line metadata.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "doc_id": {"type": "string"},
+                        "page": {"type": "integer"},
+                        "highlight_lines": {"type": "array", "items": {"type": "integer"}},
+                    },
+                    "required": ["doc_id", "page"],
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_search_in_doc",
+                "title": "Search Manual From Viewer (App Only)",
+                "description": "Internal UI tool executing FTS5 search from the viewer search box.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "doc_id": {"type": ["string", "null"]},
+                    },
+                    "required": ["query"],
+                },
+                "_meta": app_only_meta,
+            },
+        ]
+
+    def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        self.registry.ensure_bootstrapped()
+
+        if name == "open_manual_viewer":
+            query = str(args.get("query") or "").strip()
+            doc_id = args.get("doc_id")
+            page = int(args.get("page") or 1)
+            hl_lines: list[int] = []
+            hits_data: list[dict] = []
+            banner_title = ""
+            banner_sub = ""
+
+            if query:
+                hits = self.registry.index.search(query, doc_id=doc_id, limit=6)
+                hits_data = [h.to_dict() for h in hits]
+                if hits:
+                    top = hits[0]
+                    doc_id = top.doc_id
+                    page = top.page
+                    hl_lines = list(range(top.line_no, top.line_end + 1))
+                    banner_title = f"Located {top.citation}"
+                    banner_sub = top.text
+            elif args.get("line_start"):
+                ls = int(args["line_start"])
+                le = int(args.get("line_end") or ls)
+                hl_lines = list(range(ls, le + 1))
+
+            viewer = self._build_viewer_state(
+                doc_id=doc_id,
+                page=page,
+                highlight_lines=hl_lines,
+                hits=hits_data,
+                banner_title=banner_title,
+                banner_subtitle=banner_sub,
+                query=query,
+            )
+            if viewer is None:
+                return {"content": [{"type": "text", "text": "No PDF manuals indexed yet. Call index_pdf_manual first."}]}
+            text_summary = (
+                f"Opened {viewer['doc_id']} Page {viewer['page']}/{viewer['page_count']}."
+                + (f" Highlighted lines {hl_lines}." if hl_lines else "")
+            )
+            return {"content": [{"type": "text", "text": text_summary}], "structuredContent": {"viewer_state": viewer}}
+
+        if name == "search_manual":
+            query = str(args.get("query") or "").strip()
+            doc_id = args.get("doc_id")
+            limit = int(args.get("limit") or 5)
+            hits = self.registry.index.search(query, doc_id=doc_id, limit=limit)
+            hits_data = [h.to_dict() for h in hits]
+            if not hits:
+                return {
+                    "content": [{"type": "text", "text": f"No manual matches found for '{query}'."}],
+                    "structuredContent": {"hits": []},
+                }
+
+            top = hits[0]
+            viewer = self._build_viewer_state(
+                doc_id=top.doc_id,
+                page=top.page,
+                highlight_lines=list(range(top.line_no, top.line_end + 1)),
+                hits=hits_data,
+                banner_title=f"Top Hit {top.citation}",
+                banner_subtitle=top.text,
+                query=query,
+            )
+            lines_out = [f"Found {len(hits)} hit(s) for `{query}`:"]
+            for idx, h in enumerate(hits, start=1):
+                ctx = " | ".join(f"L{c['line_no']}: {c['text']}" for c in h.context_lines)
+                lines_out.append(f"{idx}. {h.citation} {h.text}\n   Context: {ctx}")
+            return {
+                "content": [{"type": "text", "text": "\n".join(lines_out)}],
+                "structuredContent": {"hits": hits_data, "viewer_state": viewer},
+            }
+
+        if name == "index_pdf_manual":
+            res = self.registry.index.index_pdf(
+                pdf_path=args["path"],
+                doc_id=args.get("doc_id"),
+                title=args.get("title"),
+                force=True,
+            )
+            return {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Indexed '{res['doc_id']}' ({res['page_count']} pages, {res['line_count']} lines, status={res['status']}).",
+                    }
+                ],
+                "structuredContent": res,
+            }
+
+        if name == "lookup_register":
+            if self.registry.svd_db is None:
+                return {"content": [{"type": "text", "text": "No CMSIS-SVD file loaded in workspace."}], "isError": True}
+            query = str(args["query"])
+            periph = args.get("peripheral")
+            decode_hex = args.get("decode_hex")
+            regs = self.registry.svd_db.lookup_register(query, peripheral=periph, limit=5)
+            decoded = None
+            if decode_hex and regs:
+                decoded = self.registry.svd_db.decode_register_value(regs[0]["peripheral"], regs[0]["register"], decode_hex)
+
+            # Jump manual viewer to matching register section if found in PDFs
+            viewer = None
+            manual_hits = self.registry.index.search(query.replace("->", "_"), limit=3)
+            if manual_hits:
+                top = manual_hits[0]
+                viewer = self._build_viewer_state(
+                    doc_id=top.doc_id,
+                    page=top.page,
+                    highlight_lines=[top.line_no],
+                    hits=[h.to_dict() for h in manual_hits],
+                    banner_title=f"Register {regs[0]['full_name']} @ {regs[0]['absolute_address']}" if regs else top.citation,
+                    banner_subtitle=top.citation,
+                    query=query,
+                )
+
+            payload = {"registers": regs, "decoded": decoded, "manual_citations": [h.citation for h in manual_hits]}
+            if viewer is not None:
+                payload["viewer_state"] = viewer
+            return {
+                "content": [{"type": "text", "text": json.dumps({"registers": regs, "decoded": decoded, "manual_citations": [h.citation for h in manual_hits]}, indent=2)}],
+                "structuredContent": payload,
+            }
+
+        if name == "lookup_pin_af":
+            if self.registry.pin_db is None:
+                return {"content": [{"type": "text", "text": "No STM32 Pin XML database loaded."}], "isError": True}
+            res = self.registry.pin_db.lookup(str(args["query"]))
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "structuredContent": res}
+
+        if name == "calc_peripheral_timing":
+            mode = args["mode"]
+            clk_mhz = float(args["clk_mhz"])
+            if mode == "tim_deadtime":
+                res = calc_tim_deadtime(clk_mhz, float(args["target_ns"]), int(args.get("ckd_div") or 1))
+            elif mode == "tim_pwm":
+                res = calc_tim_pwm(clk_mhz, float(args["target_freq_hz"]), float(args.get("duty_percent") or 50.0))
+            elif mode == "uart_baud":
+                res = calc_uart_baud(clk_mhz, int(args["baudrate"]), int(args.get("oversampling") or 16))
+            elif mode == "can_bittiming":
+                res = calc_can_bittiming(clk_mhz, float(args["bitrate_kbps"]), float(args.get("sample_point_pct") or 87.5))
+            else:
+                return {"content": [{"type": "text", "text": f"Unsupported mode: {mode}"}], "isError": True}
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "structuredContent": res}
+
+        if name == "diff_project_configs":
+            ioc_d = None
+            uv_d = None
+            after_ioc = None
+            if args.get("ioc_before") and args.get("ioc_after"):
+                b_ioc = parse_ioc_file(args["ioc_before"])
+                after_ioc = parse_ioc_file(args["ioc_after"])
+                ioc_d = diff_ioc(b_ioc, after_ioc)
+            if args.get("uvprojx_before") and args.get("uvprojx_after"):
+                b_uv = parse_uvprojx_file(args["uvprojx_before"])
+                a_uv = parse_uvprojx_file(args["uvprojx_after"])
+                uv_d = diff_uvprojx(b_uv, a_uv, after_ioc=after_ioc)
+            md = format_diff_markdown(ioc_d, uv_d)
+            return {"content": [{"type": "text", "text": md}], "structuredContent": {"ioc_diff": ioc_d, "uvprojx_diff": uv_d, "markdown": md}}
+
+        if name == "audit_project":
+            report = audit_project(
+                ioc_path=args["ioc_path"],
+                uvprojx_path=args.get("uvprojx_path"),
+                svd_db=self.registry.svd_db,
+                pin_db=self.registry.pin_db,
+                manual_index=self.registry.index,
+            )
+            viewer = None
+            cite = report.get("primary_citation")
+            if cite is not None:
+                viewer = self._build_viewer_state(
+                    doc_id=cite["doc_id"],
+                    page=cite["page"],
+                    highlight_lines=list(range(cite["line_no"], cite["line_end"] + 1)),
+                    banner_title=f"Audit Finding: {report['findings'][0]['title']}",
+                    banner_subtitle=cite["citation"],
+                    banner_severity=report["findings"][0]["severity"],
+                )
+            lines_txt = [
+                f"Hardware Audit for {report['mcu'].get('user_name') or report['ioc_file']}: "
+                f"{report['finding_count']} finding(s) ({report['critical_count']} CRITICAL)"
+            ]
+            for idx, f in enumerate(report["findings"], start=1):
+                c_str = f" {f['citation']['citation']}" if f.get("citation") else ""
+                lines_txt.append(f"{idx}. [{f['severity']}] {f['title']}{c_str}\n   {f['detail']}")
+            payload = dict(report)
+            if viewer is not None:
+                payload["viewer_state"] = viewer
+            return {"content": [{"type": "text", "text": "\n".join(lines_txt)}], "structuredContent": payload}
+
+        if name == "fetch_stm32_data":
+            res = fetch_stm32_open_data(str(args["part"]), self.registry.data_dir)
+            if res.get("svd_file"):
+                self.registry.svd_db = SvdDatabase.from_file(res["svd_file"])
+            if res.get("pin_xml"):
+                self.registry.pin_db = PinDatabase.from_xml(res["pin_xml"])
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, indent=2)}],
+                "structuredContent": res,
+            }
+
+        if name == "app_list_docs":
+            docs = self._doc_summaries()
+            return {"content": [{"type": "text", "text": json.dumps(docs)}], "structuredContent": {"docs": docs}}
+
+        if name == "app_render_page":
+            viewer = self._build_viewer_state(
+                doc_id=args["doc_id"],
+                page=int(args["page"]),
+                highlight_lines=[int(x) for x in (args.get("highlight_lines") or [])],
+            )
+            return {
+                "content": [{"type": "text", "text": f"Rendered {args['doc_id']} page {args['page']}"}],
+                "structuredContent": {"viewer_state": viewer},
+            }
+
+        if name == "app_search_in_doc":
+            query = str(args["query"])
+            hits = self.registry.index.search(query, doc_id=args.get("doc_id"), limit=6)
+            hits_data = [h.to_dict() for h in hits]
+            if hits:
+                top = hits[0]
+                viewer = self._build_viewer_state(
+                    doc_id=top.doc_id,
+                    page=top.page,
+                    highlight_lines=[top.line_no],
+                    hits=hits_data,
+                    banner_title=f"Located {top.citation}",
+                    banner_subtitle=top.text,
+                    query=query,
+                )
+            else:
+                viewer = self._build_viewer_state(
+                    doc_id=args.get("doc_id"),
+                    page=1,
+                    hits=[],
+                    banner_title=f"No hits for '{query}'",
+                    query=query,
+                )
+            return {
+                "content": [{"type": "text", "text": f"Found {len(hits_data)} hits"}],
+                "structuredContent": {"viewer_state": viewer},
+            }
+
+        return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
+
+
+def run_stdio_server(server: McpDocsServer) -> None:
+    """Run newline-delimited JSON-RPC 2.0 loop over binary stdin/stdout streams."""
+    stdin_buf = sys.stdin.buffer
+    stdout_buf = sys.stdout.buffer
+    while True:
+        raw_line = stdin_buf.readline()
+        if not raw_line:
+            break
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}}
+            stdout_buf.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            stdout_buf.flush()
+            continue
+
+        resp = server.handle_request(req)
+        if resp is not None:
+            stdout_buf.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            stdout_buf.flush()
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="mcu-docs-mcp stdio MCP server")
+    parser.add_argument("--data-dir", default=None, help="Directory for SQLite manual index")
+    parser.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs/SVD/Pins")
+    parser.add_argument("--docs-dir", default=None, help="Explicit manual PDF directory")
+    parser.add_argument("--demo-dir", default=None, help="Optional demo dataset directory")
+    parser.add_argument("--viewer-html", default=None, help="Override path to viewer.html for live UI dev")
+    args = parser.parse_args(argv)
+
+    registry = WorkspaceRegistry(
+        data_dir=args.data_dir,
+        workspace_dir=args.workspace,
+        docs_dir=args.docs_dir,
+        demo_dir=args.demo_dir,
+    )
+    server = McpDocsServer(registry=registry, viewer_html_path=args.viewer_html)
+    try:
+        run_stdio_server(server)
+    finally:
+        registry.close()
+
+
+if __name__ == "__main__":
+    main()
