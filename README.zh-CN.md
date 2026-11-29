@@ -49,35 +49,33 @@
 
 ---
 
-## 1 分钟接入指南（选你正在用的那一个就行）
+## 1 分钟接入指南（最省心：直接让你的 AI 自己装！）
 
-### 1. DeepSeek Harness (`dsh`) 桌面端 / CLI
+### 万能懒人法（推荐！适合所有 AI 客户端）
+不想记任何命令、不想手改配置文件？**直接把下面这句话复制发给你正在用的 AI（Antigravity / Claude / Cursor / Codex / VS Code Copilot / DeepSeek Harness）**，让 AI 自己帮你下载、安装并写入当前客户端配置：
 
-执行一键安装（自动写入 `~/.dsh/` 的 `cordis.patch.yml` 并安装 4 套嵌入式 `SKILL.md` 到 `~/.dsh/skills/`，绝不覆盖你已有插件）：
+> `请帮我下载安装 https://github.com/rar-zip/mcu-docs-mcp ，并自动配置接入到你当前所在的 AI 客户端（MCP Server 或原生插件），完成后帮我验证一次工具是否可正常调用。`
+
+---
+
+### 1. DeepSeek Harness (`dsh`) 桌面端（原生插件包，支持 `dsh-market` 收录）
+
+仓库已按 [`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md) 规范内置原生 Cordis 插件包 [`dsh-plugin/`](./dsh-plugin/README.md)（含 10 个原生硬件工具 + 自动探测本机 Python / `uvx` 后端）：
+
 ```bash
+# 1. 安装 Python 后端（或本机已有 uv/uvx 时可免装）
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
-mcu-docs install dsh --lang zh --workspace /path/to/your/firmware-repo
+
+# 2. 在 DeepSeek Harness 中一键安装插件（后续审核通过后也可在 dsh-market 直接搜索 rar-zip/mcu-docs-mcp#dsh-plugin 安装）
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.5.0/dsh-mcu-docs-0.5.0.tgz
 ```
 <details>
-<summary>或手动把插件配置粘贴到 <code>~/.dsh/profiles/&lt;profile&gt;/cordis.patch.yml</code></summary>
+<summary>或者在已安装 <code>mcu-docs</code> 的终端里通过 MCP 方式写入 <code>cordis.patch.yml</code>（需先执行上面的 pip install）</summary>
 
-```yaml
-- insert:
-  - id: mcp-mcu-docs
-    name: '@deepseek-ai/dsh-mcp-client'
-    config:
-      serverName: mcu_docs_mcp
-      transport: stdio
-      command: uvx
-      args:
-        - '--from'
-        - 'git+https://github.com/rar-zip/mcu-docs-mcp'
-        - 'mcu-docs-mcp-zh'
-        - '--workspace'
-        - '.'
-      env:
-        MCU_DOCS_LANG: zh
+```bash
+mcu-docs install dsh --lang zh --workspace /path/to/your/firmware-repo
 ```
+写完后**重启 DeepSeek Harness** 即可在工具列表看到全部 `mcp__mcu_docs_mcp__*` 工具。
 
 </details>
 

@@ -11,3 +11,4 @@ __pycache__/
 ui/node_modules/
 .venv/
 venv/
+*.tgz

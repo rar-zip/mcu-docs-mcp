@@ -50,31 +50,32 @@
 
 ---
 
-## 1-Minute Setup (Pick Your Client)
+## 1-Minute Setup (Easiest Way: Let Your AI Install It!)
 
-### 1. DeepSeek Harness (`dsh`) Desktop / CLI
+### Universal Zero-Effort Setup (Works for Every AI Client)
+Don't want to hand-edit JSON, TOML, or YAML? **Just paste this single sentence into your AI client (Antigravity, Claude, Cursor, Codex, VS Code Copilot, or DeepSeek Harness)** and let your AI download, install, and wire it up automatically:
+
+> `Please install https://github.com/rar-zip/mcu-docs-mcp and configure it in your current AI client (as an MCP server or native plugin), then verify that its tools respond cleanly.`
+
+---
+
+### 1. DeepSeek Harness (`dsh`) Desktop (Native `dsh-plugin/` Package)
+
+Ships a native Cordis bundle [`dsh-plugin/`](./dsh-plugin/README.md) packaged per [`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md) with all 10 hardware tools and automatic Python / `uvx` backend discovery:
 
 ```bash
+# 1. Install the Python backend (or skip if uv/uvx is already on PATH)
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
-mcu-docs install dsh --workspace /path/to/your/firmware-repo
+
+# 2. Install the native DSH plugin directly (or search rar-zip/mcu-docs-mcp#dsh-plugin once listed in dsh-market)
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.5.0/dsh-mcu-docs-0.5.0.tgz
 ```
 <details>
-<summary>Or paste directly into <code>~/.dsh/profiles/&lt;profile&gt;/cordis.patch.yml</code></summary>
+<summary>Or attach via MCP config after <code>pip install</code></summary>
 
-```yaml
-- insert:
-  - id: mcp-mcu-docs
-    name: '@deepseek-ai/dsh-mcp-client'
-    config:
-      serverName: mcu_docs_mcp
-      transport: stdio
-      command: uvx
-      args:
-        - '--from'
-        - 'git+https://github.com/rar-zip/mcu-docs-mcp'
-        - 'mcu-docs-mcp'
-        - '--workspace'
-        - '.'
+```bash
+mcu-docs install dsh --workspace /path/to/your/firmware-repo
+# Restart DeepSeek Harness so the mounted MCP tools appear in the tool list
 ```
 
 </details>

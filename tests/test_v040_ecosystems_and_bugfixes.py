@@ -272,6 +272,16 @@ def test_codex_vscode_dsh_installers_and_vscode_bundle(tmp_path: Path) -> None:
     assert "McpStdioClient" in bundle_txt
     assert "mcuDocs.auditIoc" in bundle_txt
 
+    # 5. Native DeepSeek Harness (dsh-plugin/) satisfies awesome-dsh-plugin manifest requirements
+    dsh_pkg = json.loads((ROOT / "dsh-plugin" / "package.json").read_text(encoding="utf-8"))
+    assert dsh_pkg["dsh"]["bundle"]["patch"] == "./cordis.patch.yml"
+    assert (ROOT / "dsh-plugin" / "cordis.patch.yml").exists()
+    assert (ROOT / "dsh-plugin" / "assets" / "icon-180.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    entry_yml = (ROOT / "integrations" / "deepseek-harness" / "rar-zip__mcu-docs-mcp--dsh-plugin.yml").read_text(encoding="utf-8")
+    assert "url: https://github.com/rar-zip/mcu-docs-mcp/tree/main/dsh-plugin" in entry_yml
+    assert "name: rar-zip/mcu-docs-mcp#dsh-plugin" in entry_yml
+    assert "#" not in "\n".join(ln for ln in entry_yml.splitlines() if not ln.startswith("name:"))
+
 
 def test_app_copy_to_clipboard_tool_roundtrip(tmp_path: Path) -> None:
     """Verify app_copy_to_clipboard MCP tool works end-to-end and roundtrips Unicode text on Windows."""

@@ -1,0 +1,6 @@
+- insert:
+    - id: dsh-mcu-docs
+      name: dsh-mcu-docs
+      config:
+        language: auto
+        timeoutMs: 90000

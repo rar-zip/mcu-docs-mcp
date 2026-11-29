@@ -2,6 +2,15 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.5.0] - 2026-11-29
+
+### Added
+- **Official Native DeepSeek Harness (`dsh`) Plugin Package (`dsh-plugin/`)**:
+  - Zero-dependency ESM Cordis bundle declaring `dsh.bundle.patch` (`./cordis.patch.yml`), 180×180 raster storefront icon (`assets/icon-180.png`), explicit prerelease `peerDependencies`, and prebuilt release tarball (`dsh-mcu-docs-0.5.0.tgz`).
+  - Automatically registers all 10 deterministic MCU/STM32 hardware tools (`mcu_search_manual`, `mcu_open_manual_viewer`, `mcu_index_pdf_manual`, `mcu_lookup_register`, `mcu_lookup_pin_af`, `mcu_calc_peripheral_timing`, `mcu_decode_fault_registers`, `mcu_diff_project_configs`, `mcu_audit_project`, `mcu_fetch_stm32_data`) in DeepSeek Harness with automatic Python / `uvx` backend discovery and clean `dispose` lifecycle.
+  - Added ready-to-submit `awesome-dsh-plugin` catalog entry (`integrations/deepseek-harness/rar-zip__mcu-docs-mcp--dsh-plugin.yml`).
+- **Zero-Friction "Ask Your AI to Install It" Onboarding (`README.md`, `README.zh-CN.md`)**: Added copy-pasteable prompts so users on any AI client can simply paste one sentence and let their AI download, install, and wire `mcu-docs-mcp` into its own config automatically.
+
 ## [0.4.1] - 2026-11-29
 
 ### Fixed & Improved
