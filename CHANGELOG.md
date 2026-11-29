@@ -2,11 +2,19 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.4.1] - 2026-11-29
+
+### Fixed & Improved
+- **Authentic DeepSeek Harness (`dsh`) Desktop/CLI Integration (`integrations/deepseek-harness/cordis.patch.yml`, `installers.py`, `cli.py`)**:
+  - Added native `@deepseek-ai/dsh-mcp-client` YAML plugin patch and idempotent `mcu-docs install dsh` installer that safely updates `~/.dsh/profiles/<profile>/cordis.patch.yml` (with `.bak` backup) and installs all 4 `SKILL.md` skills into `~/.dsh/skills/`.
+  - Removed outdated DeepSeek model version references (`V3 / R1`) across docs, CLI help text, and badges.
+- **Clearer AI-First Documentation (`README.md`, `README.zh-CN.md`)**: Rewrote quick-start guides to lead with concrete natural-language AI workflows so embedded developers immediately see how `mcu-docs-mcp` works inside Antigravity, Claude, Cursor, VS Code, DeepSeek Harness (`dsh`), and Codex CLI without memorizing CLI flags.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
 - **Native VS Code Extension (`vscode-extension/`)**: Full interactive MCU Manual Viewer inside VS Code (`Ctrl+Shift+P` → `MCU Docs: Open Interactive Manual Viewer`), right-click C/C++ symbol/register lookup straight to highlighted PDF pages, `.ioc` + `.uvprojx` hardware auditing directly into VS Code's native **Problems Panel**, Cortex-M HardFault decoder, and one-click `.vscode/mcp.json` configuration.
-- **DeepSeek V3 / R1 Agent Harness (`deepseek_harness.py`, `mcu-docs deepseek`)**: Zero-dependency OpenAI-compatible DeepSeek tool-calling runtime with full `reasoning_content` preservation for `deepseek-reasoner`, live browser PDF viewer sync (`--viewer`), interactive REPL, and `--export-tools`.
+- **OpenAI-Compatible / DeepSeek API Agent Runner (`deepseek_harness.py`, `mcu-docs deepseek`)**: Zero-dependency tool-calling loop preserving `reasoning_content` for thinking models, live browser PDF viewer sync (`--viewer`), interactive REPL, and `--export-tools`.
 - **OpenAI Codex CLI Adapter & Universal Installer (`installers.py`, `AGENTS.md`, `mcu-docs install codex|vscode|deepseek`)**: Idempotent `~/.codex/config.toml` merger (with backup), automatic 4-skill installation to `~/.codex/skills/`, and `.vscode/mcp.json` + `.github/copilot-instructions.md` generator.
 - **Standalone Local Companion Viewer Bridge (`web_viewer.py`, `mcu-docs viewer`)**: Token-authenticated `127.0.0.1` SEP-1865 `postMessage` bridge letting DeepSeek, Codex, and terminal users run the exact same interactive `viewer.html` with live highlight pushing.
 - **Viewer Multi-Document Import & Cross-Library Search (`viewer.ts`, `workspace_state.py`)**:

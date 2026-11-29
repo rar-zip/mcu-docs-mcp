@@ -1,8 +1,9 @@
-"""Idempotent host installers for OpenAI Codex CLI, VS Code MCP, and DeepSeek Harness."""
+"""Idempotent host installers for DeepSeek Harness (dsh), OpenAI Codex CLI, and VS Code."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -35,6 +36,25 @@ def _default_server_command(use_uvx: bool, lang: str, workspace: Path | None) ->
 def _toml_str(s: str) -> str:
     escaped = s.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
+
+
+def _yaml_str(s: str) -> str:
+    escaped = s.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def _copy_skills(dest_skills: Path, dry_run: bool) -> list[str]:
+    skills_src = _repo_root() / "skills"
+    if not skills_src.exists():
+        return []
+    installed: list[str] = []
+    for skill_dir in sorted(p for p in skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").exists()):
+        if not dry_run:
+            target_dir = dest_skills / skill_dir.name
+            target_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(skill_dir / "SKILL.md", target_dir / "SKILL.md")
+        installed.append(skill_dir.name)
+    return installed
 
 
 def _render_codex_toml_block(cmd: str, args: list[str], env: dict[str, str]) -> str:
@@ -73,6 +93,125 @@ def _upsert_codex_toml(existing_text: str, new_block: str) -> str:
     return new_block
 
 
+def _render_dsh_plugin_item(cmd: str, args: list[str], env: dict[str, str]) -> str:
+    lines = [
+        "  - id: mcp-mcu-docs",
+        "    name: '@deepseek-ai/dsh-mcp-client'",
+        "    config:",
+        "      serverName: mcu_docs_mcp",
+        "      transport: stdio",
+        f"      command: {_yaml_str(cmd)}",
+        "      args:",
+    ]
+    for a in args:
+        lines.append(f"        - {_yaml_str(a)}")
+    if env:
+        lines.append("      env:")
+        for k, v in sorted(env.items()):
+            lines.append(f"        {k}: {_yaml_str(v)}")
+    return "\n".join(lines) + "\n"
+
+
+def _upsert_dsh_patch_yaml(existing_text: str, item_block: str) -> str:
+    """Idempotently upsert the `- id: mcp-mcu-docs` plugin block in a DeepSeek Harness cordis.patch.yml."""
+    marker_begin = "  # >>> mcu-docs-mcp start >>>"
+    marker_end = "  # <<< mcu-docs-mcp end <<<"
+    wrapped = f"{marker_begin}\n{item_block.rstrip()}\n{marker_end}\n"
+
+    if not existing_text.strip():
+        return f"- insert:\n{wrapped}"
+
+    # Remove previously managed block if present
+    pattern = re.compile(
+        r"^[ \t]*# >>> mcu-docs-mcp start >>>.*?^[ \t]*# <<< mcu-docs-mcp end <<<[ \t]*\r?\n?",
+        re.MULTILINE | re.DOTALL,
+    )
+    cleaned = pattern.sub("", existing_text)
+
+    # Also remove any hand-written `- id: mcp-mcu-docs` block if present
+    raw_item_re = re.compile(
+        r"^([ \t]*)-[ \t]+id:[ \t]+mcp-mcu-docs[ \t]*\r?\n(?:^\1[ \t]+.*\r?\n?)*",
+        re.MULTILINE,
+    )
+    cleaned = raw_item_re.sub("", cleaned)
+
+    # If a `- insert:` block exists, append cleanly under it; otherwise append a new `- insert:` block
+    insert_m = re.search(r"^- insert:[ \t]*\r?\n", cleaned, re.MULTILINE)
+    if insert_m:
+        pos = insert_m.end()
+        return cleaned[:pos] + wrapped + cleaned[pos:]
+    return cleaned.rstrip() + "\n\n- insert:\n" + wrapped
+
+
+def install_deepseek_harness(
+    workspace: str | Path | None = None,
+    dsh_home: str | Path | None = None,
+    profile: str | None = None,
+    lang: str = "zh",
+    use_uvx: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Install mcu-docs-mcp into DeepSeek Harness (dsh) Desktop/CLI via @deepseek-ai/dsh-mcp-client + skills."""
+    if dsh_home:
+        home = Path(dsh_home).expanduser().resolve()
+    elif os.environ.get("DSH_HOME"):
+        home = Path(os.environ["DSH_HOME"]).expanduser().resolve()
+    else:
+        home = Path.home() / ".dsh"
+
+    ws = Path(workspace).resolve() if workspace else None
+    cmd, args, env = _default_server_command(use_uvx=use_uvx, lang=lang, workspace=ws)
+    item_block = _render_dsh_plugin_item(cmd, args, env)
+
+    # Pick target cordis.patch.yml: explicit profile > real profile dirs (skip node_modules/hidden) > root ~/.dsh/cordis.patch.yml
+    patch_paths: list[Path] = []
+    profiles_dir = home / "profiles"
+    if profile:
+        patch_paths.append(profiles_dir / profile / "cordis.patch.yml")
+    elif profiles_dir.exists():
+        real_profiles = sorted(
+            p
+            for p in profiles_dir.iterdir()
+            if p.is_dir()
+            and p.name not in {"node_modules", "__pycache__", ".git"}
+            and not p.name.startswith(".")
+            and ((p / "cordis.patch.yml").exists() or (p / "package.json").exists())
+        )
+        if real_profiles:
+            for p_dir in real_profiles:
+                patch_paths.append(p_dir / "cordis.patch.yml")
+        else:
+            patch_paths.append(home / "cordis.patch.yml")
+    else:
+        patch_paths.append(home / "cordis.patch.yml")
+
+    written_configs: list[str] = []
+    preview_yaml = ""
+    for cfg_path in patch_paths:
+        existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
+        updated = _upsert_dsh_patch_yaml(existing, item_block)
+        if not preview_yaml:
+            preview_yaml = updated
+        if not dry_run:
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            if cfg_path.exists():
+                shutil.copy2(cfg_path, cfg_path.with_suffix(".yml.bak"))
+            cfg_path.write_text(updated, encoding="utf-8")
+        written_configs.append(str(cfg_path))
+
+    installed_skills = _copy_skills(home / "skills", dry_run=dry_run)
+
+    return {
+        "target": "dsh",
+        "dsh_home": str(home),
+        "config_paths": written_configs,
+        "skills_installed": installed_skills,
+        "tool_namespace": "mcp__mcu_docs_mcp__*",
+        "dry_run": dry_run,
+        "yaml_patch": preview_yaml,
+    }
+
+
 def install_codex(
     workspace: str | Path | None = None,
     codex_home: str | Path | None = None,
@@ -90,25 +229,13 @@ def install_codex(
     existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
     updated = _upsert_codex_toml(existing, block)
 
-    skills_src = _repo_root() / "skills"
-    installed_skills: list[str] = []
     if not dry_run:
         home.mkdir(parents=True, exist_ok=True)
         if config_path.exists():
-            backup = home / "config.toml.bak"
-            shutil.copy2(config_path, backup)
+            shutil.copy2(config_path, home / "config.toml.bak")
         config_path.write_text(updated, encoding="utf-8")
 
-        if skills_src.exists():
-            dest_skills = home / "skills"
-            dest_skills.mkdir(parents=True, exist_ok=True)
-            for skill_dir in sorted(p for p in skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").exists()):
-                target_dir = dest_skills / skill_dir.name
-                target_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(skill_dir / "SKILL.md", target_dir / "SKILL.md")
-                installed_skills.append(skill_dir.name)
-    elif skills_src.exists():
-        installed_skills = sorted(p.name for p in skills_src.iterdir() if p.is_dir() and (p / "SKILL.md").exists())
+    installed_skills = _copy_skills(home / "skills", dry_run=dry_run)
 
     return {
         "target": "codex",
@@ -176,15 +303,11 @@ def install_vscode(
 
 
 def export_deepseek_config() -> dict[str, Any]:
-    """Return DeepSeek function-calling tool definitions and CLI quick-start metadata."""
+    """Return DeepSeek Harness (dsh) YAML plugin snippet + OpenAI-compatible function-calling tool schemas."""
     return {
-        "target": "deepseek",
-        "env_vars": {
-            "DEEPSEEK_API_KEY": "<your-deepseek-api-key>",
-            "DEEPSEEK_BASE_URL": "https://api.deepseek.com",
-            "DEEPSEEK_MODEL": "deepseek-chat",
-        },
-        "cli_command": "mcu-docs deepseek --viewer --lang zh",
+        "target": "dsh",
+        "install_command": "mcu-docs install dsh --lang zh --workspace .",
+        "dsh_plugin": "@deepseek-ai/dsh-mcp-client",
         "tools_count": len(build_deepseek_tools()),
         "tools": build_deepseek_tools(),
     }

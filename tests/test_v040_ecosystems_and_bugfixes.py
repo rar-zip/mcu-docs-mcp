@@ -13,7 +13,7 @@ import pytest
 
 from mcu_docs_mcp.auditor import audit_project
 from mcu_docs_mcp.deepseek_harness import DeepSeekHarness, build_deepseek_tools
-from mcu_docs_mcp.installers import export_deepseek_config, install_codex, install_vscode
+from mcu_docs_mcp.installers import export_deepseek_config, install_codex, install_deepseek_harness, install_vscode
 from mcu_docs_mcp.mcp_server import McpDocsServer
 from mcu_docs_mcp.pdf_index import ManualIndex
 from mcu_docs_mcp.pin_af import PinDatabase
@@ -321,9 +321,35 @@ def test_codex_vscode_deepseek_installers_and_vscode_bundle(tmp_path: Path) -> N
     assert (ws / ".github" / "copilot-instructions.md").exists()
     assert r_vsc["copilot_instructions_created"] is True
 
-    # 3. DeepSeek config export
+    # 3. DeepSeek Harness (dsh) Desktop installer preserves existing cordis.patch.yml, skips node_modules, & installs 4 skills
+    dsh_home = tmp_path / ".dsh"
+    web_prof = dsh_home / "profiles" / "web"
+    web_prof.mkdir(parents=True)
+    (dsh_home / "profiles" / "node_modules").mkdir(parents=True)
+    (web_prof / "cordis.patch.yml").write_text(
+        "- insert:\n  - id: mcp-other\n    name: '@deepseek-ai/dsh-mcp-client'\n    config:\n      serverName: other\n",
+        encoding="utf-8",
+    )
+    r_dsh = install_deepseek_harness(workspace=tmp_path, dsh_home=dsh_home, lang="zh", use_uvx=True)
+    assert all("node_modules" not in p for p in r_dsh["config_paths"])
+    patch_txt = (web_prof / "cordis.patch.yml").read_text(encoding="utf-8")
+    assert "id: mcp-other" in patch_txt
+    assert "id: mcp-mcu-docs" in patch_txt
+    assert "@deepseek-ai/dsh-mcp-client" in patch_txt
+    assert len(r_dsh["skills_installed"]) == 4
+    assert (dsh_home / "skills" / "manual-deep-locator" / "SKILL.md").exists()
+    assert (web_prof / "cordis.patch.yml.bak").exists()
+
+    # Idempotent 2nd run does not duplicate mcp-mcu-docs
+    install_deepseek_harness(workspace=tmp_path, dsh_home=dsh_home, lang="en", use_uvx=False)
+    patch_txt2 = (web_prof / "cordis.patch.yml").read_text(encoding="utf-8")
+    assert patch_txt2.count("id: mcp-mcu-docs") == 1
+    assert "id: mcp-other" in patch_txt2
+
+    # DeepSeek config export
     ds_cfg = export_deepseek_config()
     assert ds_cfg["tools_count"] >= 10
+    assert ds_cfg["dsh_plugin"] == "@deepseek-ai/dsh-mcp-client"
 
     # 4. Built VS Code extension bundle exists and exports activate/deactivate
     ext_bundle = ROOT / "vscode-extension" / "dist" / "extension.js"

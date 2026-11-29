@@ -21,7 +21,7 @@ from .calculators import (
 from .deepseek_harness import DeepSeekHarness, build_deepseek_tools, run_deepseek_repl
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
-from .installers import export_deepseek_config, install_codex, install_vscode
+from .installers import export_deepseek_config, install_codex, install_deepseek_harness, install_vscode
 from .ioc_parser import parse_ioc_file
 from .mcp_server import McpDocsServer, main as serve_main
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
@@ -183,21 +183,27 @@ def main(argv: list[str] | None = None) -> int:
     p_view.add_argument("--no-browser", action="store_true", help="Do not automatically open browser tab")
     p_view.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs")
 
-    p_ds = sub.add_parser("deepseek", help="Run DeepSeek V3/R1 agent harness wired to all mcu-docs-mcp tools")
+    p_ds = sub.add_parser("deepseek", help="Run an OpenAI-compatible / DeepSeek API agent wired to mcu-docs-mcp tools")
     p_ds.add_argument("--prompt", default=None, help="Run a single prompt non-interactively (omit for REPL)")
-    p_ds.add_argument("--model", default=None, help="DeepSeek model (default: deepseek-chat or deepseek-reasoner)")
+    p_ds.add_argument("--model", default=None, help="Model name (defaults to DEEPSEEK_MODEL or deepseek-chat)")
     p_ds.add_argument("--base-url", default=None, help="DeepSeek / OpenAI-compatible base URL")
     p_ds.add_argument("--api-key", default=None, help="API key (defaults to DEEPSEEK_API_KEY)")
-    p_ds.add_argument("--viewer", action="store_true", help="Open live local PDF viewer synced with DeepSeek tool calls")
+    p_ds.add_argument("--viewer", action="store_true", help="Open live local PDF viewer synced with tool calls")
     p_ds.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs/SVD/Pins")
-    p_ds.add_argument("--export-tools", action="store_true", help="Print DeepSeek function-calling tools JSON and exit")
+    p_ds.add_argument("--export-tools", action="store_true", help="Print OpenAI/DeepSeek function-calling tools JSON and exit")
 
-    p_inst = sub.add_parser("install", help="Install mcu-docs-mcp config/skills for Codex CLI, VS Code, or DeepSeek")
-    p_inst.add_argument("target", choices=["codex", "vscode", "deepseek"])
+    p_inst = sub.add_parser("install", help="Install mcu-docs-mcp MCP config & skills for DeepSeek Harness (dsh), Codex CLI, or VS Code")
+    p_inst.add_argument("target", choices=["dsh", "deepseek-harness", "codex", "vscode", "deepseek"])
     p_inst.add_argument("--workspace", default=".", help="Workspace directory")
     p_inst.add_argument("--codex-home", default=None, help="Override Codex config dir (default ~/.codex)")
+    p_inst.add_argument("--dsh-home", default=None, help="Override DeepSeek Harness dir (default ~/.dsh)")
+    p_inst.add_argument("--profile", default=None, help="DeepSeek Harness profile name under ~/.dsh/profiles/")
     p_inst.add_argument("--uvx", action="store_true", help="Configure uvx command instead of local Python")
     p_inst.add_argument("--dry-run", action="store_true", help="Preview generated config without writing files")
+
+    # Allow passing --lang zh|en either before OR after subcommands (e.g. `mcu-docs install dsh --lang zh`)
+    for sp in (p_search, p_fault, p_diff, p_audit, p_view, p_ds, p_inst):
+        sp.add_argument("--lang", choices=["auto", "zh", "en"], default=argparse.SUPPRESS, help="Output language (zh/en/auto)")
 
     args = parser.parse_args(argv)
 
@@ -265,7 +271,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "install":
         eff_lang = resolve_lang(args.lang)
-        if args.target == "codex":
+        if args.target in {"dsh", "deepseek-harness"}:
+            res = install_deepseek_harness(
+                workspace=args.workspace,
+                dsh_home=args.dsh_home,
+                profile=args.profile,
+                lang=eff_lang,
+                use_uvx=args.uvx,
+                dry_run=args.dry_run,
+            )
+        elif args.target == "codex":
             res = install_codex(
                 workspace=args.workspace,
                 codex_home=args.codex_home,

@@ -1,4 +1,4 @@
-"""DeepSeek Agent Harness (V3 deepseek-chat / R1 deepseek-reasoner) wired directly to mcu-docs-mcp tools."""
+"""OpenAI-compatible / DeepSeek API agent runner wired directly to mcu-docs-mcp tools."""
 
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ def _default_http_post(url: str, headers: dict[str, str], payload: dict[str, Any
 
 
 class DeepSeekHarness:
-    """Multi-turn DeepSeek V3/R1 tool-calling harness with reasoning_content preservation and live PDF viewer sync."""
+    """Multi-turn DeepSeek / OpenAI-compatible API tool-calling loop with reasoning_content preservation and live PDF viewer sync."""
 
     def __init__(
         self,

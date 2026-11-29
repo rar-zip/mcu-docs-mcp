@@ -1,7 +1,7 @@
-# mcu-docs-mcp（嵌入式 AI 芯片手册阅读器 + 硬件审计套件）
+# mcu-docs-mcp（给 AI 装上的嵌入式硬件外挂 + 原厂手册阅读器）
 
 <p align="center">
-  <b>别再让 AI 瞎编 STM32 寄存器、算错死区炸 MOS 管！把原厂 PDF 手册（精确高亮到章/页/行）直接搬进你的 AI Agent、VS Code、DeepSeek 与 Codex。</b>
+  <b>别再让 AI 瞎编 STM32 寄存器、算错死区炸 MOS 管！装一次插件，以后正常跟 AI 聊天——AI 自动查 SVD、算精确时序、审 <code>.ioc</code>/Keil 工程，并直接把原厂 PDF 翻到对应章节、页、行高亮给你看。</b>
 </p>
 
 <p align="center">
@@ -10,7 +10,7 @@
   <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
   <a href="https://github.com/modelcontextprotocol/ext-apps"><img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-8B5CF6.svg" alt="MCP Apps SEP-1865" /></a>
   <a href="./vscode-extension/"><img src="https://img.shields.io/badge/VS%20Code-原生扩展-007ACC.svg" alt="VS Code 扩展" /></a>
-  <a href="./src/mcu_docs_mcp/deepseek_harness.py"><img src="https://img.shields.io/badge/DeepSeek-V3%20%26%20R1%20Harness-4D6BFE.svg" alt="DeepSeek V3/R1" /></a>
+  <a href="./integrations/deepseek-harness/cordis.patch.yml"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20桌面端-4D6BFE.svg" alt="DeepSeek Harness" /></a>
   <a href="./integrations/codex/config.toml"><img src="https://img.shields.io/badge/OpenAI-Codex%20CLI-10A37F.svg" alt="Codex CLI" /></a>
 </p>
 
@@ -22,130 +22,102 @@
   <img src="./docs/assets/hero-demo-zh.gif" alt="mcu-docs-mcp 中文版演示：左侧零幻觉算出 TIM1_BDTR 死区并审出工程隐患，右侧实时弹开中文版 RM0090 精确高亮对应页和行" width="960" />
 </p>
 
-## 为什么嵌入式工程师都在用 `mcu-docs-mcp`？
+## 30 秒看懂：平时到底怎么搭配 AI 使用？（不用背命令！）
 
-写单片机固件和写普通业务代码完全不同：**`TIM1_BDTR.DTG[7:0]` 死区写错一位直接炸半桥 MOS 管，`APB1` 分频改了忘了重算 `CAN_BTR` 直接全车掉线。**
+很多同学第一次看 MCP 项目会懵：“这么多命令，难道要我天天手敲吗？”
+**完全不用！** `mcu-docs-mcp` 是装在你的 AI 软件里的**工具插件**：你只需要**配一次**，以后写代码、调板子时**正常用人话跟 AI 说话**，AI 会在后台自己去调工具：
 
-通用 AI 编程助手在嵌入式场景有三个致命痛点：
-1. **寄存器与非线性计算极易幻觉**：大模型裸算四段式死区 `DTG[7:0]` 或 `FDCAN` 双相位时序十次错八次。
-2. **不敢直接信 AI 答案**：传统 RAG 切片把寄存器位图切碎、时序波形图全丢，烧录前你还是得自己翻 2000 页原厂 PDF 肉眼核对。
-3. **`.ioc` 与 `.uvprojx` 团队协作黑盒**：CubeMX 一重新生成，键序乱跳、`HSE_VALUE` 与 Keil 脱节、手写 `.c` 文件莫名丢失，普通 `git diff` 根本看不懂。
+| 你平时直接这样问 AI | AI 在后台自动帮你干什么 | 你立刻得到什么 |
+| :--- | :--- | :--- |
+| *“TIM1 在 168MHz 下配 200ns 死区，DTG 写多少？顺便翻手册给我核对”* | 自动调用确定性死区计算器 + 原厂 PDF 定位器（绝不心算、绝不瞎编） | 拿到精确值 `0x22`（`202.38 ns`），**右侧自动弹开 RM0090 第 3 页黄框高亮公式行** |
+| *“帮我审一下我刚改完的 `motor_ctrl.ioc` 和 Keil `.uvprojx` 有没有坑”* | 自动交叉解析 `.ioc`、Keil、官方 Pin XML 与芯片勘误表 PDF | 立刻揪出**互补 PWM 零死区炸管、APB1 改频导致 CAN 漂移、Keil 丢源文件、HSE 宏冲突**，附精确勘误页行引用 |
+| *“板子进 HardFault 了，`CFSR=0x00008200, BFAR=0x40010044` 是啥问题？”* | 自动位域解码 Cortex-M 故障寄存器 + SVD 地址反查 | 一秒锁定 `PRECISERR`，定位故障地址命中 **`TIM1_BDTR`**，提示先检查 `RCC` 时钟是否开启 |
 
-`mcu-docs-mcp` 用一个**零臃肿的纯本地工具包**（仅依赖 Python + PyMuPDF + SQLite FTS5）彻底解决这三个问题：
-- **确定性硬件大脑**：CMSIS-SVD 全解析（多级 `derivedFrom`、`<dim>` 寄存器数组、`<cluster>`、Hex 地址反查 `0x40010044 → TIM1_BDTR`）、官方 Pin AF 校验、5 大时序计算器（`DTG[7:0]` / PWM / `USART_BRR` / `bxCAN` / `FDCAN`）与 **Cortex-M HardFault (`CFSR/HFSR/BFAR/MMFAR`) 死机一键解码**。
-- **Agent & VS Code 内嵌原版 PDF 阅读器**：直接渲染原厂矢量 PDF，荧光黄高亮到**哪一章、哪一页、哪一行**（`[RM0090 §17.4.18, P.3, L.10]`），支持 **`Ctrl + 滚轮` 光标锚定丝滑缩放**（放大自动切 225 DPI 高清图不糊！）、**直接拖拽 PDF 导入 / 文件夹批量导入**、**全库跨手册搜索**、**波形/原理图「框选」引用**，以及**绕过沙箱限制的原生系统剪贴板一键复制**。
-- **CubeMX `.ioc` & Keil `.uvprojx` 工程护栏**：GitHub PR 自动语义 Diff 机器人、本地 `git diff` 净化驱动、`F0..H7/U5` 全系总线限频与勘误表联动审计，以及 **VS Code 原生 Problems 面板红波浪线告警**。
-
----
-
-## 全生态无缝接入矩阵
-
-| 使用环境 | 接入方式 | 交互式高亮 PDF 阅读器 | 一行命令启动/安装 |
-| :--- | :--- | :---: | :--- |
-| **VS Code** | **原生独立扩展**（`vscode-extension/`）+ `.vscode/mcp.json` | ✅ 内嵌 Webview + Problems 标红 | `mcu-docs install vscode --lang zh` |
-| **Antigravity / Claude / Cursor** | 原生 MCP + SEP-1865 MCP Apps (`ui://`) | ✅ 侧边栏/内嵌卡片实时联动 | `uvx --from git+https://github.com/rar-zip/mcu-docs-mcp mcu-docs-mcp-zh` |
-| **DeepSeek V3 / R1** | 原生 **DeepSeek Harness**（完整保留 `reasoning_content`） | ✅ 本地浏览器实时联动高亮 | `mcu-docs deepseek --viewer --lang zh` |
-| **OpenAI Codex CLI** | `~/.codex/config.toml` + 4 套 `SKILL.md` + `AGENTS.md` | ✅ 伴侣命令 `mcu-docs viewer` | `mcu-docs install codex --lang zh` |
-| **Keil / CubeIDE / 任意终端** | 独立命令行 + 本地 `127.0.0.1` 浏览器阅读器 | ✅ 独立浏览器阅读器 | `mcu-docs viewer --lang zh` |
+> **还想查其他芯片或外设传感器？** 把你手头的任意 PDF（STM32H7、GD32、沁恒 CH32V、ESP32、MPU6050、W25Q128、TMC2209 等）**直接拖进阅读器窗口**或粘贴手册文件夹路径，立刻建好全文索引，支持全库跨手册检索、`Ctrl + 滚轮` 高清无级缩放、框选波形图追问 AI、一键复制带行号引用！
 
 ---
 
-## 30 秒极速上手
+## 全生态支持：无论你用哪款 AI 或 IDE
 
-### 方式一：`uvx` 一行免安装启动中文版 MCP Server
+| 你常用的软件 | 怎么接入 | 效果说明 |
+| :--- | :--- | :--- |
+| **Antigravity / Claude / Cursor** | 标准 MCP + SEP-1865 MCP Apps | 聊天时直接内嵌/侧栏弹出高清 PDF 高亮阅读器 |
+| **DeepSeek Harness (`dsh`) 桌面端** | 一行命令 `mcu-docs install dsh --lang zh` | 自动通过 `@deepseek-ai/dsh-mcp-client` 挂载全部工具 + 同步 4 套嵌入式 `SKILL.md` 到 `~/.dsh/skills/` |
+| **VS Code（嵌入式主战场）** | **原生独立扩展**（`vscode-extension/`）+ `mcu-docs install vscode` | **既给 Copilot/Cline 当 AI 外挂，也可不开 AI 独立用**：右键 C 代码 `TIM1->BDTR` 直达 PDF 高亮页，右键 `.ioc` 直接把隐患标红到 VS Code **问题（Problems）面板**！ |
+| **OpenAI Codex CLI** | 一行命令 `mcu-docs install codex --lang zh` | 无损合并 `~/.codex/config.toml` + 安装 4 套 `SKILL.md` + 根目录 `AGENTS.md` |
+| **独立浏览器阅读器（任意终端/Keil 旁）** | `mcu-docs viewer` | 在本地 `127.0.0.1` 打开完整高亮 PDF 阅读器（支持拖拽导入、`Ctrl+滚轮` 缩放） |
 
+---
+
+## 1 分钟接入指南（选你正在用的那一个就行）
+
+### 1. DeepSeek Harness (`dsh`) 桌面端 / CLI
+
+执行一键安装（自动写入 `~/.dsh/` 的 `cordis.patch.yml` 并安装 4 套嵌入式 `SKILL.md` 到 `~/.dsh/skills/`，绝不覆盖你已有插件）：
 ```bash
-uvx --from git+https://github.com/rar-zip/mcu-docs-mcp mcu-docs-mcp-zh
+pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
+mcu-docs install dsh --lang zh --workspace /path/to/your/firmware-repo
 ```
-
-### 方式二：本地 `pip` 安装，立刻体验全套硬件神器
-
-```bash
-git clone https://github.com/rar-zip/mcu-docs-mcp.git
-cd mcu-docs-mcp
-pip install -e ".[dev]"
-
-# 1. 中文语义级对比 CubeMX .ioc 与 Keil .uvprojx（自动发现 CAN 漂移与丢失源文件）
-mcu-docs-zh diff \
-  --ioc-before examples/stm32f407_motor_drive/motor_ctrl_v1.ioc \
-  --ioc-after examples/stm32f407_motor_drive/motor_ctrl_v2.ioc \
-  --uvprojx-before examples/stm32f407_motor_drive/motor_ctrl_v1.uvprojx \
-  --uvprojx-after examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
-
-# 2. 一键中文硬件审计（炸管死区、HSE 宏冲突、CAN/FDCAN 漂移、芯片勘误精确页行引用）
-mcu-docs-zh audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc \
-  --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
-
-# 3. 确定性计算 168MHz 200ns 死区 DTG[7:0] 与 STM32G4/H7 FDCAN 双相位时序
-mcu-docs-zh calc tim_deadtime --clk-mhz 168 --target-ns 200
-mcu-docs-zh calc fdcan_bittiming --clk-mhz 170 --kbps 500 --data-kbps 2000
-
-# 4. Cortex-M HardFault 死机一键解码 + SVD 地址反查（0x40010044 -> TIM1_BDTR）
-mcu-docs-zh fault --cfsr 0x00008200 --bfar 0x40010044
-
-# 5. 批量导入你的本地芯片手册目录，并在浏览器启动独立高亮阅读器
-mcu-docs-zh index "D:\MCU_Docs"
-mcu-docs-zh viewer
-```
-
----
-
-## 一键接入 VS Code / DeepSeek / Codex / Claude
-
 <details>
-<summary><b>VS Code（原生独立扩展 + Copilot / Cline MCP）</b></summary>
+<summary>或手动把插件配置粘贴到 <code>~/.dsh/profiles/&lt;profile&gt;/cordis.patch.yml</code></summary>
 
-1. **配置 VS Code 原生 MCP（Copilot / Agent Mode）**：
-   ```bash
-   mcu-docs install vscode --lang zh --workspace /path/to/your/firmware-repo
-   ```
-2. **原生独立 VS Code 扩展**（**无需任何 AI 订阅也能单独使用！**）：
-   - 在 `main.c` 中选中 `TIM1->BDTR` 或 `SPI_SR_BSY` 右键 → 直接查 SVD 并侧栏打开高亮 PDF 对应页行。
-   - 右键任意 `.ioc` 文件 → 硬件审计结果直接标红到 VS Code **问题（Problems）面板**并弹开勘误页。
-   - 在阅读器内直接 **`Ctrl + 滚轮`** 无级缩放、拖入任意本地 PDF 手册、全库跨手册检索。
-   - 详见 [`vscode-extension/README.md`](./vscode-extension/README.md)。
-
-</details>
-
-<details>
-<summary><b>DeepSeek V3 / R1 Harness（支持思考模式 + 实时联动阅读器）</b></summary>
-
-```bash
-export DEEPSEEK_API_KEY="sk-..."
-# 启动交互式问答 + 本地实时高亮 PDF 阅读器（DeepSeek 每查一次手册，浏览器自动跳页高亮！）
-mcu-docs deepseek --viewer --model deepseek-reasoner --lang zh
-
-# 完美兼容硅基流动、火山引擎、本地 Ollama / vLLM 等 OpenAI 协议接口：
-DEEPSEEK_BASE_URL="https://api.siliconflow.cn/v1" mcu-docs deepseek --viewer --lang zh
+```yaml
+- insert:
+  - id: mcp-mcu-docs
+    name: '@deepseek-ai/dsh-mcp-client'
+    config:
+      serverName: mcu_docs_mcp
+      transport: stdio
+      command: uvx
+      args:
+        - '--from'
+        - 'git+https://github.com/rar-zip/mcu-docs-mcp'
+        - 'mcu-docs-mcp-zh'
+        - '--workspace'
+        - '.'
+      env:
+        MCU_DOCS_LANG: zh
 ```
 
 </details>
 
-<details>
-<summary><b>OpenAI Codex CLI</b></summary>
+### 2. VS Code（原生独立扩展 + Copilot / Agent Mode）
 
 ```bash
-# 一键无损写入 ~/.codex/config.toml（自动备份原配置）并安装全部 4 套嵌入式 SKILL.md
+pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
+# 一键生成工作区 .vscode/mcp.json 与 Copilot 硬件防幻觉规范：
+mcu-docs install vscode --lang zh --workspace /path/to/your/firmware-repo
+```
+同时仓库内置开箱即用的原生 VS Code 扩展（[`vscode-extension/`](./vscode-extension/README.md)）：支持在 C/C++ 代码里**右键寄存器直跳手册**、**右键 `.ioc` 审计并把告警标红到 Problems 面板**、以及在侧栏直接打开带 `Ctrl+滚轮` 缩放与拖拽导入的 PDF 阅读器。
+
+### 3. OpenAI Codex CLI
+
+```bash
+pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
 mcu-docs install codex --lang zh --workspace /path/to/your/firmware-repo
 ```
 
-</details>
-
-<details>
-<summary><b>Antigravity / Claude Code / Claude Desktop / Cursor</b></summary>
+### 4. Antigravity / Claude Code / Claude Desktop / Cursor
 
 ```bash
-# Claude Code 一行接入：
+# Claude Code 一行免安装接入：
 claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zip/mcu-docs-mcp mcu-docs-mcp-zh --workspace .
 ```
+<details>
+<summary>Antigravity / Claude Desktop / Cursor（<code>mcp_config.json</code>）</summary>
 
-或写入 `mcp_config.json`：
 ```json
 {
   "mcpServers": {
     "mcu_docs_mcp": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/rar-zip/mcu-docs-mcp", "mcu-docs-mcp-zh", "--workspace", "/path/to/firmware-repo"]
+      "args": [
+        "--from",
+        "git+https://github.com/rar-zip/mcu-docs-mcp",
+        "mcu-docs-mcp-zh",
+        "--workspace",
+        "/path/to/your/firmware-repo"
+      ]
     }
   }
 }
@@ -155,40 +127,49 @@ claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zi
 
 ---
 
-## 全部 MCP 工具一览
+## 核心能力全景（AI 自动调用的 10 个确定性工具）
 
-| 工具名 | 核心能力 | 联动高亮阅读器 |
+| 工具名 | 解决什么痛点 | 联动高亮阅读器 |
 | :--- | :--- | :---: |
-| `open_manual_viewer` | 打开原版 PDF 高亮阅读器（`Ctrl+滚轮` 高清缩放、拖拽/目录导入、全库搜索、图示框选、可靠一键复制） | ✅ |
-| `search_manual` | 支持中英文混搜的 FTS5 定位器，剔除页眉页脚噪点并返回 `[DocID §Sec, P.x, L.y]` 多行高亮 | ✅ |
-| `index_pdf_manual` | 秒级索引任意本地单个 PDF 或**整个芯片手册文件夹**（STM32/GD32/CH32V/ESP32/传感器） | — |
-| `lookup_register` | 查询 CMSIS-SVD（多级 `derivedFrom`、`<dim>`、`<cluster>`、Hex 地址反查）并按位域解码 | ✅ |
-| `lookup_pin_af` | 反查 `STM32_open_pin_data` XML 引脚与 `GPIO_AFx` 复用映射（兼容 CubeMX 后缀引脚名） | — |
-| `calc_peripheral_timing` | 确定性求解 `DTG[7:0]` 四段死区、PWM `PSC/ARR/CCR`、`USART_BRR`、`bxCAN` 与 `FDCAN` 双相位时序 | — |
-| `decode_fault_registers` | 解码 Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` 死机寄存器并反查 SVD 故障外设与中文排障建议 | — |
-| `diff_project_configs` | `.ioc` / `.uvprojx` 中英文语义级 Diff，自动计算 `APB1` 改频引发的 CAN/FDCAN/UART 漂移 | — |
-| `audit_project` | 跨文件硬件审计（全系列时钟上限、炸管死区、`CAN1..3`/`FDCAN1..3`、丢文件、分家族勘误引用） | ✅ |
-| `fetch_stm32_data` | 通过 Git Trees API + 本地 7 天缓存拉取 ST 官方 Pin XML 与 `.svd`（突破 1000 文件截断） | — |
+| `open_manual_viewer` | 直接摊开原厂 PDF 阅读器（`Ctrl+滚轮` 自动升 225 DPI 高清缩放、拖拽/目录导入 PDF、全库跨手册搜索、图示框选、原生剪贴板一键复制） | ✅ |
+| `search_manual` | 中英文原厂 PDF 全文 FTS5 定位（自动剔除页眉页脚噪点），返回 `[DocID §Sec, P.x, L.y]` 多行高亮 | ✅ |
+| `index_pdf_manual` | 秒级索引任意本地单个 PDF 或**整个芯片手册目录**（STM32/GD32/CH32V/ESP32/各类传感器） | — |
+| `lookup_register` | CMSIS-SVD 完整解析（多级 `derivedFrom`、`<dim>` 数组、`<cluster>`、Hex 地址反查 `0x40010044`）与 32 位 Hex 按位域解码 | ✅ |
+| `lookup_pin_af` | 对照 ST 官方 `STM32_open_pin_data` XML 核查引脚与 `GPIO_AFx` 复用映射（兼容 CubeMX 后缀引脚名） | — |
+| `calc_peripheral_timing` | 确定性计算 `TIMx_BDTR.DTG[7:0]` 四段非线性死区、PWM `PSC/ARR/CCR`、`USART_BRR`、`bxCAN` 与 `FDCAN` 双相位时序 | — |
+| `decode_fault_registers` | 一键解码 Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` 死机现场并反查 SVD 故障外设 | — |
+| `diff_project_configs` | `.ioc` / `.uvprojx` 语义级对比，自动预警 `APB1` 改频引发的 CAN/FDCAN/UART 波特率漂移与 Keil 丢失源文件 | — |
+| `audit_project` | 跨文件硬件审计（`F0..H7/U5` 全系总线限频、炸管死区、`CAN1..3`/`FDCAN1..3` `SJW<=TS2`、分家族勘误表联动） | ✅ |
+| `fetch_stm32_data` | 通过 Git Trees API + 本地 7 天缓存拉取官方 Pin XML 与 `.svd`（突破 GitHub 1000 文件截断） | — |
 
 ---
 
-## GitHub PR 自动 Diff 机器人 & 本地 `git diff` 净化
+## 进阶玩法（可选）：GitHub PR 自动巡检 & 本地 `git diff` 净化
+
+平时跟 AI 聊天不需要这些命令；但如果你想让团队的每次 `.ioc` / `.uvprojx` 提交都清清楚楚：
 
 <p align="center">
   <img src="./docs/assets/pr-diff-preview-zh.svg" alt="GitHub PR 评论自动汇报 PA9 引脚修改、CAN 波特率漂移与 Keil 丢文件预警" width="840" />
 </p>
 
-- **PR 自动巡检**：将 [`.github/workflows/mcu-config-diff.yml`](./.github/workflows/mcu-config-diff.yml) 放进你的固件仓库，每次提交 `.ioc` 或 `.uvprojx` PR 时自动贴出语义级硬件变更与风险预警。
-- **本地 `git diff` 一键可读**：在任意固件仓库运行 `mcu-docs git-install`，此后原生 `git diff` 直接输出有序语义摘要。
+- **GitHub PR 自动 Diff 机器人**：复制 [`.github/workflows/mcu-config-diff.yml`](./.github/workflows/mcu-config-diff.yml) 到你的固件仓库即可。
+- **本地 `git diff` 净化**：在固件仓库跑一次 `mcu-docs git-install`，以后普通 `git diff` 不再是几百行乱序 `.ioc`，直接展示清晰的人类可读变更。
+- **独立试跑示例工程**（仓库自带完整的 STM32F407 电机驱动示例数据集）：
+  ```bash
+  git clone https://github.com/rar-zip/mcu-docs-mcp.git && cd mcu-docs-mcp
+  pip install -e ".[dev]"
+  mcu-docs-zh audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
+  mcu-docs-zh viewer   # 在浏览器体验完整高亮阅读器
+  ```
 
 ---
 
-## 兼容性与支持
+## 芯片与手册兼容性
 
-- **内置全系 STM32 总线规格**（[silicon_profiles.py](src/mcu_docs_mcp/silicon_profiles.py)）：`STM32F0`、`F1`、`F3`、`F401/411/405/407/429/446`、`F7`、`G0`、`G4`、`L4`、`H7`、`U5`。
-- **PDF 定位与高亮阅读器不限芯片品牌**：只要是带文字层的原厂矢量 PDF，无论是 **STM32 中文/英文参考手册、GD32、沁恒 CH32V、ESP32、NXP、TI、Nordic** 还是外围传感器手册（**MPU6050、ADS1256、W25Q128、TMC2209**）均可一键拖入、跨库混搜、逐行高亮引用。
+- **内置 STM32 全系列总线规格库**（[silicon_profiles.py](src/mcu_docs_mcp/silicon_profiles.py)）：`STM32F0`、`F1`、`F3`、`F401/411/405/407/429/446`、`F7`、`G0`、`G4`、`L4`、`H7`、`U5`。
+- **PDF 定位与高亮阅读器完全不限品牌**：任何带文字层的矢量 PDF（**STM32 中文/英文参考手册、GD32、沁恒 CH32V、ESP32、NXP、TI、Nordic、MPU6050、ADS1256、W25Q128、TMC2209**）拖进去就能搜、能高亮、能逐行引用。
 
-如果 `mcu-docs-mcp` 帮你少炸了一对 MOS 管、秒定了一个 HardFault 或省下了翻 2000 页手册的时间，欢迎点一颗 **Star ⭐** 支持！
+如果 `mcu-docs-mcp` 帮你少炸了一对 MOS 管、秒定了一个 HardFault，或省下翻 2000 页原厂 PDF 的时间，欢迎点一颗 **Star ⭐** 支持！
 
 ## 开源协议
 

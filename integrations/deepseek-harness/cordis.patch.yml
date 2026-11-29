@@ -1,0 +1,19 @@
+# DeepSeek Harness (dsh) Desktop / CLI MCP Plugin Patch
+# Place in ~/.dsh/profiles/<profile>/cordis.patch.yml (or run: mcu-docs install dsh --lang zh)
+# Tools are automatically exposed to the agent under namespace: mcp__mcu_docs_mcp__*
+
+- insert:
+  - id: mcp-mcu-docs
+    name: '@deepseek-ai/dsh-mcp-client'
+    config:
+      serverName: mcu_docs_mcp
+      transport: stdio
+      command: uvx
+      args:
+        - '--from'
+        - 'git+https://github.com/rar-zip/mcu-docs-mcp'
+        - 'mcu-docs-mcp-zh'
+        - '--workspace'
+        - '.'
+      env:
+        MCU_DOCS_LANG: zh
