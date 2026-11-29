@@ -22,7 +22,7 @@
   <img src="./docs/assets/hero-demo-zh.gif" alt="mcu-docs-mcp 中文版演示：左侧零幻觉算出 TIM1_BDTR 死区并审出工程隐患，右侧实时弹开中文版 RM0090 精确高亮对应页和行" width="960" />
 </p>
 
-## 30 秒看懂：平时到底怎么搭配 AI 使用？（不用背命令！）
+## 平时到底怎么搭配 AI 使用？
 
 很多同学第一次看 MCP 项目会懵：“这么多命令，难道要我天天手敲吗？”
 **完全不用！** `mcu-docs-mcp` 是装在你的 AI 软件里的**工具插件**：你只需要**配一次**，以后写代码、调板子时**正常用人话跟 AI 说话**，AI 会在后台自己去调工具：
@@ -169,7 +169,7 @@ claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zi
 - **内置 STM32 全系列总线规格库**（[silicon_profiles.py](src/mcu_docs_mcp/silicon_profiles.py)）：`STM32F0`、`F1`、`F3`、`F401/411/405/407/429/446`、`F7`、`G0`、`G4`、`L4`、`H7`、`U5`。
 - **PDF 定位与高亮阅读器完全不限品牌**：任何带文字层的矢量 PDF（**STM32 中文/英文参考手册、GD32、沁恒 CH32V、ESP32、NXP、TI、Nordic、MPU6050、ADS1256、W25Q128、TMC2209**）拖进去就能搜、能高亮、能逐行引用。
 
-如果 `mcu-docs-mcp` 帮你少炸了一对 MOS 管、秒定了一个 HardFault，或省下翻 2000 页原厂 PDF 的时间，欢迎点一颗 **Star ⭐** 支持！
+如果 `mcu-docs-mcp` 帮你秒定了一个 HardFault，或者省下翻 2000 页原厂 PDF 的时间，欢迎点一颗 **Star ⭐** 支持！
 
 ## 开源协议
 
