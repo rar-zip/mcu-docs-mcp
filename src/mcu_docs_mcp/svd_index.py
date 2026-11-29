@@ -62,6 +62,11 @@ def _expand_dim_indices(dim: int, dim_index: str) -> list[str]:
             seq = [str(i) for i in range(start, end + 1)]
             if len(seq) == dim:
                 return seq
+        m_alpha = re.match(r"^([A-Za-z])-([A-Za-z])$", dim_index.strip())
+        if m_alpha:
+            seq = [chr(c) for c in range(ord(m_alpha.group(1)), ord(m_alpha.group(2)) + 1)]
+            if len(seq) == dim:
+                return seq
     return [str(i) for i in range(dim)]
 
 
@@ -241,76 +246,95 @@ class SvdDatabase:
         p_reset = _parse_int(_clean_text(p_elem, "resetValue"), default_reset)
         p_access = _clean_text(p_elem, "access", default_access)
 
-        for r_elem in p_elem.findall("./registers/register"):
-            raw_name = _clean_text(r_elem, "name")
-            if not raw_name:
-                continue
-            r_offset = _parse_int(_clean_text(r_elem, "addressOffset"), 0)
-            r_size = _parse_int(_clean_text(r_elem, "size"), p_size)
-            r_reset = _parse_int(_clean_text(r_elem, "resetValue"), p_reset)
-            r_access = _clean_text(r_elem, "access", p_access)
-            r_desc = _clean_text(r_elem, "description")
+        def _parse_container(container: ET.Element | None, prefix: str, offset_base: int) -> None:
+            if container is None:
+                return
+            for child in container:
+                tag = child.tag.split("}", 1)[-1]
+                if tag == "register":
+                    raw_name = _clean_text(child, "name")
+                    if not raw_name:
+                        continue
+                    r_offset = offset_base + _parse_int(_clean_text(child, "addressOffset"), 0)
+                    r_size = _parse_int(_clean_text(child, "size"), p_size)
+                    r_reset = _parse_int(_clean_text(child, "resetValue"), p_reset)
+                    r_access = _clean_text(child, "access", p_access)
+                    r_desc = _clean_text(child, "description")
 
-            fields: list[SvdField] = []
-            for f_elem in r_elem.findall("./fields/field"):
-                f_name = _clean_text(f_elem, "name")
-                if not f_name:
-                    continue
-                lsb, width = _parse_bit_range(f_elem)
-                f_access = _clean_text(f_elem, "access", r_access)
-                f_desc = _clean_text(f_elem, "description")
-                enums: dict[int, str] = {}
-                for ev in f_elem.findall("./enumeratedValues/enumeratedValue"):
-                    ev_val_str = _clean_text(ev, "value")
-                    ev_name = _clean_text(ev, "name") or _clean_text(ev, "description")
-                    if ev_val_str and ev_name:
-                        try:
-                            enums[_parse_int(ev_val_str)] = ev_name
-                        except ValueError:
-                            pass
-                fields.append(
-                    SvdField(
-                        name=f_name,
-                        lsb=lsb,
-                        width=width,
-                        access=f_access,
-                        description=f_desc,
-                        enumerated_values=enums,
-                    )
-                )
-            fields.sort(key=lambda f: f.lsb, reverse=True)
+                    fields: list[SvdField] = []
+                    for f_elem in child.findall("./fields/field"):
+                        f_name = _clean_text(f_elem, "name")
+                        if not f_name:
+                            continue
+                        lsb, width = _parse_bit_range(f_elem)
+                        f_access = _clean_text(f_elem, "access", r_access)
+                        f_desc = _clean_text(f_elem, "description")
+                        enums: dict[int, str] = {}
+                        for ev in f_elem.findall("./enumeratedValues/enumeratedValue"):
+                            ev_val_str = _clean_text(ev, "value")
+                            ev_name = _clean_text(ev, "name") or _clean_text(ev, "description")
+                            if ev_val_str and ev_name:
+                                try:
+                                    enums[_parse_int(ev_val_str)] = ev_name
+                                except ValueError:
+                                    pass
+                        fields.append(
+                            SvdField(
+                                name=f_name,
+                                lsb=lsb,
+                                width=width,
+                                access=f_access,
+                                description=f_desc,
+                                enumerated_values=enums,
+                            )
+                        )
+                    fields.sort(key=lambda f: f.lsb, reverse=True)
 
-            # CMSIS-SVD <dim> register array expansion (e.g., CCR%s -> CCR1..CCR4)
-            dim = _parse_int(_clean_text(r_elem, "dim"), 0)
-            if dim > 1:
-                dim_inc = _parse_int(_clean_text(r_elem, "dimIncrement"), max(4, r_size // 8))
-                dim_idx = _clean_text(r_elem, "dimIndex")
-                indices = _expand_dim_indices(dim, dim_idx)
-                for i, idx_str in enumerate(indices):
-                    expanded_name = raw_name.replace("%s", idx_str) if "%s" in raw_name else f"{raw_name}{idx_str}"
-                    registers[expanded_name] = SvdRegister(
-                        peripheral=name,
-                        base_address=base_address,
-                        name=expanded_name,
-                        address_offset=r_offset + i * dim_inc,
-                        size=r_size,
-                        reset_value=r_reset,
-                        access=r_access,
-                        description=r_desc,
-                        fields=list(fields),
-                    )
-            else:
-                registers[raw_name] = SvdRegister(
-                    peripheral=name,
-                    base_address=base_address,
-                    name=raw_name,
-                    address_offset=r_offset,
-                    size=r_size,
-                    reset_value=r_reset,
-                    access=r_access,
-                    description=r_desc,
-                    fields=fields,
-                )
+                    dim = _parse_int(_clean_text(child, "dim"), 0)
+                    if dim > 1:
+                        dim_inc = _parse_int(_clean_text(child, "dimIncrement"), max(4, r_size // 8))
+                        dim_idx = _clean_text(child, "dimIndex")
+                        for i, idx_str in enumerate(_expand_dim_indices(dim, dim_idx)):
+                            base_reg_name = raw_name.replace("%s", idx_str) if "%s" in raw_name else f"{raw_name}{idx_str}"
+                            full_r_name = f"{prefix}{base_reg_name}"
+                            registers[full_r_name] = SvdRegister(
+                                peripheral=name,
+                                base_address=base_address,
+                                name=full_r_name,
+                                address_offset=r_offset + i * dim_inc,
+                                size=r_size,
+                                reset_value=r_reset,
+                                access=r_access,
+                                description=r_desc,
+                                fields=list(fields),
+                            )
+                    else:
+                        full_r_name = f"{prefix}{raw_name}"
+                        registers[full_r_name] = SvdRegister(
+                            peripheral=name,
+                            base_address=base_address,
+                            name=full_r_name,
+                            address_offset=r_offset,
+                            size=r_size,
+                            reset_value=r_reset,
+                            access=r_access,
+                            description=r_desc,
+                            fields=fields,
+                        )
+                elif tag == "cluster":
+                    c_raw = _clean_text(child, "name")
+                    c_off = offset_base + _parse_int(_clean_text(child, "addressOffset"), 0)
+                    c_dim = _parse_int(_clean_text(child, "dim"), 0)
+                    if c_dim > 1:
+                        c_inc = _parse_int(_clean_text(child, "dimIncrement"), 4)
+                        c_idx = _clean_text(child, "dimIndex")
+                        for i, idx_str in enumerate(_expand_dim_indices(c_dim, c_idx)):
+                            c_name = c_raw.replace("%s", idx_str) if "%s" in c_raw else f"{c_raw}{idx_str}"
+                            _parse_container(child, f"{prefix}{c_name}_" if c_name else prefix, c_off + i * c_inc)
+                    else:
+                        _parse_container(child, f"{prefix}{c_raw}_" if c_raw else prefix, c_off)
+
+        _parse_container(p_elem.find("./registers"), "", 0)
 
         return SvdPeripheral(
             name=name,

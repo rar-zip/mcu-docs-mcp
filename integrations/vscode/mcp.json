@@ -1,0 +1,18 @@
+{
+  "servers": {
+    "mcu_docs_mcp": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": [
+        "--from",
+        "git+https://github.com/rar-zip/mcu-docs-mcp",
+        "mcu-docs-mcp-zh",
+        "--workspace",
+        "${workspaceFolder}"
+      ],
+      "env": {
+        "MCU_DOCS_LANG": "zh"
+      }
+    }
+  }
+}

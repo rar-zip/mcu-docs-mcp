@@ -1,0 +1,126 @@
+{
+  "name": "mcu-docs-vscode",
+  "displayName": "MCU Docs & CubeMX Manual Viewer",
+  "description": "Line-level STM32/MCU PDF manual viewer (Ctrl+wheel zoom, drag-drop PDF import, yellow bbox highlights), CMSIS-SVD register lookup, HardFault decoder, and CubeMX .ioc / Keil .uvprojx hardware auditor inside VS Code.",
+  "version": "0.4.0",
+  "publisher": "rar-zip",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/rar-zip/mcu-docs-mcp"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Programming Languages",
+    "Linters",
+    "Visualization"
+  ],
+  "keywords": [
+    "stm32",
+    "mcu",
+    "embedded",
+    "cubemx",
+    "keil",
+    "svd",
+    "datasheet",
+    "pdf",
+    "mcp"
+  ],
+  "activationEvents": [
+    "onCommand:mcuDocs.openViewer",
+    "onCommand:mcuDocs.searchManual",
+    "onCommand:mcuDocs.searchSelection",
+    "onCommand:mcuDocs.importManual",
+    "onCommand:mcuDocs.auditIoc",
+    "onCommand:mcuDocs.decodeFault",
+    "onCommand:mcuDocs.configureMcp",
+    "workspaceContains:**/*.ioc",
+    "workspaceContains:**/*.uvprojx"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "mcuDocs.openViewer",
+        "title": "MCU Docs: Open Interactive Manual Viewer"
+      },
+      {
+        "command": "mcuDocs.searchManual",
+        "title": "MCU Docs: Search MCU Manuals (Chapter / Page / Line)"
+      },
+      {
+        "command": "mcuDocs.searchSelection",
+        "title": "MCU Docs: Lookup Selected Register / Symbol in Manual"
+      },
+      {
+        "command": "mcuDocs.importManual",
+        "title": "MCU Docs: Import Local PDF Manual or Folder"
+      },
+      {
+        "command": "mcuDocs.auditIoc",
+        "title": "MCU Docs: Audit CubeMX .ioc & Keil .uvprojx Project"
+      },
+      {
+        "command": "mcuDocs.decodeFault",
+        "title": "MCU Docs: Decode Cortex-M HardFault (CFSR / HFSR / BFAR)"
+      },
+      {
+        "command": "mcuDocs.configureMcp",
+        "title": "MCU Docs: Write Workspace .vscode/mcp.json for Copilot / Agent Mode"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "mcuDocs.searchSelection",
+          "when": "editorHasSelection",
+          "group": "navigation@100"
+        },
+        {
+          "command": "mcuDocs.auditIoc",
+          "when": "resourceExtname == .ioc",
+          "group": "navigation@101"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "mcuDocs.auditIoc",
+          "when": "resourceExtname == .ioc",
+          "group": "navigation@100"
+        },
+        {
+          "command": "mcuDocs.importManual",
+          "when": "resourceExtname == .pdf || explorerResourceIsFolder",
+          "group": "navigation@101"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "MCU Docs & CubeMX Auditor",
+      "properties": {
+        "mcuDocs.pythonPath": {
+          "type": "string",
+          "default": "python",
+          "description": "Python executable with mcu-docs-mcp installed (or leave 'python' to auto-detect)."
+        },
+        "mcuDocs.language": {
+          "type": "string",
+          "enum": ["auto", "zh", "en"],
+          "default": "auto",
+          "description": "Preferred language for the manual viewer and hardware audit reports."
+        },
+        "mcuDocs.docsDir": {
+          "type": "string",
+          "default": "",
+          "description": "Optional extra directory containing local MCU/sensor PDF manuals to auto-index."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

@@ -39,3 +39,6 @@ jobs:
           mcu-docs search "TIMx_BDTR DTG"
           mcu-docs-zh search "死区时间 DTG"
           mcu-docs-zh audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
+          mcu-docs deepseek --export-tools
+          mcu-docs install codex --dry-run
+          mcu-docs install vscode --dry-run

@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 from pathlib import Path
 import re
 import tempfile
+import time
+import uuid
 
 from .pdf_index import ManualIndex
 from .pin_af import PinDatabase
 from .svd_index import SvdDatabase
+
+MAX_UPLOAD_PDF_BYTES = 150 * 1024 * 1024  # 150 MB safety cap for single uploaded PDF
+
+
+def _sanitize_pdf_filename(filename: str) -> str:
+    base = Path(filename.strip()).name or "manual.pdf"
+    stem = re.sub(r"[^A-Za-z0-9._\-\u4e00-\u9fff]+", "_", Path(base).stem).strip("._") or "manual"
+    return f"{stem}.pdf"
 
 
 def _resolve_writable_data_dir(explicit: str | Path | None, workspace_dir: Path | None) -> Path:
@@ -84,6 +96,7 @@ class WorkspaceRegistry:
             self.demo_dir = candidate if candidate.exists() else None
 
         self.index = ManualIndex(self.data_dir / "manual_index.sqlite")
+        self.manuals_dir = self.data_dir / "manuals"
         self.svd_files: list[Path] = []
         self.pin_files: list[Path] = []
         self._svd_cache: dict[Path, SvdDatabase] = {}
@@ -94,6 +107,175 @@ class WorkspaceRegistry:
 
     def close(self) -> None:
         self.index.close()
+
+    def _resolve_user_path(self, raw_path: str | Path) -> Path:
+        cleaned = str(raw_path).strip()
+        if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}:
+            cleaned = cleaned[1:-1].strip()
+        if not cleaned:
+            raise ValueError("Empty path provided.")
+        p = Path(cleaned).expanduser()
+        if not p.is_absolute() and self.workspace_dir is not None:
+            cand = (self.workspace_dir / p).resolve()
+            if cand.exists():
+                return cand
+        return p.resolve()
+
+    def import_path(
+        self,
+        raw_path: str | Path,
+        doc_id: str | None = None,
+        title: str | None = None,
+        force: bool = False,
+    ) -> dict:
+        """Import and index a local PDF file or an entire folder of PDF manuals."""
+        target = self._resolve_user_path(raw_path)
+        if not target.exists():
+            raise FileNotFoundError(f"Path not found: {target}")
+        if target.is_dir():
+            res = self.index.index_directory(target, recursive=True, force=force)
+            all_docs = res["indexed"] + res["cached"]
+            return {
+                "mode": "directory",
+                "path": str(target),
+                "imported": res["indexed"],
+                "cached": res["cached"],
+                "errors": res["errors"],
+                "primary_doc_id": all_docs[0]["doc_id"] if all_docs else None,
+                "total_processed": len(all_docs),
+            }
+        if target.suffix.lower() != ".pdf":
+            raise ValueError(f"Expected a .pdf file or directory, got: {target.name}")
+        res = self.index.index_pdf(target, doc_id=doc_id, title=title, force=force)
+        return {
+            "mode": "file",
+            "path": str(target),
+            "imported": [res] if res.get("status") != "cached" else [],
+            "cached": [res] if res.get("status") == "cached" else [],
+            "errors": [],
+            "primary_doc_id": res["doc_id"],
+            "total_processed": 1,
+            **res,
+        }
+
+    def import_pdf_chunk(
+        self,
+        filename: str,
+        chunk_b64: str,
+        chunk_index: int = 0,
+        total_chunks: int = 1,
+        upload_id: str | None = None,
+        doc_id: str | None = None,
+        title: str | None = None,
+    ) -> dict:
+        """Receive a base64 PDF upload (single or multi-chunk), save to manuals/, and index on final chunk."""
+        if total_chunks < 1 or chunk_index < 0 or chunk_index >= total_chunks:
+            raise ValueError(f"Invalid chunk indices: chunk_index={chunk_index}, total_chunks={total_chunks}")
+        try:
+            raw = base64.b64decode(chunk_b64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(f"Invalid base64 PDF payload: {exc}") from exc
+
+        self.manuals_dir.mkdir(parents=True, exist_ok=True)
+        # Sweep stale orphan upload temp files (>1 hour old)
+        now = time.time()
+        for stale in self.manuals_dir.glob(".upload_*.part"):
+            try:
+                if now - stale.stat().st_mtime > 3600:
+                    stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+        safe_name = _sanitize_pdf_filename(filename)
+        uid = re.sub(r"[^A-Za-z0-9_-]", "", str(upload_id or "")) or uuid.uuid4().hex[:12]
+        part_path = self.manuals_dir / f".upload_{uid}.part"
+
+        if chunk_index == 0:
+            if len(raw) > MAX_UPLOAD_PDF_BYTES:
+                raise ValueError(f"Uploaded PDF exceeds maximum allowed size ({MAX_UPLOAD_PDF_BYTES // (1024 * 1024)} MB).")
+            if not raw.startswith(b"%PDF-"):
+                raise ValueError(f"'{safe_name}' is not a valid PDF file (missing %PDF- header).")
+            part_path.write_bytes(raw)
+        else:
+            if not part_path.exists():
+                raise ValueError(f"Upload session '{uid}' not initialized (missing chunk 0).")
+            new_size = part_path.stat().st_size + len(raw)
+            if new_size > MAX_UPLOAD_PDF_BYTES:
+                part_path.unlink(missing_ok=True)
+                raise ValueError(f"Uploaded PDF exceeds maximum allowed size ({MAX_UPLOAD_PDF_BYTES // (1024 * 1024)} MB).")
+            with part_path.open("ab") as fh:
+                fh.write(raw)
+
+        if chunk_index < total_chunks - 1:
+            return {
+                "status": "chunk_ok",
+                "upload_id": uid,
+                "chunk_index": chunk_index,
+                "total_chunks": total_chunks,
+                "bytes_received": part_path.stat().st_size,
+            }
+
+        final_path = self.manuals_dir / safe_name
+        part_path.replace(final_path)
+        try:
+            res = self.index.index_pdf(final_path, doc_id=doc_id, title=title, force=True)
+        except Exception:
+            final_path.unlink(missing_ok=True)
+            raise
+        return {
+            "status": "indexed",
+            "upload_id": uid,
+            "saved_path": str(final_path),
+            **res,
+        }
+
+    def rescan_manuals(self) -> dict:
+        """Incrementally discover and index any new/updated PDFs in workspace, docs_dir, and manuals_dir."""
+        roots: list[Path] = []
+        for cand in (self.docs_dir, self.workspace_dir, self.manuals_dir):
+            if cand and cand.exists():
+                roots.append(cand)
+        indexed: list[dict] = []
+        cached: list[dict] = []
+        errors: list[dict] = []
+        seen: set[Path] = set()
+        skip_parts = {".git", "node_modules", ".venv", "venv", "__pycache__"}
+        for root in roots:
+            for p in root.rglob("*.pdf"):
+                if not p.is_file() or any(part in skip_parts for part in p.parts):
+                    continue
+                rp = p.resolve()
+                if rp in seen:
+                    continue
+                seen.add(rp)
+                try:
+                    r = self.index.index_pdf(rp)
+                    if r.get("status") == "cached":
+                        cached.append(r)
+                    else:
+                        indexed.append(r)
+                except Exception as exc:
+                    errors.append({"path": str(rp), "error": str(exc)})
+        return {
+            "indexed": indexed,
+            "cached": cached,
+            "errors": errors,
+            "total_docs": len(self.index.list_document_summaries()),
+        }
+
+    def remove_document(self, doc_id: str, delete_managed_file: bool = False) -> bool:
+        doc = self.index.get_document(doc_id)
+        if doc is None:
+            return False
+        removed = self.index.delete_document(doc_id)
+        if removed and delete_managed_file:
+            try:
+                fp = Path(doc["file_path"]).resolve()
+                if self.manuals_dir.exists() and self.manuals_dir.resolve() in fp.parents:
+                    fp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return removed
 
     def register_svd(self, svd_path: str | Path) -> SvdDatabase:
         p = Path(svd_path).resolve()
@@ -151,8 +333,8 @@ class WorkspaceRegistry:
             search_roots.append(self.docs_dir)
         if self.workspace_dir and self.workspace_dir.exists():
             search_roots.append(self.workspace_dir)
-        # Also discover previously fetched SVD/Pin files inside data_dir
-        for sub in (self.data_dir / "svd", self.data_dir / "pin_db"):
+        # Also discover previously fetched SVD/Pin files and user-imported manuals inside data_dir
+        for sub in (self.data_dir / "svd", self.data_dir / "pin_db", self.manuals_dir):
             if sub.exists():
                 search_roots.append(sub)
 

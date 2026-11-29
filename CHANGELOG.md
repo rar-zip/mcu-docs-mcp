@@ -2,6 +2,26 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.4.0] - 2026-11-29
+
+### Added
+- **Native VS Code Extension (`vscode-extension/`)**: Full interactive MCU Manual Viewer inside VS Code (`Ctrl+Shift+P` → `MCU Docs: Open Interactive Manual Viewer`), right-click C/C++ symbol/register lookup straight to highlighted PDF pages, `.ioc` + `.uvprojx` hardware auditing directly into VS Code's native **Problems Panel**, Cortex-M HardFault decoder, and one-click `.vscode/mcp.json` configuration.
+- **DeepSeek V3 / R1 Agent Harness (`deepseek_harness.py`, `mcu-docs deepseek`)**: Zero-dependency OpenAI-compatible DeepSeek tool-calling runtime with full `reasoning_content` preservation for `deepseek-reasoner`, live browser PDF viewer sync (`--viewer`), interactive REPL, and `--export-tools`.
+- **OpenAI Codex CLI Adapter & Universal Installer (`installers.py`, `AGENTS.md`, `mcu-docs install codex|vscode|deepseek`)**: Idempotent `~/.codex/config.toml` merger (with backup), automatic 4-skill installation to `~/.codex/skills/`, and `.vscode/mcp.json` + `.github/copilot-instructions.md` generator.
+- **Standalone Local Companion Viewer Bridge (`web_viewer.py`, `mcu-docs viewer`)**: Token-authenticated `127.0.0.1` SEP-1865 `postMessage` bridge letting DeepSeek, Codex, and terminal users run the exact same interactive `viewer.html` with live highlight pushing.
+- **Viewer Multi-Document Import & Cross-Library Search (`viewer.ts`, `workspace_state.py`)**:
+  - Toggle **`All Docs` / `This Doc`** (`全库` / `本册`) to search across every imported MCU, errata, and sensor PDF at once.
+  - Import PDFs via **drag-and-drop** onto the viewer, multi-file picker (900 KB chunked upload supporting 30MB+ manuals), local file/folder path batch import (`app_import_path`, supporting Windows quoted paths), workspace rescan (`app_rescan_workspace`), and index removal (`app_delete_doc`).
+- **Smooth `Ctrl + Scroll` Cursor-Anchored Zoom + Auto HD DPI (`viewer.ts`, `pdf_index.py`)**: 50%–300% zero-flicker in-place zoom (plus `Ctrl + +/-/0` & `Fit`), flexbox overflow-safe centering, and debounced automatic 175/225 DPI crisp page upgrades with 24-page client LRU cache.
+
+### Fixed
+- **Sandboxed Iframe Citation Copy Bug (`clipboard.py`, `mcp_server.py`, `viewer.ts`)**: Fixed "Copy Citation" silently failing inside sandboxed MCP App iframes where `navigator.clipboard.writeText()` is blocked by Permissions-Policy; added 64-bit-safe Win32 `CF_UNICODETEXT` / macOS `pbcopy` / Linux `wl-copy`/`xclip`/`xsel` native clipboard tool (`app_copy_to_clipboard`) + multi-layer fallback and selectable footer citation text.
+- **Real Embedded Edge Cases (`pin_af.py`, `auditor.py`, `svd_index.py`, `pdf_index.py`, `workspace_state.py`)**:
+  - Normalized CubeMX suffixed pins (`PA13 (JTMS-SWDIO)`, `PH0 - OSC_IN`) in `PinDatabase` to prevent false `INVALID_PIN_AF`.
+  - Gated STM32F4 I2C1 `SWRST` errata strictly to I2C v1 families (no false alerts on STM32H7/G4/U5), expanded CAN auditing to `CAN1..3` / `FDCAN1..3` with `SJW <= TS2` enforcement, and honored `TIMx_CR1.CKD` in dead-time suggestions.
+  - Added recursive CMSIS-SVD `<cluster>` (with `<dim>`) and alphabetic `<dimIndex>A-C</dimIndex>` expansion.
+  - Enforced chunk-0 upload size caps, orphan `.upload_*.part` sweeping, encrypted/0-page PDF validation, atomic SQLite index transactions, fast `list_document_summaries()`, 64-page line LRU caching, and `hdZoomTimer` race cancellation.
+
 ## [0.3.0] - 2026-11-29
 
 ### Fixed

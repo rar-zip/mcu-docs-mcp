@@ -54,6 +54,15 @@ class PinEntry:
         }
 
 
+_RE_BASE_PIN = re.compile(r"^(P[A-K]\d+)")
+
+
+def _normalize_base_pin(name: str) -> str:
+    upper = name.strip().upper()
+    m = _RE_BASE_PIN.match(upper)
+    return m.group(1) if m else upper.split("-", 1)[0].split(" ", 1)[0].strip()
+
+
 class PinDatabase:
     """In-memory pinout and alternate-function mapping database parsed from CubeMX MCU XML."""
 
@@ -62,6 +71,12 @@ class PinDatabase:
         self.family = family
         self.package = package
         self.pins = pins
+        self._by_exact: dict[str, PinEntry] = {}
+        self._by_base: dict[str, PinEntry] = {}
+        for k, entry in pins.items():
+            ku = k.strip().upper()
+            self._by_exact[ku] = entry
+            self._by_base.setdefault(_normalize_base_pin(ku), entry)
 
     @classmethod
     def from_xml(cls, path: str | Path) -> "PinDatabase":
@@ -114,26 +129,27 @@ class PinDatabase:
 
         return cls(mcu_name=mcu_name, family=family, package=package, pins=pins)
 
+    def _find_pin(self, pin_name: str) -> PinEntry | None:
+        key = pin_name.strip().upper()
+        return self._by_exact.get(key) or self._by_base.get(_normalize_base_pin(key))
+
     def supports_signal(self, pin_name: str, signal_name: str) -> tuple[bool, str]:
-        """Check whether `pin_name` supports `signal_name` (ignoring CubeMX GPIO_* generic modes)."""
-        pin_key = pin_name.split("-", 1)[0].strip().upper()
-        pin = next((p for k, p in self.pins.items() if k.upper() == pin_key), None)
+        """Check whether `pin_name` supports `signal_name` (normalizing CubeMX pin suffixes)."""
+        pin = self._find_pin(pin_name)
         if pin is None:
             return True, ""
-        if signal_name.startswith(("GPIO_", "RCC_", "SYS_")):
-            # Still verify GPIO_Output / Input / Analog or exact signal if present
-            if signal_name in {"GPIO_Output", "GPIO_Input", "GPIO_Analog"} or signal_name.startswith("GPIO_EXTI"):
-                return True, ""
+        if signal_name in {"GPIO_Output", "GPIO_Input", "GPIO_Analog"} or signal_name.startswith("GPIO_EXTI"):
+            return True, ""
+        sig_u = signal_name.upper()
         for sig in pin.signals:
-            if sig.signal.upper() == signal_name.upper():
+            if sig.signal.upper() == sig_u:
                 return True, sig.af or sig.af_macro
         return False, ""
 
     def lookup(self, query: str, limit: int = 20) -> dict:
-        """Look up by pin name (e.g. 'PA9') or signal/peripheral (e.g. 'TIM1_CH2', 'USART1')."""
+        """Look up by pin name (e.g. 'PA9', 'PA13 (JTMS-SWDIO)') or signal/peripheral (e.g. 'TIM1_CH2', 'USART1')."""
         q = query.strip().upper()
-        # Direct pin match
-        exact_pin = next((p for k, p in self.pins.items() if k.upper() == q or k.upper().split("-")[0] == q), None)
+        exact_pin = self._find_pin(q)
         if exact_pin is not None:
             return {
                 "mcu": self.mcu_name,

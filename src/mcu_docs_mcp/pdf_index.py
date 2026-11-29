@@ -23,15 +23,22 @@ _STOPWORDS = {
     "怎么", "如何", "什么", "为什么", "请问", "一下", "哪个", "哪些",
 }
 
+_RE_CJK = re.compile(r"([\u4e00-\u9fff])")
+_RE_WS = re.compile(r"\s+")
+_RE_SEC_SPLIT = re.compile(r"^(\d+(?:\.\d+)*)\s+(.+)$")
+_RE_FALLBACK_HEADING = re.compile(r"^(\d+(?:\.\d+)+)\s+([A-Z\u4e00-\u9fff][^\n]{2,})$")
+_RE_TOKEN = re.compile(r"[A-Za-z0-9_.\u4e00-\u9fff]+")
+_RE_CJK_SUB = re.compile(r"[A-Za-z0-9_.]+|[\u4e00-\u9fff]")
+
 
 def _fts_cjk_segment(text: str) -> str:
     """Insert spaces around CJK ideographs so SQLite unicode61 FTS5 indexes every Chinese character."""
-    return re.sub(r"([\u4e00-\u9fff])", r" \1 ", text)
+    return _RE_CJK.sub(r" \1 ", text)
 
 
 def _split_section(title: str) -> tuple[str, str]:
-    clean = re.sub(r"\s+", " ", title).strip()
-    m = re.match(r"^(\d+(?:\.\d+)*)\s+(.+)$", clean)
+    clean = _RE_WS.sub(" ", title).strip()
+    m = _RE_SEC_SPLIT.match(clean)
     if m:
         return m.group(1), m.group(2).strip()
     return "", clean
@@ -107,6 +114,7 @@ class ManualIndex:
         self._conn.row_factory = sqlite3.Row
         self._open_docs: OrderedDict[str, pymupdf.Document] = OrderedDict()
         self._page_img_cache: OrderedDict[tuple[str, int, int], tuple[str, int, int, float, float]] = OrderedDict()
+        self._page_lines_cache: OrderedDict[tuple[str, int], list[dict]] = OrderedDict()
         self._init_schema()
 
     def close(self) -> None:
@@ -117,6 +125,7 @@ class ManualIndex:
                 pass
         self._open_docs.clear()
         self._page_img_cache.clear()
+        self._page_lines_cache.clear()
         self._conn.close()
 
     def _get_open_doc(self, doc_id: str, file_path: str) -> pymupdf.Document:
@@ -124,9 +133,11 @@ class ManualIndex:
         if doc is not None:
             self._open_docs.move_to_end(doc_id)
             return doc
+        if not Path(file_path).exists():
+            raise FileNotFoundError(f"Indexed PDF file no longer exists on disk: {file_path}")
         doc = pymupdf.open(file_path)
         self._open_docs[doc_id] = doc
-        while len(self._open_docs) > 4:
+        while len(self._open_docs) > 6:
             _, evicted = self._open_docs.popitem(last=False)
             try:
                 evicted.close()
@@ -143,6 +154,8 @@ class ManualIndex:
                 pass
         for key in [k for k in self._page_img_cache if k[0] == doc_id]:
             del self._page_img_cache[key]
+        for key in [k for k in self._page_lines_cache if k[0] == doc_id]:
+            del self._page_lines_cache[key]
 
     def _init_schema(self) -> None:
         cur = self._conn.cursor()
@@ -161,6 +174,7 @@ class ManualIndex:
             PRAGMA journal_mode=WAL;
             PRAGMA synchronous=NORMAL;
             PRAGMA temp_store=MEMORY;
+            PRAGMA cache_size=-16000;
             CREATE TABLE IF NOT EXISTS documents (
                 doc_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -196,6 +210,21 @@ class ManualIndex:
         )
         self._conn.commit()
 
+    def list_document_summaries(self) -> list[dict]:
+        """Fast lightweight listing skipping TOC JSON deserialization."""
+        rows = self._conn.execute(
+            "SELECT doc_id, title, file_path, page_count FROM documents ORDER BY doc_id"
+        ).fetchall()
+        return [
+            {
+                "doc_id": r["doc_id"],
+                "title": r["title"],
+                "file_path": r["file_path"],
+                "page_count": int(r["page_count"]),
+            }
+            for r in rows
+        ]
+
     def list_documents(self) -> list[dict]:
         rows = self._conn.execute(
             "SELECT doc_id, title, file_path, page_count, toc_json FROM documents ORDER BY doc_id"
@@ -212,6 +241,57 @@ class ManualIndex:
                 }
             )
         return docs
+
+    def delete_document(self, doc_id: str) -> bool:
+        """Remove an indexed manual from SQLite + FTS5 and evict its in-memory caches."""
+        existing = self._conn.execute(
+            "SELECT 1 FROM documents WHERE doc_id = ?", (doc_id,)
+        ).fetchone()
+        if existing is None:
+            return False
+        self._invalidate_doc_cache(doc_id)
+        with self._conn:
+            self._conn.execute("DELETE FROM lines_fts WHERE doc_id = ?", (doc_id,))
+            self._conn.execute("DELETE FROM lines WHERE doc_id = ?", (doc_id,))
+            self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (doc_id,))
+        return True
+
+    def index_directory(
+        self,
+        dir_path: str | Path,
+        recursive: bool = True,
+        force: bool = False,
+    ) -> dict:
+        """Batch-index all PDF manuals inside a directory."""
+        root = Path(dir_path).resolve()
+        if not root.exists() or not root.is_dir():
+            raise FileNotFoundError(f"Directory not found: {root}")
+        skip_parts = {".git", "node_modules", ".venv", "venv", "__pycache__"}
+        iterator = root.rglob("*.pdf") if recursive else root.glob("*.pdf")
+        pdfs = sorted(
+            p.resolve()
+            for p in iterator
+            if p.is_file() and not any(part in skip_parts for part in p.parts)
+        )
+        indexed: list[dict] = []
+        cached: list[dict] = []
+        errors: list[dict] = []
+        for p in pdfs:
+            try:
+                res = self.index_pdf(p, force=force)
+                if res.get("status") == "cached":
+                    cached.append(res)
+                else:
+                    indexed.append(res)
+            except Exception as exc:
+                errors.append({"path": str(p), "error": str(exc)})
+        return {
+            "directory": str(root),
+            "found_count": len(pdfs),
+            "indexed": indexed,
+            "cached": cached,
+            "errors": errors,
+        }
 
     def get_document(self, doc_id: str) -> dict | None:
         r = self._conn.execute(
@@ -261,6 +341,10 @@ class ManualIndex:
 
         doc = pymupdf.open(str(path))
         try:
+            if doc.is_encrypted and not doc.authenticate(""):
+                raise ValueError(f"PDF '{path.name}' is password-protected / encrypted and cannot be indexed.")
+            if len(doc) == 0:
+                raise ValueError(f"PDF '{path.name}' has 0 pages.")
             raw_toc = doc.get_toc(simple=False)
             toc_entries: list[dict] = []
             stack: dict[int, str] = {}
@@ -296,16 +380,11 @@ class ManualIndex:
             for p_entries in toc_by_page.values():
                 p_entries.sort(key=lambda e: e["y"])
 
-            # Clear previous entries if re-indexing
+            # Clear previous caches; DB cleanup happens atomically inside the insert transaction below
             self._invalidate_doc_cache(resolved_id)
-            old_ids = [
-                r["id"]
-                for r in self._conn.execute("SELECT id FROM lines WHERE doc_id = ?", (resolved_id,)).fetchall()
-            ]
-            if old_ids:
-                self._conn.execute("DELETE FROM lines_fts WHERE doc_id = ?", (resolved_id,))
-                self._conn.execute("DELETE FROM lines WHERE doc_id = ?", (resolved_id,))
-                self._conn.execute("DELETE FROM documents WHERE doc_id = ?", (resolved_id,))
+            old_ids = bool(
+                self._conn.execute("SELECT 1 FROM documents WHERE doc_id = ?", (resolved_id,)).fetchone()
+            )
 
             # Fallback default TOC entry if PDF has no outline bookmarks
             active_sec = {
@@ -327,7 +406,7 @@ class ManualIndex:
                         continue
                     for ln in blk.get("lines", []):
                         txt = "".join(sp.get("text", "") for sp in ln.get("spans", []))
-                        txt = re.sub(r"\s+", " ", txt).strip()
+                        txt = _RE_WS.sub(" ", txt).strip()
                         if not txt:
                             continue
                         x0, y0, x1, y1 = [float(v) for v in ln["bbox"]]
@@ -363,9 +442,9 @@ class ManualIndex:
                         active_sec = page_toc[toc_cursor]
                         toc_cursor += 1
 
-                    # Fallback heading heuristic if PDF lacked bookmarks
+                    # Fallback heading heuristic if PDF lacked bookmarks (supports EN & ZH headings)
                     if not toc_entries:
-                        sec_m = re.match(r"^(\d+(?:\.\d+)+)\s+([A-Z][A-Za-z0-9_ /()-]{3,})$", txt)
+                        sec_m = _RE_FALLBACK_HEADING.match(txt)
                         if sec_m:
                             active_sec = {
                                 "section_num": sec_m.group(1),
@@ -391,37 +470,41 @@ class ManualIndex:
                         )
                     )
 
-            cur = self._conn.cursor()
-            cur.execute(
-                "INSERT INTO documents(doc_id, title, file_path, page_count, sha256, toc_json) VALUES (?, ?, ?, ?, ?, ?)",
-                (resolved_id, resolved_title, str(path), len(doc), file_hash, json.dumps(toc_entries)),
-            )
-            cur.executemany(
-                """
-                INSERT INTO lines(
-                    doc_id, page, line_no, section_num, section_title, breadcrumb,
-                    x0, y0, x1, y1, page_w, page_h, text
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                line_rows,
-            )
-            inserted_rows = cur.execute(
-                "SELECT id, doc_id, section_title, text FROM lines WHERE doc_id = ?",
-                (resolved_id,),
-            ).fetchall()
-            cur.executemany(
-                "INSERT INTO lines_fts(rowid, doc_id, section_title, text) VALUES (?, ?, ?, ?)",
-                [
-                    (
-                        r["id"],
-                        r["doc_id"],
-                        _fts_cjk_segment(r["section_title"]),
-                        _fts_cjk_segment(r["text"]),
-                    )
-                    for r in inserted_rows
-                ],
-            )
-            self._conn.commit()
+            with self._conn:
+                cur = self._conn.cursor()
+                if old_ids:
+                    cur.execute("DELETE FROM lines_fts WHERE doc_id = ?", (resolved_id,))
+                    cur.execute("DELETE FROM lines WHERE doc_id = ?", (resolved_id,))
+                    cur.execute("DELETE FROM documents WHERE doc_id = ?", (resolved_id,))
+                cur.execute(
+                    "INSERT INTO documents(doc_id, title, file_path, page_count, sha256, toc_json) VALUES (?, ?, ?, ?, ?, ?)",
+                    (resolved_id, resolved_title, str(path), len(doc), file_hash, json.dumps(toc_entries)),
+                )
+                cur.executemany(
+                    """
+                    INSERT INTO lines(
+                        doc_id, page, line_no, section_num, section_title, breadcrumb,
+                        x0, y0, x1, y1, page_w, page_h, text
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    line_rows,
+                )
+                inserted_rows = cur.execute(
+                    "SELECT id, doc_id, section_title, text FROM lines WHERE doc_id = ?",
+                    (resolved_id,),
+                ).fetchall()
+                cur.executemany(
+                    "INSERT INTO lines_fts(rowid, doc_id, section_title, text) VALUES (?, ?, ?, ?)",
+                    [
+                        (
+                            r["id"],
+                            r["doc_id"],
+                            _fts_cjk_segment(r["section_title"]),
+                            _fts_cjk_segment(r["text"]),
+                        )
+                        for r in inserted_rows
+                    ],
+                )
             return {
                 "doc_id": resolved_id,
                 "title": resolved_title,
@@ -435,7 +518,7 @@ class ManualIndex:
 
     @staticmethod
     def _extract_query_terms(query: str) -> tuple[list[str], list[str]]:
-        raw_tokens = re.findall(r"[A-Za-z0-9_.\u4e00-\u9fff]+", query)
+        raw_tokens = _RE_TOKEN.findall(query)
         fts_tokens: list[str] = []
         boost_phrases: list[str] = []
         seen_fts: set[str] = set()
@@ -444,12 +527,12 @@ class ManualIndex:
         for tok in raw_tokens:
             if tok.lower() in _STOPWORDS:
                 continue
-            if re.search(r"[\u4e00-\u9fff]", tok):
+            if _RE_CJK.search(tok):
                 # Keep full CJK phrase for re-ranking, segment CJK chars + ASCII chunks for FTS5
                 if len(tok) >= 2 and tok not in seen_phrase:
                     seen_phrase.add(tok)
                     boost_phrases.append(tok)
-                for sub in re.findall(r"[A-Za-z0-9_.]+|[\u4e00-\u9fff]", tok):
+                for sub in _RE_CJK_SUB.findall(tok):
                     if sub.lower() in _STOPWORDS:
                         continue
                     sl = sub.lower()
@@ -468,7 +551,7 @@ class ManualIndex:
 
         if not fts_tokens and raw_tokens:
             for tok in raw_tokens:
-                for sub in re.findall(r"[A-Za-z0-9_.]+|[\u4e00-\u9fff]", tok):
+                for sub in _RE_CJK_SUB.findall(tok):
                     sl = sub.lower()
                     if sl not in seen_fts:
                         seen_fts.add(sl)
@@ -647,6 +730,11 @@ class ManualIndex:
             return []
 
     def get_page_lines(self, doc_id: str, page: int) -> list[dict]:
+        cache_key = (doc_id, page)
+        cached_lines = self._page_lines_cache.get(cache_key)
+        if cached_lines is not None:
+            self._page_lines_cache.move_to_end(cache_key)
+            return cached_lines
         rows = self._conn.execute(
             """
             SELECT line_no, section_num, section_title, breadcrumb, x0, y0, x1, y1, page_w, page_h, text
@@ -673,6 +761,9 @@ class ManualIndex:
                     "nh": round((float(r["y1"]) - float(r["y0"])) / ph, 5),
                 }
             )
+        self._page_lines_cache[cache_key] = out
+        while len(self._page_lines_cache) > 64:
+            self._page_lines_cache.popitem(last=False)
         return out
 
     def render_page(
@@ -688,6 +779,7 @@ class ManualIndex:
         if doc_info is None:
             raise KeyError(f"Document '{doc_id}' is not indexed.")
 
+        dpi = max(72, min(260, int(dpi)))
         page_count = int(doc_info["page_count"])
         page_num = max(1, min(page, page_count))
         page_lines = self.get_page_lines(doc_id, page_num)
@@ -714,6 +806,8 @@ class ManualIndex:
             self._page_img_cache.move_to_end(cache_key)
             data_url, width_px, height_px, pw, ph = cached
         elif bake_highlights and highlights:
+            if not Path(doc_info["file_path"]).exists():
+                raise FileNotFoundError(f"Indexed PDF file no longer exists on disk: {doc_info['file_path']}")
             pdf = pymupdf.open(doc_info["file_path"])
             try:
                 pdf_page = pdf[page_num - 1]
@@ -741,7 +835,7 @@ class ManualIndex:
             data_url = "data:image/png;base64," + base64.b64encode(pix.tobytes("png")).decode("ascii")
             width_px, height_px = pix.width, pix.height
             self._page_img_cache[cache_key] = (data_url, width_px, height_px, pw, ph)
-            while len(self._page_img_cache) > 24:
+            while len(self._page_img_cache) > 36:
                 self._page_img_cache.popitem(last=False)
 
         out = {
@@ -749,6 +843,7 @@ class ManualIndex:
             "doc_title": doc_info["title"],
             "page": page_num,
             "page_count": page_count,
+            "dpi": dpi,
             "width_px": width_px,
             "height_px": height_px,
             "page_w": pw,

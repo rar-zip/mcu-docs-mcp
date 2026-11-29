@@ -18,12 +18,15 @@ from .calculators import (
     calc_uart_baud,
     decode_cortex_m_fault,
 )
+from .deepseek_harness import DeepSeekHarness, build_deepseek_tools, run_deepseek_repl
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
+from .installers import export_deepseek_config, install_codex, install_vscode
 from .ioc_parser import parse_ioc_file
-from .mcp_server import main as serve_main
+from .mcp_server import McpDocsServer, main as serve_main
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
 from .uvprojx_parser import parse_uvprojx_file
+from .web_viewer import LocalViewerServer
 from .workspace_state import WorkspaceRegistry
 
 
@@ -175,6 +178,27 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("serve", help="Run MCP stdio server")
 
+    p_view = sub.add_parser("viewer", help="Launch standalone local browser PDF Manual Viewer (127.0.0.1)")
+    p_view.add_argument("--port", type=int, default=0, help="Local port (0 = auto-pick)")
+    p_view.add_argument("--no-browser", action="store_true", help="Do not automatically open browser tab")
+    p_view.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs")
+
+    p_ds = sub.add_parser("deepseek", help="Run DeepSeek V3/R1 agent harness wired to all mcu-docs-mcp tools")
+    p_ds.add_argument("--prompt", default=None, help="Run a single prompt non-interactively (omit for REPL)")
+    p_ds.add_argument("--model", default=None, help="DeepSeek model (default: deepseek-chat or deepseek-reasoner)")
+    p_ds.add_argument("--base-url", default=None, help="DeepSeek / OpenAI-compatible base URL")
+    p_ds.add_argument("--api-key", default=None, help="API key (defaults to DEEPSEEK_API_KEY)")
+    p_ds.add_argument("--viewer", action="store_true", help="Open live local PDF viewer synced with DeepSeek tool calls")
+    p_ds.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs/SVD/Pins")
+    p_ds.add_argument("--export-tools", action="store_true", help="Print DeepSeek function-calling tools JSON and exit")
+
+    p_inst = sub.add_parser("install", help="Install mcu-docs-mcp config/skills for Codex CLI, VS Code, or DeepSeek")
+    p_inst.add_argument("target", choices=["codex", "vscode", "deepseek"])
+    p_inst.add_argument("--workspace", default=".", help="Workspace directory")
+    p_inst.add_argument("--codex-home", default=None, help="Override Codex config dir (default ~/.codex)")
+    p_inst.add_argument("--uvx", action="store_true", help="Configure uvx command instead of local Python")
+    p_inst.add_argument("--dry-run", action="store_true", help="Preview generated config without writing files")
+
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
@@ -239,8 +263,79 @@ def main(argv: list[str] | None = None) -> int:
             print(format_diff_markdown(ioc_d, uv_d, lang=args.lang))
         return 0
 
-    reg = WorkspaceRegistry(data_dir=args.data_dir, demo_dir=args.demo_dir)
+    if args.cmd == "install":
+        eff_lang = resolve_lang(args.lang)
+        if args.target == "codex":
+            res = install_codex(
+                workspace=args.workspace,
+                codex_home=args.codex_home,
+                lang=eff_lang,
+                use_uvx=args.uvx,
+                dry_run=args.dry_run,
+            )
+        elif args.target == "vscode":
+            res = install_vscode(
+                workspace=args.workspace,
+                lang=eff_lang,
+                use_uvx=args.uvx,
+                dry_run=args.dry_run,
+            )
+        else:
+            res = export_deepseek_config()
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "deepseek" and args.export_tools:
+        print(json.dumps(build_deepseek_tools(), indent=2, ensure_ascii=False))
+        return 0
+
+    reg = WorkspaceRegistry(
+        data_dir=args.data_dir,
+        workspace_dir=getattr(args, "workspace", None),
+        demo_dir=args.demo_dir,
+    )
     try:
+        if args.cmd == "viewer":
+            reg.ensure_bootstrapped()
+            srv = McpDocsServer(registry=reg, default_lang=args.lang)
+            bridge = LocalViewerServer(srv, port=args.port, lang=args.lang)
+            url = bridge.start(open_browser=not args.no_browser)
+            print(f"MCU Manual Viewer running at: {url} (Press Ctrl+C to stop)")
+            try:
+                import time
+                while True:
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                bridge.stop()
+            return 0
+
+        if args.cmd == "deepseek":
+            reg.ensure_bootstrapped()
+            srv = McpDocsServer(registry=reg, default_lang=args.lang)
+            bridge = None
+            if args.viewer:
+                bridge = LocalViewerServer(srv, lang=args.lang)
+                bridge.start(open_browser=True)
+            try:
+                harness = DeepSeekHarness(
+                    mcp_server=srv,
+                    api_key=args.api_key,
+                    base_url=args.base_url,
+                    model=args.model,
+                    lang=args.lang,
+                    viewer_bridge=bridge,
+                )
+                if args.prompt:
+                    out = harness.run_turn(args.prompt)
+                    print(out["answer"])
+                    return 0
+                return run_deepseek_repl(harness)
+            finally:
+                if bridge is not None:
+                    bridge.stop()
+
         if args.cmd == "fetch":
             dest = Path(args.out_dir) if args.out_dir else reg.data_dir
             res = fetch_stm32_open_data(args.part, dest)
@@ -261,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "index":
-            res = reg.index.index_pdf(Path(args.pdf_path), doc_id=args.doc_id, title=args.title, force=True)
+            res = reg.import_path(args.pdf_path, doc_id=args.doc_id, title=args.title, force=True)
             print(json.dumps(res, indent=2, ensure_ascii=False))
             return 0
 

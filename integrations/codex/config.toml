@@ -1,0 +1,10 @@
+# OpenAI Codex CLI (~/.codex/config.toml) snippet for mcu-docs-mcp
+# Or run one-command automatic installer:
+#   mcu-docs install codex --lang zh --workspace /path/to/firmware-repo
+
+[mcp_servers.mcu_docs_mcp]
+command = "uvx"
+args = ["--from", "git+https://github.com/rar-zip/mcu-docs-mcp", "mcu-docs-mcp-zh", "--workspace", "."]
+
+[mcp_servers.mcu_docs_mcp.env]
+MCU_DOCS_LANG = "zh"

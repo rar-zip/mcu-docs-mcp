@@ -25,6 +25,31 @@ def _parse_int_loose(val: str | None) -> int | None:
     return int(nums[-1]) if nums else None
 
 
+def _parse_ckd_div(val: str | None) -> int:
+    if not val:
+        return 1
+    s = str(val).upper()
+    if "DIV4" in s:
+        return 4
+    if "DIV2" in s:
+        return 2
+    return 1
+
+
+def _search_preferred_manual(manual_index: ManualIndex, query_en: str, query_zh: str, zh: bool) -> list:
+    """Search manuals preferring Chinese-titled manuals when zh=True without hardcoding a demo doc_id."""
+    if zh:
+        for d in manual_index.list_document_summaries():
+            if "ZH" in d["doc_id"].upper() or re.search(r"[\u4e00-\u9fff]", d["title"]):
+                hits = manual_index.search(query_zh, doc_id=d["doc_id"], limit=1)
+                if hits:
+                    return hits
+        hits = manual_index.search(query_zh, limit=1)
+        if hits:
+            return hits
+    return manual_index.search(query_en, limit=1)
+
+
 def audit_project(
     ioc_path: str | Path,
     uvprojx_path: str | Path | None = None,
@@ -188,7 +213,8 @@ def audit_project(
         dead_time = _parse_int_loose(periphs[tim_name].get("DeadTime"))
         if has_ch and has_chn and (dead_time is None or dead_time == 0):
             tim_clk = float(clocks.get("apb2_tim_mhz") or clocks.get("sysclk_mhz") or 168.0)
-            suggested = calc_tim_deadtime(tim_clk, 200.0)
+            ckd_div = _parse_ckd_div(periphs[tim_name].get("ClockDivision"))
+            suggested = calc_tim_deadtime(tim_clk, 200.0, ckd_div=ckd_div)
             reg_info = ""
             if svd_db is not None:
                 regs = svd_db.lookup_register(f"{tim_name}_BDTR")
@@ -200,11 +226,7 @@ def audit_project(
                     )
             citation = None
             if manual_index is not None:
-                hits = []
-                if zh:
-                    hits = manual_index.search("TIMx_BDTR DTG 死区", doc_id="RM0090_STM32F407_ZH_Excerpt", limit=1)
-                if not hits:
-                    hits = manual_index.search("TIMx_BDTR DTG dead-time", limit=1)
+                hits = _search_preferred_manual(manual_index, "TIMx_BDTR DTG dead-time", "TIMx_BDTR DTG 死区", zh)
                 if hits:
                     citation = hits[0].to_dict()
             findings.append(
@@ -218,58 +240,97 @@ def audit_project(
                     ),
                     "detail": (
                         f"存在半桥上下管直通炸管风险。{reg_info}"
-                        f"在 {tim_clk:g} MHz 下若需 200 ns 死区，应配置 DTG={suggested['dtg_hex']}（实际 {suggested['actual_ns']} ns）。"
+                        f"在 {tim_clk:g} MHz (CKD=/{ckd_div}) 下若需 200 ns 死区，应配置 DTG={suggested['dtg_hex']}（实际 {suggested['actual_ns']} ns）。"
                         if zh
                         else f"Half-bridge shoot-through risk.{reg_info} "
-                        f"For 200 ns at {tim_clk:g} MHz, set DTG={suggested['dtg_hex']} ({suggested['actual_ns']} ns)."
+                        f"For 200 ns at {tim_clk:g} MHz (CKD=/{ckd_div}), set DTG={suggested['dtg_hex']} ({suggested['actual_ns']} ns)."
                     ),
                     "citation": citation,
                 }
             )
 
-    # 5. CAN1 bit timing & sample point audit
-    if "CAN1" in periphs and isinstance(apb1, (int, float)):
-        can_cfg = periphs["CAN1"]
-        brp = _parse_int_loose(can_cfg.get("Prescaler"))
-        ts1 = _parse_int_loose(can_cfg.get("BS1"))
-        ts2 = _parse_int_loose(can_cfg.get("BS2"))
-        if brp and ts1 and ts2:
-            can_eval = eval_can_bittiming(float(apb1), brp, ts1, ts2)
-            expected_kbps = _parse_int_loose(can_cfg.get("TargetBitrateKbps")) or 500
-            if abs(can_eval["bitrate_kbps"] - expected_kbps) > 2.0:
-                citation = None
-                if manual_index is not None:
-                    hits = manual_index.search("CAN1 bxCAN APB1 prescaler", limit=1)
-                    if hits:
-                        citation = hits[0].to_dict()
-                findings.append(
-                    {
-                        "severity": "HIGH",
-                        "code": "CAN_BITRATE_DRIFT",
-                        "title": (
-                            f"CAN1 实际波特率为 {can_eval['bitrate_kbps']} kbps（在 APB1={apb1:g} MHz 下偏离目标 ~{expected_kbps} kbps）"
-                            if zh
-                            else f"CAN1 actual bitrate is {can_eval['bitrate_kbps']} kbps (expected ~{expected_kbps} kbps at APB1={apb1:g} MHz)"
-                        ),
-                        "detail": (
-                            f"当前 BRP={brp}, TS1={ts1}, TS2={ts2} 对应波特率 {can_eval['bitrate_kbps']} kbps，采样点 {can_eval['sample_point_pct']}%。"
-                            if zh
-                            else f"Current BRP={brp}, TS1={ts1}, TS2={ts2} gives {can_eval['bitrate_kbps']} kbps and sample point {can_eval['sample_point_pct']}%."
-                        ),
-                        "citation": citation,
-                    }
-                )
+    # 5. bxCAN (CAN1/CAN2/CAN3) bit timing, SJW<=TS2 & sample point audit
+    for can_name in ("CAN1", "CAN2", "CAN3"):
+        if can_name in periphs and isinstance(apb1, (int, float)):
+            can_cfg = periphs[can_name]
+            brp = _parse_int_loose(can_cfg.get("Prescaler"))
+            ts1 = _parse_int_loose(can_cfg.get("BS1"))
+            ts2 = _parse_int_loose(can_cfg.get("BS2"))
+            sjw = _parse_int_loose(can_cfg.get("SJW") or can_cfg.get("SyncJumpWidth")) or 1
+            if brp and ts1 and ts2:
+                if sjw > ts2:
+                    findings.append(
+                        {
+                            "severity": "CRITICAL",
+                            "code": "CAN_SJW_EXCEEDS_TS2",
+                            "title": (
+                                f"{can_name} 同步跳转宽度 SJW ({sjw}) 大于时间段 TS2 ({ts2})，违反 ISO 11898 规范"
+                                if zh
+                                else f"{can_name} SJW ({sjw}) exceeds TS2 ({ts2}), violating ISO 11898"
+                            ),
+                            "detail": (
+                                f"请保证 {can_name} 的 SJW <= TS2，否则高速总线重同步阶段易出现位错误与 Bus-Off。"
+                                if zh
+                                else f"Ensure {can_name} SJW <= TS2 to prevent resynchronization bit errors and Bus-Off."
+                            ),
+                            "citation": None,
+                        }
+                    )
+                can_eval = eval_can_bittiming(float(apb1), brp, ts1, ts2, sjw=min(sjw, ts2))
+                expected_kbps = _parse_int_loose(can_cfg.get("TargetBitrateKbps")) or 500
+                if abs(can_eval["bitrate_kbps"] - expected_kbps) > 2.0:
+                    citation = None
+                    if manual_index is not None:
+                        hits = manual_index.search("CAN1 bxCAN APB1 prescaler", limit=1)
+                        if hits:
+                            citation = hits[0].to_dict()
+                    findings.append(
+                        {
+                            "severity": "HIGH",
+                            "code": "CAN_BITRATE_DRIFT",
+                            "title": (
+                                f"{can_name} 实际波特率为 {can_eval['bitrate_kbps']} kbps（在 APB1={apb1:g} MHz 下偏离目标 ~{expected_kbps} kbps）"
+                                if zh
+                                else f"{can_name} actual bitrate is {can_eval['bitrate_kbps']} kbps (expected ~{expected_kbps} kbps at APB1={apb1:g} MHz)"
+                            ),
+                            "detail": (
+                                f"当前 BRP={brp}, TS1={ts1}, TS2={ts2} 对应波特率 {can_eval['bitrate_kbps']} kbps，采样点 {can_eval['sample_point_pct']}%。"
+                                if zh
+                                else f"Current BRP={brp}, TS1={ts1}, TS2={ts2} gives {can_eval['bitrate_kbps']} kbps and sample point {can_eval['sample_point_pct']}%."
+                            ),
+                            "citation": citation,
+                        }
+                    )
 
-    # 5b. FDCAN1/FDCAN2 nominal bit timing audit (STM32G4 / H7 / U5)
-    for fd_name in ("FDCAN1", "FDCAN2"):
+    # 5b. FDCAN1/FDCAN2/FDCAN3 nominal bit timing & SJW audit (STM32G4 / H7 / U5)
+    for fd_name in ("FDCAN1", "FDCAN2", "FDCAN3"):
         if fd_name in periphs:
             fd_cfg = periphs[fd_name]
             fd_clk = clocks.get("fdcan_mhz") or clocks.get("apb1_mhz")
             brp = _parse_int_loose(fd_cfg.get("NominalPrescaler"))
             ts1 = _parse_int_loose(fd_cfg.get("NominalTimeSeg1"))
             ts2 = _parse_int_loose(fd_cfg.get("NominalTimeSeg2"))
+            sjw = _parse_int_loose(fd_cfg.get("NominalSyncJumpWidth")) or 1
             if isinstance(fd_clk, (int, float)) and fd_clk > 0 and brp and ts1 and ts2:
-                fd_eval = eval_can_bittiming(float(fd_clk), brp, ts1, ts2)
+                if sjw > ts2:
+                    findings.append(
+                        {
+                            "severity": "CRITICAL",
+                            "code": "FDCAN_SJW_EXCEEDS_TS2",
+                            "title": (
+                                f"{fd_name} NominalSyncJumpWidth ({sjw}) > NominalTimeSeg2 ({ts2})"
+                                if zh
+                                else f"{fd_name} NominalSyncJumpWidth ({sjw}) exceeds NominalTimeSeg2 ({ts2})"
+                            ),
+                            "detail": (
+                                "ISO 11898 要求仲裁段 SJW 必须 <= TimeSeg2。"
+                                if zh
+                                else "ISO 11898 requires nominal SJW <= TimeSeg2."
+                            ),
+                            "citation": None,
+                        }
+                    )
+                fd_eval = eval_can_bittiming(float(fd_clk), brp, ts1, ts2, sjw=min(sjw, ts2))
                 expected_kbps = _parse_int_loose(fd_cfg.get("TargetBitrateKbps")) or 500
                 if abs(fd_eval["bitrate_kbps"] - expected_kbps) > 2.0:
                     findings.append(
@@ -316,9 +377,10 @@ def audit_project(
                         }
                     )
 
-    # 7. Silicon Errata checks against indexed PDF manuals
+    # 7. Silicon Errata checks against indexed PDF manuals (family-gated to avoid false cross-family warnings!)
     if manual_index is not None:
-        if "I2C1" in periphs:
+        is_i2c_v1_family = profile.family_prefix.startswith(("STM32F1", "STM32F2", "STM32F4")) or profile.family_prefix == "STM32"
+        if "I2C1" in periphs and is_i2c_v1_family:
             hits = manual_index.search("I2C1 BUSY analog noise filter SWRST", limit=1)
             if hits:
                 findings.append(
@@ -340,11 +402,7 @@ def audit_project(
                 )
         has_spi1_dma = any(d.get("request", "").startswith("SPI1") for d in dma.values())
         if "SPI1" in periphs and (has_spi1_dma or "NSS" in str(periphs["SPI1"])):
-            hits = []
-            if zh:
-                hits = manual_index.search("SPI DMA TXE BSY NSS 片选", doc_id="RM0090_STM32F407_ZH_Excerpt", limit=1)
-            if not hits:
-                hits = manual_index.search("SPI TXE BSY NSS", limit=1)
+            hits = _search_preferred_manual(manual_index, "SPI TXE BSY NSS", "SPI DMA TXE BSY NSS 片选", zh)
             if hits:
                 findings.append(
                     {

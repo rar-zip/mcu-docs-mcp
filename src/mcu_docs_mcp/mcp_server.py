@@ -20,6 +20,7 @@ from .calculators import (
     calc_uart_baud,
     decode_cortex_m_fault,
 )
+from .clipboard import copy_to_os_clipboard
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
@@ -66,7 +67,7 @@ class McpDocsServer:
     def _doc_summaries(self) -> list[dict]:
         return [
             {"doc_id": d["doc_id"], "title": d["title"], "page_count": d["page_count"]}
-            for d in self.registry.index.list_documents()
+            for d in self.registry.index.list_document_summaries()
         ]
 
     def _build_viewer_state(
@@ -81,6 +82,7 @@ class McpDocsServer:
         query: str = "",
         lang: str | None = None,
         include_toc: bool = True,
+        dpi: int = 125,
     ) -> dict | None:
         docs = self._doc_summaries()
         if not docs:
@@ -91,7 +93,7 @@ class McpDocsServer:
             doc_id=target_doc,
             page=page,
             highlight_lines=highlight_lines or [],
-            dpi=125,
+            dpi=dpi,
             include_toc=include_toc,
         )
         rendered["docs"] = docs
@@ -287,14 +289,14 @@ class McpDocsServer:
             },
             {
                 "name": "index_pdf_manual",
-                "title": "Index Local PDF Manual",
-                "description": "Index any local MCU reference manual, datasheet, or sensor PDF into the line-level SQLite FTS5 locator.",
+                "title": "Index Local PDF Manual or Folder",
+                "description": "Index any local MCU reference manual, datasheet, sensor PDF, or an entire folder of PDFs into the line-level SQLite FTS5 locator.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "path": {"type": "string", "description": "Absolute or workspace-relative path to a PDF file."},
-                        "doc_id": {"type": "string", "description": "Optional short ID (defaults to file stem)."},
-                        "title": {"type": "string", "description": "Optional display title."},
+                        "path": {"type": "string", "description": "Absolute or workspace-relative path to a PDF file or directory of PDFs."},
+                        "doc_id": {"type": "string", "description": "Optional short ID when indexing a single PDF (defaults to file stem)."},
+                        "title": {"type": "string", "description": "Optional display title when indexing a single PDF."},
                     },
                     "required": ["path"],
                 },
@@ -422,7 +424,7 @@ class McpDocsServer:
             {
                 "name": "app_render_page",
                 "title": "Render Manual Page (App Only)",
-                "description": "Internal UI tool rendering a PDF page with highlights and line metadata.",
+                "description": "Internal UI tool rendering a PDF page with highlights, optional HD DPI, and line metadata.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -430,6 +432,7 @@ class McpDocsServer:
                         "page": {"type": "integer"},
                         "highlight_lines": {"type": "array", "items": {"type": "integer"}},
                         "include_toc": {"type": "boolean"},
+                        "dpi": {"type": "integer"},
                         "lang": lang_prop,
                     },
                     "required": ["doc_id", "page"],
@@ -439,15 +442,90 @@ class McpDocsServer:
             {
                 "name": "app_search_in_doc",
                 "title": "Search Manual From Viewer (App Only)",
-                "description": "Internal UI tool executing FTS5 search from the viewer search box.",
+                "description": "Internal UI tool executing FTS5 search across one manual or all indexed manuals.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "query": {"type": "string"},
                         "doc_id": {"type": ["string", "null"]},
+                        "fallback_doc_id": {"type": ["string", "null"]},
+                        "limit": {"type": "integer"},
                         "lang": lang_prop,
                     },
                     "required": ["query"],
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_import_pdf_chunk",
+                "title": "Import PDF Upload Chunk From Viewer (App Only)",
+                "description": "Internal UI tool uploading a local PDF file (single or multi-chunk base64) into the manuals vault and indexing it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "filename": {"type": "string"},
+                        "chunk_b64": {"type": "string"},
+                        "chunk_index": {"type": "integer"},
+                        "total_chunks": {"type": "integer"},
+                        "upload_id": {"type": "string"},
+                        "doc_id": {"type": "string"},
+                        "title": {"type": "string"},
+                        "lang": lang_prop,
+                    },
+                    "required": ["filename", "chunk_b64"],
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_import_path",
+                "title": "Import Local PDF File or Folder From Viewer (App Only)",
+                "description": "Internal UI tool indexing a local PDF file path or folder of PDFs directly from disk.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "lang": lang_prop,
+                    },
+                    "required": ["path"],
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_rescan_workspace",
+                "title": "Rescan Workspace Manuals (App Only)",
+                "description": "Internal UI tool incrementally rescanning workspace and manuals directories for new PDFs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "lang": lang_prop,
+                    },
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_delete_doc",
+                "title": "Remove Indexed Manual (App Only)",
+                "description": "Internal UI tool removing a manual from the local SQLite library.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "doc_id": {"type": "string"},
+                        "lang": lang_prop,
+                    },
+                    "required": ["doc_id"],
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_copy_to_clipboard",
+                "title": "Copy Citation To OS Clipboard (App Only)",
+                "description": "Internal UI tool writing selected citation & manual line text directly to the host OS clipboard (bypasses sandboxed iframe clipboard restrictions).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string"},
+                    },
+                    "required": ["text"],
                 },
                 "_meta": app_only_meta,
             },
@@ -560,19 +638,26 @@ class McpDocsServer:
             }
 
         if name == "index_pdf_manual":
-            res = self.registry.index.index_pdf(
-                pdf_path=args["path"],
+            res = self.registry.import_path(
+                raw_path=args["path"],
                 doc_id=args.get("doc_id"),
                 title=args.get("title"),
                 force=True,
             )
+            if res["mode"] == "directory":
+                msg = (
+                    f"已扫描目录 `{res['path']}`：新索引 {len(res['imported'])} 本、命中缓存 {len(res['cached'])} 本、失败 {len(res['errors'])} 本。"
+                    if zh
+                    else f"Scanned '{res['path']}': indexed {len(res['imported'])}, cached {len(res['cached'])}, errors {len(res['errors'])}."
+                )
+            else:
+                msg = (
+                    f"已索引 `{res['doc_id']}`（{res['page_count']} 页，{res['line_count']} 行，状态={res['status']}）。"
+                    if zh
+                    else f"Indexed '{res['doc_id']}' ({res['page_count']} pages, {res['line_count']} lines, status={res['status']})."
+                )
             return {
-                "content": [
-                    {
-                        "type": "text",
-                        "text": f"Indexed '{res['doc_id']}' ({res['page_count']} pages, {res['line_count']} lines, status={res['status']}).",
-                    }
-                ],
+                "content": [{"type": "text", "text": msg}],
                 "structuredContent": res,
             }
 
@@ -600,6 +685,7 @@ class McpDocsServer:
                     banner_title=f"Register {regs[0]['full_name']} @ {regs[0]['absolute_address']}" if regs else top.citation,
                     banner_subtitle=top.citation,
                     query=query,
+                    lang=eff_lang,
                 )
 
             payload = {"registers": regs, "decoded": decoded, "manual_citations": [h.citation for h in manual_hits]}
@@ -739,6 +825,7 @@ class McpDocsServer:
                 highlight_lines=[int(x) for x in (args.get("highlight_lines") or [])],
                 lang=eff_lang,
                 include_toc=bool(args.get("include_toc", False)),
+                dpi=int(args.get("dpi") or 125),
             )
             return {
                 "content": [{"type": "text", "text": f"Rendered {args['doc_id']} page {args['page']}"}],
@@ -747,14 +834,16 @@ class McpDocsServer:
 
         if name == "app_search_in_doc":
             query = str(args["query"])
-            hits = self.registry.index.search(query, doc_id=args.get("doc_id"), limit=6)
+            scope_doc = args.get("doc_id") or None
+            limit = max(1, min(30, int(args.get("limit") or 12)))
+            hits = self.registry.index.search(query, doc_id=scope_doc, limit=limit)
             hits_data = [h.to_dict() for h in hits]
             if hits:
                 top = hits[0]
                 viewer = self._build_viewer_state(
                     doc_id=top.doc_id,
                     page=top.page,
-                    highlight_lines=[top.line_no],
+                    highlight_lines=list(range(top.line_no, top.line_end + 1)),
                     hits=hits_data,
                     banner_title=f"已定位 {top.citation}" if zh else f"Located {top.citation}",
                     banner_subtitle=top.text,
@@ -762,17 +851,110 @@ class McpDocsServer:
                     lang=eff_lang,
                 )
             else:
+                fallback_doc = scope_doc or args.get("fallback_doc_id")
                 viewer = self._build_viewer_state(
-                    doc_id=args.get("doc_id"),
+                    doc_id=fallback_doc,
                     page=1,
                     hits=[],
                     banner_title=f"未找到 '{query}'" if zh else f"No hits for '{query}'",
+                    banner_subtitle=(
+                        "可点击工具栏「+ 导入」添加更多本地芯片手册 PDF"
+                        if zh
+                        else "Click '+ Import' in the toolbar to add more local PDF manuals"
+                    ),
                     query=query,
                     lang=eff_lang,
                 )
             return {
                 "content": [{"type": "text", "text": f"Found {len(hits_data)} hits"}],
                 "structuredContent": {"viewer_state": viewer},
+            }
+
+        if name == "app_import_pdf_chunk":
+            res = self.registry.import_pdf_chunk(
+                filename=str(args["filename"]),
+                chunk_b64=str(args["chunk_b64"]),
+                chunk_index=int(args.get("chunk_index") or 0),
+                total_chunks=int(args.get("total_chunks") or 1),
+                upload_id=args.get("upload_id"),
+                doc_id=args.get("doc_id"),
+                title=args.get("title"),
+            )
+            payload: dict[str, Any] = {"import_result": res}
+            if res.get("status") == "indexed":
+                viewer = self._build_viewer_state(
+                    doc_id=res["doc_id"],
+                    page=1,
+                    banner_title=(
+                        f"已导入并索引 {res['doc_id']}（{res['page_count']} 页）"
+                        if zh
+                        else f"Imported & indexed {res['doc_id']} ({res['page_count']} pages)"
+                    ),
+                    banner_subtitle=res.get("title") or res["doc_id"],
+                    lang=eff_lang,
+                    include_toc=True,
+                )
+                payload["viewer_state"] = viewer
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                "structuredContent": payload,
+            }
+
+        if name == "app_import_path":
+            res = self.registry.import_path(raw_path=args["path"], force=False)
+            docs = self._doc_summaries()
+            primary = res.get("primary_doc_id")
+            viewer = None
+            if primary:
+                if res["mode"] == "directory":
+                    b_title = (
+                        f"已导入目录：{len(res['imported'])} 本新索引，{len(res['cached'])} 本已存在"
+                        if zh
+                        else f"Imported folder: {len(res['imported'])} indexed, {len(res['cached'])} cached"
+                    )
+                else:
+                    b_title = (
+                        f"已导入 {primary}（{res.get('page_count', '?')} 页）"
+                        if zh
+                        else f"Imported {primary} ({res.get('page_count', '?')} pages)"
+                    )
+                viewer = self._build_viewer_state(
+                    doc_id=primary,
+                    page=1,
+                    banner_title=b_title,
+                    banner_subtitle=res["path"],
+                    lang=eff_lang,
+                    include_toc=True,
+                )
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                "structuredContent": {"import_result": res, "docs": docs, "viewer_state": viewer},
+            }
+
+        if name == "app_rescan_workspace":
+            res = self.registry.rescan_manuals()
+            docs = self._doc_summaries()
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                "structuredContent": {"rescan_result": res, "docs": docs},
+            }
+
+        if name == "app_delete_doc":
+            doc_id = str(args["doc_id"])
+            removed = self.registry.remove_document(doc_id, delete_managed_file=False)
+            docs = self._doc_summaries()
+            viewer = self._build_viewer_state(lang=eff_lang, include_toc=True) if docs else None
+            return {
+                "content": [{"type": "text", "text": f"Removed '{doc_id}': {removed}"}],
+                "structuredContent": {"removed": removed, "doc_id": doc_id, "docs": docs, "viewer_state": viewer},
+            }
+
+        if name == "app_copy_to_clipboard":
+            text = str(args["text"])
+            ok, backend = copy_to_os_clipboard(text)
+            return {
+                "content": [{"type": "text", "text": f"Clipboard copy ({backend}): {'ok' if ok else 'failed'}"}],
+                "structuredContent": {"ok": ok, "backend": backend, "length": len(text)},
             }
 
         return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
