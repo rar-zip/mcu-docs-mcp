@@ -1,4 +1,4 @@
-"""Rich/JSON CLI for mcu-docs-mcp: index, search, calc, fault, ioc2json, uvprojx2json, diff, audit, fetch, norm, git-install, serve."""
+"""Rich/JSON CLI for mcu-docs-mcp: index, search, calc, fault, ioc2json, uvprojx2json, diff, audit, fetch, norm, git-install, install, viewer, serve."""
 
 from __future__ import annotations
 
@@ -18,15 +18,12 @@ from .calculators import (
     calc_uart_baud,
     decode_cortex_m_fault,
 )
-from .deepseek_harness import DeepSeekHarness, build_deepseek_tools, run_deepseek_repl
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
-from .installers import export_deepseek_config, install_codex, install_deepseek_harness, install_vscode
+from .installers import install_codex, install_deepseek_harness, install_vscode
 from .ioc_parser import parse_ioc_file
-from .mcp_server import McpDocsServer, main as serve_main
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
 from .uvprojx_parser import parse_uvprojx_file
-from .web_viewer import LocalViewerServer
 from .workspace_state import WorkspaceRegistry
 
 
@@ -183,17 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     p_view.add_argument("--no-browser", action="store_true", help="Do not automatically open browser tab")
     p_view.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs")
 
-    p_ds = sub.add_parser("deepseek", help="Run an OpenAI-compatible / DeepSeek API agent wired to mcu-docs-mcp tools")
-    p_ds.add_argument("--prompt", default=None, help="Run a single prompt non-interactively (omit for REPL)")
-    p_ds.add_argument("--model", default=None, help="Model name (defaults to DEEPSEEK_MODEL or deepseek-chat)")
-    p_ds.add_argument("--base-url", default=None, help="DeepSeek / OpenAI-compatible base URL")
-    p_ds.add_argument("--api-key", default=None, help="API key (defaults to DEEPSEEK_API_KEY)")
-    p_ds.add_argument("--viewer", action="store_true", help="Open live local PDF viewer synced with tool calls")
-    p_ds.add_argument("--workspace", default=None, help="Workspace directory to auto-scan PDFs/SVD/Pins")
-    p_ds.add_argument("--export-tools", action="store_true", help="Print OpenAI/DeepSeek function-calling tools JSON and exit")
-
     p_inst = sub.add_parser("install", help="Install mcu-docs-mcp MCP config & skills for DeepSeek Harness (dsh), Codex CLI, or VS Code")
-    p_inst.add_argument("target", choices=["dsh", "deepseek-harness", "codex", "vscode", "deepseek"])
+    p_inst.add_argument("target", choices=["dsh", "deepseek-harness", "codex", "vscode"])
     p_inst.add_argument("--workspace", default=".", help="Workspace directory")
     p_inst.add_argument("--codex-home", default=None, help="Override Codex config dir (default ~/.codex)")
     p_inst.add_argument("--dsh-home", default=None, help="Override DeepSeek Harness dir (default ~/.dsh)")
@@ -202,12 +190,14 @@ def main(argv: list[str] | None = None) -> int:
     p_inst.add_argument("--dry-run", action="store_true", help="Preview generated config without writing files")
 
     # Allow passing --lang zh|en either before OR after subcommands (e.g. `mcu-docs install dsh --lang zh`)
-    for sp in (p_search, p_fault, p_diff, p_audit, p_view, p_ds, p_inst):
+    for sp in (p_search, p_fault, p_diff, p_audit, p_view, p_inst):
         sp.add_argument("--lang", choices=["auto", "zh", "en"], default=argparse.SUPPRESS, help="Output language (zh/en/auto)")
 
     args = parser.parse_args(argv)
 
     if args.cmd == "serve":
+        from .mcp_server import main as serve_main
+
         serve_args = []
         if args.data_dir:
             serve_args.extend(["--data-dir", args.data_dir])
@@ -288,20 +278,14 @@ def main(argv: list[str] | None = None) -> int:
                 use_uvx=args.uvx,
                 dry_run=args.dry_run,
             )
-        elif args.target == "vscode":
+        else:
             res = install_vscode(
                 workspace=args.workspace,
                 lang=eff_lang,
                 use_uvx=args.uvx,
                 dry_run=args.dry_run,
             )
-        else:
-            res = export_deepseek_config()
         print(json.dumps(res, indent=2, ensure_ascii=False))
-        return 0
-
-    if args.cmd == "deepseek" and args.export_tools:
-        print(json.dumps(build_deepseek_tools(), indent=2, ensure_ascii=False))
         return 0
 
     reg = WorkspaceRegistry(
@@ -311,6 +295,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         if args.cmd == "viewer":
+            from .mcp_server import McpDocsServer
+            from .web_viewer import LocalViewerServer
+
             reg.ensure_bootstrapped()
             srv = McpDocsServer(registry=reg, default_lang=args.lang)
             bridge = LocalViewerServer(srv, port=args.port, lang=args.lang)
@@ -325,31 +312,6 @@ def main(argv: list[str] | None = None) -> int:
             finally:
                 bridge.stop()
             return 0
-
-        if args.cmd == "deepseek":
-            reg.ensure_bootstrapped()
-            srv = McpDocsServer(registry=reg, default_lang=args.lang)
-            bridge = None
-            if args.viewer:
-                bridge = LocalViewerServer(srv, lang=args.lang)
-                bridge.start(open_browser=True)
-            try:
-                harness = DeepSeekHarness(
-                    mcp_server=srv,
-                    api_key=args.api_key,
-                    base_url=args.base_url,
-                    model=args.model,
-                    lang=args.lang,
-                    viewer_bridge=bridge,
-                )
-                if args.prompt:
-                    out = harness.run_turn(args.prompt)
-                    print(out["answer"])
-                    return 0
-                return run_deepseek_repl(harness)
-            finally:
-                if bridge is not None:
-                    bridge.stop()
 
         if args.cmd == "fetch":
             dest = Path(args.out_dir) if args.out_dir else reg.data_dir

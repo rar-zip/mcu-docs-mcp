@@ -6,8 +6,9 @@ All notable changes to `mcu-docs-mcp` are documented in this file.
 
 ### Fixed & Improved
 - **Authentic DeepSeek Harness (`dsh`) Desktop/CLI Integration (`integrations/deepseek-harness/cordis.patch.yml`, `installers.py`, `cli.py`)**:
-  - Added native `@deepseek-ai/dsh-mcp-client` YAML plugin patch and idempotent `mcu-docs install dsh` installer that safely updates `~/.dsh/profiles/<profile>/cordis.patch.yml` (with `.bak` backup) and installs all 4 `SKILL.md` skills into `~/.dsh/skills/`.
-  - Removed outdated DeepSeek model version references (`V3 / R1`) across docs, CLI help text, and badges.
+  - Added idempotent `mcu-docs install dsh` installer that safely updates `~/.dsh/profiles/<profile>/cordis.patch.yml` (skipping `node_modules`, with `.bak` backup) and installs all 4 `SKILL.md` skills into `~/.dsh/skills/`.
+  - Removed the redundant custom `deepseek_harness.py` REST API wrapper and lazy-loaded heavy server/viewer imports in `cli.py` for leaner startup and zero dead code.
+  - Removed outdated DeepSeek model version references across docs, CLI help text, and badges.
 - **Clearer AI-First Documentation (`README.md`, `README.zh-CN.md`)**: Rewrote quick-start guides to lead with concrete natural-language AI workflows so embedded developers immediately see how `mcu-docs-mcp` works inside Antigravity, Claude, Cursor, VS Code, DeepSeek Harness (`dsh`), and Codex CLI without memorizing CLI flags.
 
 ## [0.4.0] - 2026-11-29

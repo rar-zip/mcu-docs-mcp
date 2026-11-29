@@ -10,8 +10,6 @@ import shutil
 import sys
 from typing import Any
 
-from .deepseek_harness import build_deepseek_tools
-
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[2]
@@ -299,15 +297,4 @@ def install_vscode(
         "extension_dir": str(_repo_root() / "vscode-extension"),
         "dry_run": dry_run,
         "server_entry": server_entry,
-    }
-
-
-def export_deepseek_config() -> dict[str, Any]:
-    """Return DeepSeek Harness (dsh) YAML plugin snippet + OpenAI-compatible function-calling tool schemas."""
-    return {
-        "target": "dsh",
-        "install_command": "mcu-docs install dsh --lang zh --workspace .",
-        "dsh_plugin": "@deepseek-ai/dsh-mcp-client",
-        "tools_count": len(build_deepseek_tools()),
-        "tools": build_deepseek_tools(),
     }

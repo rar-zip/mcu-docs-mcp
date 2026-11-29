@@ -12,8 +12,7 @@ import pymupdf
 import pytest
 
 from mcu_docs_mcp.auditor import audit_project
-from mcu_docs_mcp.deepseek_harness import DeepSeekHarness, build_deepseek_tools
-from mcu_docs_mcp.installers import export_deepseek_config, install_codex, install_deepseek_harness, install_vscode
+from mcu_docs_mcp.installers import install_codex, install_deepseek_harness, install_vscode
 from mcu_docs_mcp.mcp_server import McpDocsServer
 from mcu_docs_mcp.pdf_index import ManualIndex
 from mcu_docs_mcp.pin_af import PinDatabase
@@ -211,88 +210,7 @@ def test_local_viewer_server_auth_rpc_and_live_push(tmp_path: Path) -> None:
         reg.close()
 
 
-def test_deepseek_harness_multiturn_reasoning_and_live_viewer_sync(tmp_path: Path) -> None:
-    tools = build_deepseek_tools()
-    tool_names = {t["function"]["name"] for t in tools}
-    assert {"search_manual", "calc_peripheral_timing", "decode_fault_registers", "audit_project"}.issubset(tool_names)
-    assert "app_render_page" not in tool_names  # app-only UI tools must never leak to LLM
-
-    reg = WorkspaceRegistry(data_dir=tmp_path / "data", demo_dir=DEMO_DIR)
-    reg.ensure_bootstrapped()
-    srv = McpDocsServer(registry=reg, default_lang="zh")
-    bridge = LocalViewerServer(srv, host="127.0.0.1", port=0, lang="zh")
-    bridge.start(open_browser=False)
-
-    sent_payloads: list[dict] = []
-
-    def fake_deepseek_post(url: str, headers: dict, payload: dict) -> dict:
-        sent_payloads.append(json.loads(json.dumps(payload)))
-        if len(sent_payloads) == 1:
-            return {
-                "choices": [
-                    {
-                        "message": {
-                            "role": "assistant",
-                            "content": "",
-                            "reasoning_content": "Need deterministic DTG math and RM0090 citation.",
-                            "tool_calls": [
-                                {
-                                    "id": "call_1",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "calc_peripheral_timing",
-                                        "arguments": json.dumps({"mode": "tim_deadtime", "clk_mhz": 168, "target_ns": 200}),
-                                    },
-                                },
-                                {
-                                    "id": "call_2",
-                                    "type": "function",
-                                    "function": {
-                                        "name": "search_manual",
-                                        "arguments": json.dumps({"query": "死区时间 DTG", "lang": "zh"}),
-                                    },
-                                },
-                            ],
-                        }
-                    }
-                ]
-            }
-        return {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": "在 168 MHz 下 200ns 死区应配置 DTG=0x22（实际 202.38 ns），见 [RM0090_STM32F407_ZH_Excerpt §17.4.18, P.3]。",
-                    }
-                }
-            ],
-            "usage": {"total_tokens": 320},
-        }
-
-    try:
-        harness = DeepSeekHarness(
-            mcp_server=srv,
-            api_key="sk-test",
-            model="deepseek-reasoner",
-            lang="zh",
-            viewer_bridge=bridge,
-            http_post=fake_deepseek_post,
-        )
-        out = harness.run_turn("168MHz 下 200ns 死区 DTG 怎么配？")
-        assert "0x22" in out["answer"]
-        assert len(out["tool_calls"]) == 2
-        # DeepSeek-R1 reasoning_content MUST be preserved in 2nd turn's assistant message
-        asst_msgs = [m for m in sent_payloads[1]["messages"] if m["role"] == "assistant"]
-        assert asst_msgs and asst_msgs[0]["reasoning_content"] == "Need deterministic DTG math and RM0090 citation."
-        # Viewer bridge received live highlight from search_manual!
-        assert bridge._push_seq >= 1
-        assert bridge._latest_viewer_state is not None
-    finally:
-        bridge.stop()
-        reg.close()
-
-
-def test_codex_vscode_deepseek_installers_and_vscode_bundle(tmp_path: Path) -> None:
+def test_codex_vscode_dsh_installers_and_vscode_bundle(tmp_path: Path) -> None:
     # 1. Codex installer preserves existing TOML sections and installs skills idempotently
     codex_home = tmp_path / ".codex"
     codex_home.mkdir()
@@ -345,11 +263,6 @@ def test_codex_vscode_deepseek_installers_and_vscode_bundle(tmp_path: Path) -> N
     patch_txt2 = (web_prof / "cordis.patch.yml").read_text(encoding="utf-8")
     assert patch_txt2.count("id: mcp-mcu-docs") == 1
     assert "id: mcp-other" in patch_txt2
-
-    # DeepSeek config export
-    ds_cfg = export_deepseek_config()
-    assert ds_cfg["tools_count"] >= 10
-    assert ds_cfg["dsh_plugin"] == "@deepseek-ai/dsh-mcp-client"
 
     # 4. Built VS Code extension bundle exists and exports activate/deactivate
     ext_bundle = ROOT / "vscode-extension" / "dist" / "extension.js"
