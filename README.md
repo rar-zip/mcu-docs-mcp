@@ -66,10 +66,14 @@ mcu-docs diff \
 mcu-docs audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc \
   --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
 
-# 3. Deterministic TIM1_BDTR.DTG[7:0] dead-time solver (200 ns @ 168 MHz)
+# 3. Deterministic TIM1_BDTR.DTG[7:0] dead-time & FDCAN bit-timing solvers
 mcu-docs calc tim_deadtime --clk-mhz 168 --target-ns 200
+mcu-docs calc fdcan_bittiming --clk-mhz 170 --kbps 500 --data-kbps 2000
 
-# 4. Line-level manual search
+# 4. Cortex-M HardFault decoder with SVD address reverse-lookup (0x40010044 -> TIM1_BDTR)
+mcu-docs fault --cfsr 0x00008200 --bfar 0x40010044
+
+# 5. Line-level manual search
 mcu-docs search "TIMx_BDTR DTG"
 ```
 
@@ -127,15 +131,16 @@ flowchart LR
 
 | Tool | Purpose | Interactive Viewer? |
 | :--- | :--- | :--- |
-| `open_manual_viewer` | Opens the MCP App PDF viewer (`aux_pane` / `global` / inline) at any page, line range, or search hit | Yes |
-| `search_manual` | FTS5 hardware-token search returning `[DocID §Sec, P.x, L.y]` citations + page highlight | Yes |
+| `open_manual_viewer` | Opens the MCP App PDF viewer (`aux_pane` / `global` / inline) with TOC cache, `←`/`→`/`/` shortcuts, and drag-to-select diagram **Region** | Yes |
+| `search_manual` | FTS5 hardware-token search returning `[DocID §Sec, P.x, L.y]` citations + multi-line span highlight | Yes |
 | `index_pdf_manual` | Indexes any vendor PDF (STM32, GD32, CH32V, ESP32, TI, sensors) by SHA-256 into SQLite FTS5 | — |
-| `lookup_register` | Queries CMSIS-SVD (supports `derivedFrom`) + decodes 32-bit hex snapshots + jumps viewer | Yes |
+| `lookup_register` | Queries CMSIS-SVD (multi-hop `derivedFrom`, `<dim>` arrays, hex address reverse-lookup `0x40010044`) + decodes 32-bit hex snapshots | Yes |
 | `lookup_pin_af` | Queries `STM32_open_pin_data` XML for valid alternate functions (`PA9` ↔ `USART1_TX AF7`) | — |
-| `calc_peripheral_timing` | Solves `TIMx_BDTR.DTG[7:0]` (all 4 nonlinear ranges), PWM `PSC/ARR/CCR`, `USART_BRR`, `CAN_BTR` | — |
-| `diff_project_configs` | Semantic `.ioc` & `.uvprojx` diff with derived CAN/UART drift and dropped-file alerts | — |
-| `audit_project` | Full hardware audit against silicon family bus limits (`F0..H7/U5`), shoot-through & Errata PDFs | Yes |
-| `fetch_stm32_data` | Downloads & loads official `STM32_open_pin_data` XML and `cmsis-svd-data` `.svd` for any part | — |
+| `calc_peripheral_timing` | Solves `TIMx_BDTR.DTG[7:0]` (4 nonlinear ranges), PWM `PSC/ARR/CCR`, `USART_BRR`, `bxCAN` `CAN_BTR`, and `FDCAN` `NBTP/DBTP` | — |
+| `decode_fault_registers` | Decodes Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` and resolves faulting peripheral addresses against loaded CMSIS-SVD | — |
+| `diff_project_configs` | Semantic `.ioc` & `.uvprojx` diff with derived CAN/FDCAN/UART drift and dropped-file alerts | — |
+| `audit_project` | Full hardware audit against silicon family bus limits (`F0..H7/U5`), shoot-through, FDCAN/bxCAN & Errata PDFs | Yes |
+| `fetch_stm32_data` | Downloads & caches official `STM32_open_pin_data` XML and `cmsis-svd-data` `.svd` via Git Trees API | — |
 
 ---
 

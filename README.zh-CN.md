@@ -56,10 +56,14 @@ mcu-docs-zh diff \
 mcu-docs-zh audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc \
   --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
 
-# 3. 计算 168MHz 下 200ns 死区的 TIM1_BDTR.DTG[7:0] 精确编码
+# 3. 确定性计算 168MHz 下 200ns 死区 DTG[7:0] 与 STM32G4/H7 FDCAN 双相位时序
 mcu-docs-zh calc tim_deadtime --clk-mhz 168 --target-ns 200
+mcu-docs-zh calc fdcan_bittiming --clk-mhz 170 --kbps 500 --data-kbps 2000
 
-# 4. 中文参考手册行级精准检索（支持 CJK 词组与寄存器混搜）
+# 4. 一键解码 Cortex-M HardFault 寄存器并反查 SVD 故障外设地址（0x40010044 -> TIM1_BDTR）
+mcu-docs-zh fault --cfsr 0x00008200 --bfar 0x40010044
+
+# 5. 中文参考手册行级精准检索（支持 CJK 词组与寄存器混搜）
 mcu-docs-zh search "死区时间 DTG"
 ```
 
@@ -106,15 +110,16 @@ claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zi
 
 | 工具名 | 核心能力 | 联动高亮阅读器 |
 | :--- | :--- | :---: |
-| `open_manual_viewer` | 在 Agent 内嵌卡片、侧边栏或全屏视图打开原版手册阅读器（支持右上角 `中/EN` 实时切换） | ✅ |
-| `search_manual` | 支持中英文混搜的 FTS5 定位器，返回 `[DocID §Sec, P.x, L.y]` 引用并高亮命中行 | ✅ |
+| `open_manual_viewer` | 在 Agent 内嵌卡片、侧边栏或全屏视图打开原版手册阅读器（支持 `中/EN` 切换、键盘 `←`/`→`/`/` 与图示「框选」） | ✅ |
+| `search_manual` | 支持中英文混搜的 FTS5 定位器，自动剔除页眉页脚噪点并返回 `[DocID §Sec, P.x, L.y]` 多行高亮 | ✅ |
 | `index_pdf_manual` | 秒级索引任意本地中文/英文芯片手册、勘误表或传感器 Datasheet PDF | — |
-| `lookup_register` | 查询 CMSIS-SVD（支持 `derivedFrom`）、按位域解码 32 位 Hex 并跳转手册章节 | ✅ |
+| `lookup_register` | 查询 CMSIS-SVD（多级 `derivedFrom`、`<dim>` 寄存器数组、Hex 地址反查 `0x40010044`）并按位域解码 | ✅ |
 | `lookup_pin_af` | 反查 `STM32_open_pin_data` XML 引脚与 `GPIO_AFx` 复用映射 | — |
-| `calc_peripheral_timing` | 确定性求解 `DTG[7:0]` 四段死区、PWM `PSC/ARR`、`USART_BRR` 与 `CAN_BTR` | — |
-| `diff_project_configs` | `.ioc` / `.uvprojx` 中英文语义级 Diff，自动计算 `APB1` 改频引发的波特率漂移 | — |
-| `audit_project` | 跨文件硬件审计（全系列时钟上限、炸管死区、丢文件、勘误表引用） | ✅ |
-| `fetch_stm32_data` | 从 ST 与 CMSIS 官方开源库在线拉取指定 STM32 型号的 Pin XML 与 `.svd` | — |
+| `calc_peripheral_timing` | 确定性求解 `DTG[7:0]` 四段死区、PWM `PSC/ARR/CCR`、`USART_BRR`、`bxCAN` 与 `FDCAN` 双相位时序 | — |
+| `decode_fault_registers` | 解码 ARM Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` 死机寄存器并反查 SVD 故障外设与中文排障建议 | — |
+| `diff_project_configs` | `.ioc` / `.uvprojx` 中英文语义级 Diff，自动计算 `APB1` 改频引发的 CAN/FDCAN/UART 波特率漂移 | — |
+| `audit_project` | 跨文件硬件审计（全系列时钟上限、炸管死区、FDCAN/bxCAN、丢文件、勘误表引用） | ✅ |
+| `fetch_stm32_data` | 通过 Git Trees API + 本地 7 天缓存拉取 ST 官方 Pin XML 与 `.svd`（突破 1000 文件截断） | — |
 
 ---
 

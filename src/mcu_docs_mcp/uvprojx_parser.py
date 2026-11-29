@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import xml.etree.ElementTree as ET
 
 
@@ -25,7 +26,8 @@ def _split_semicolon_list(raw: str) -> list[str]:
 def _split_defines(raw: str) -> list[str]:
     if not raw:
         return []
-    parts = [p.strip() for p in raw.replace(";", ",").split(",")]
+    # Keil MDK (AC5/AC6) allows comma, semicolon, or whitespace-separated defines.
+    parts = [p.strip() for p in re.split(r"[,;\s]+", raw.strip())]
     return [p for p in parts if p]
 
 

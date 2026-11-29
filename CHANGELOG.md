@@ -2,6 +2,25 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.3.0] - 2026-11-29
+
+### Fixed
+- **Windows Console UTF-8 Safety (`cli.py`)**: Reconfigure `stdout`/`stderr` to UTF-8 at CLI startup (`_ensure_utf8_stdio`) so Chinese/Unicode output never crashes with `UnicodeEncodeError` on Windows `cp1252`/`gbk` runners (fixes `windows-latest` CI).
+- **Real CubeMX `.ioc` Escaped Pins & STM32H7/G4 Clocks (`ioc_parser.py`)**: Unescape `\ ` in `.ioc` values, match CubeMX pins with alternate/debug suffixes (`PA13 (JTMS-SWDIO)`, `PH0 - OSC_IN`), and recognize H7/G4 `APB1`/`APB2`/`FDCAN`/`TIMG1/2` clock keys.
+- **Keil AC5/AC6 Space-Separated Defines (`uvprojx_parser.py`)**: Split `<Define>` lists on whitespace as well as `,` / `;` so `USE_HAL_DRIVER STM32F407xx HSE_VALUE=8000000U` parses cleanly.
+- **GitHub Fetcher 1,000-File Truncation & Rate Limits (`fetcher.py`)**: Switch directory listing to GitHub Git Trees API (`git/trees/...?recursive=1`), add `GITHUB_TOKEN`/`GH_TOKEN` Bearer auth, zero-API direct raw probe, and 7-day `catalog_cache.json`.
+- **PDF Search Ranking & Running Header/Footer Noise (`pdf_index.py`)**: Exclude repeating page headers/footers from line indexing (`PRAGMA user_version = 3`), prioritize substantive body lines over section headings or tiny diagram labels, and fix right-margin text clipping on `RM0090_STM32F407_ZH_Excerpt.pdf` Page 3.
+- **Calculator Hardware Guardrails (`calculators.py`)**: Clamp 16-bit PWM `CCR` to `ARR` (`65535` max at 100% duty) instead of overflowing `uint16_t`, and enforce ISO 11898 `1 <= SJW <= 4` with `SJW <= TS2` in `calc_can_bittiming`.
+- **MCP Server Error Handling (`mcp_server.py`)**: Catch invalid/missing arguments and I/O errors cleanly, returning spec-compliant MCP `isError: true` tool results instead of crashing JSON-RPC dispatch.
+
+### Added
+- **Cortex-M HardFault / BusFault / MemManage / UsageFault Decoder (`calculators.py`, `mcp_server.py`, `cli.py`)**: New `decode_fault_registers` MCP tool and `mcu-docs fault --cfsr ... --bfar ...` CLI command that decode `SCB->CFSR`/`HFSR`/`MMFAR`/`BFAR` and cross-resolve faulting addresses (e.g. `0x40010044 -> TIM1_BDTR`) against CMSIS-SVD with bilingual root-cause guidance.
+- **STM32G4/H7/U5 FDCAN Bit-Timing Calculator & Auditor (`calculators.py`, `auditor.py`, `semantic_diff.py`)**: New `fdcan_bittiming` mode solving Nominal (`NBTP`) + Data (`DBTP`) phases with `TDC` recommendation, plus `FDCAN1`/`FDCAN2` audit checks.
+- **SVD `<dim>` Array Expansion, Multi-Hop `derivedFrom` & O(1) Address Reverse Lookup (`svd_index.py`)**: Expands CMSIS-SVD register arrays (`CCR%s` → `CCR1..CCR4`), resolves chained `C -> B -> A` inheritance, and supports `lookup_register("0x40010044")`.
+- **Multi-MCU Workspace Registry (`workspace_state.py`)**: Tracks all workspace and fetched SVD/Pin XML files and picks the best-matching database per MCU part (`get_svd_for_mcu` / `get_pin_db_for_mcu`).
+- **PDF LRU Cache & Multi-Line Span Highlighting (`pdf_index.py`)**: Keeps up to 4 open `pymupdf.Document` handles and 24 rendered PNG pages in LRU caches, supports `include_toc=False` on page turns, and merges consecutive matching lines into unified bounding boxes.
+- **MCP App Viewer UX Upgrades (`ui/src/viewer.ts`, `ui/src/styles.css`)**: Added client-side TOC caching, keyboard navigation (`←` / `→` page turn, `/` focus search, `Esc` clear selection), and drag-to-box **Region ("框选")** selection for waveforms, schematics, and multi-line tables.
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

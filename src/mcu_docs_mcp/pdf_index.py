@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 import json
@@ -104,26 +105,62 @@ class ManualIndex:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._open_docs: OrderedDict[str, pymupdf.Document] = OrderedDict()
+        self._page_img_cache: OrderedDict[tuple[str, int, int], tuple[str, int, int, float, float]] = OrderedDict()
         self._init_schema()
 
     def close(self) -> None:
+        for doc in self._open_docs.values():
+            try:
+                doc.close()
+            except Exception:
+                pass
+        self._open_docs.clear()
+        self._page_img_cache.clear()
         self._conn.close()
+
+    def _get_open_doc(self, doc_id: str, file_path: str) -> pymupdf.Document:
+        doc = self._open_docs.get(doc_id)
+        if doc is not None:
+            self._open_docs.move_to_end(doc_id)
+            return doc
+        doc = pymupdf.open(file_path)
+        self._open_docs[doc_id] = doc
+        while len(self._open_docs) > 4:
+            _, evicted = self._open_docs.popitem(last=False)
+            try:
+                evicted.close()
+            except Exception:
+                pass
+        return doc
+
+    def _invalidate_doc_cache(self, doc_id: str) -> None:
+        old = self._open_docs.pop(doc_id, None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        for key in [k for k in self._page_img_cache if k[0] == doc_id]:
+            del self._page_img_cache[key]
 
     def _init_schema(self) -> None:
         cur = self._conn.cursor()
         ver = cur.execute("PRAGMA user_version").fetchone()[0]
-        if ver < 2:
+        if ver < 3:
             cur.executescript(
                 """
                 DROP TABLE IF EXISTS lines_fts;
                 DROP TABLE IF EXISTS lines;
                 DROP TABLE IF EXISTS documents;
-                PRAGMA user_version = 2;
+                PRAGMA user_version = 3;
                 """
             )
         cur.executescript(
             """
             PRAGMA journal_mode=WAL;
+            PRAGMA synchronous=NORMAL;
+            PRAGMA temp_store=MEMORY;
             CREATE TABLE IF NOT EXISTS documents (
                 doc_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -260,6 +297,7 @@ class ManualIndex:
                 p_entries.sort(key=lambda e: e["y"])
 
             # Clear previous entries if re-indexing
+            self._invalidate_doc_cache(resolved_id)
             old_ids = [
                 r["id"]
                 for r in self._conn.execute("SELECT id FROM lines WHERE doc_id = ?", (resolved_id,)).fetchall()
@@ -293,6 +331,9 @@ class ManualIndex:
                         if not txt:
                             continue
                         x0, y0, x1, y1 = [float(v) for v in ln["bbox"]]
+                        # Exclude repeating running headers and page footers on standard-height pages
+                        if ph >= 400.0 and (y1 <= 44.0 or y0 >= ph - 42.0):
+                            continue
                         raw_lines.append((x0, y0, x1, y1, txt))
 
                 # Sort visually top-to-bottom, left-to-right and merge segments on same baseline row
@@ -470,17 +511,41 @@ class ManualIndex:
             params.append(limit * 3)
             rows = self._conn.execute(sql, params).fetchall()
 
-        # Re-rank by CJK/phrase match + token match density + BM25 and merge adjacent hits on same page
+        # Re-rank prioritizing substantive body-text hits over section titles & penalizing labels/headers
         lower_tokens = [t.lower() for t in tokens]
         lower_phrases = [p.lower() for p in boost_phrases]
+        query_lower = query.strip().lower()
         scored_rows = []
         for r in rows:
-            hay = f"{r['section_title']} {r['text']}".lower()
-            phrase_hits = sum(1 for p in lower_phrases if p in hay)
-            overlap = sum(1 for t in lower_tokens if t in hay)
-            exact_phrase = 8.0 if query.strip().lower() in hay else 0.0
-            bm25_bonus = max(0.0, -float(r["rank"]))
-            total_score = phrase_hits * 25.0 + overlap * 8.0 + exact_phrase + bm25_bonus
+            text_raw = str(r["text"]).strip()
+            text_lower = text_raw.lower()
+            sec_lower = str(r["section_title"]).lower()
+
+            text_phrase_hits = sum(1 for p in lower_phrases if p in text_lower)
+            sec_phrase_hits = sum(1 for p in lower_phrases if p in sec_lower)
+            text_tok_hits = sum(1 for t in lower_tokens if t in text_lower)
+            sec_tok_hits = sum(1 for t in lower_tokens if t in sec_lower)
+
+            exact_in_text = 15.0 if query_lower and query_lower in text_lower else 0.0
+            bm25_bonus = min(12.0, max(0.0, -float(r["rank"])))
+
+            penalty = 0.0
+            if text_tok_hits == 0 and text_phrase_hits == 0:
+                penalty -= 30.0
+            if text_raw.endswith(":") and len(text_raw) <= 22:
+                penalty -= 18.0
+            if len(text_raw) <= 8:
+                penalty -= 16.0
+
+            total_score = (
+                text_phrase_hits * 32.0
+                + text_tok_hits * 10.0
+                + sec_phrase_hits * 5.0
+                + sec_tok_hits * 2.0
+                + exact_in_text
+                + bm25_bonus
+                + penalty
+            )
             scored_rows.append((total_score, r))
         scored_rows.sort(key=lambda item: (-item[0], item[1]["doc_id"], item[1]["page"], item[1]["line_no"]))
 
@@ -492,6 +557,7 @@ class ManualIndex:
                 continue
             seen_anchors.add(bucket)
 
+            base_line = int(r["line_no"])
             ctx_rows = self._conn.execute(
                 """
                 SELECT line_no, x0, y0, x1, y1, page_w, page_h, text
@@ -499,39 +565,60 @@ class ManualIndex:
                 WHERE doc_id = ? AND page = ? AND line_no BETWEEN ? AND ?
                 ORDER BY line_no
                 """,
-                (r["doc_id"], r["page"], max(1, int(r["line_no"]) - 1), int(r["line_no"]) + 3),
+                (r["doc_id"], r["page"], max(1, base_line - 1), base_line + 3),
             ).fetchall()
+
+            # Expand multi-line highlight span across consecutive matching lines (e.g. Range 0..3 formulas)
+            line_end = base_line
+            ux0, uy0, ux1, uy1 = float(r["x0"]), float(r["y0"]), float(r["x1"]), float(r["y1"])
+            for c in ctx_rows:
+                cln = int(c["line_no"])
+                if cln == line_end + 1 and cln <= base_line + 2:
+                    c_lower = str(c["text"]).lower()
+                    c_matches = sum(1 for t in lower_tokens if t in c_lower)
+                    c_phrases = sum(1 for p in lower_phrases if p in c_lower)
+                    if c_phrases >= 1 or c_matches >= 2:
+                        line_end = cln
+                        ux0 = min(ux0, float(c["x0"]))
+                        uy0 = min(uy0, float(c["y0"]))
+                        ux1 = max(ux1, float(c["x1"]))
+                        uy1 = max(uy1, float(c["y1"]))
+                    else:
+                        break
+
             context_lines = [
                 {
                     "line_no": int(c["line_no"]),
                     "text": c["text"],
-                    "is_hit": int(c["line_no"]) == int(r["line_no"]),
+                    "is_hit": base_line <= int(c["line_no"]) <= line_end,
                 }
                 for c in ctx_rows
             ]
+            pw = float(r["page_w"]) or 1.0
+            ph = float(r["page_h"]) or 1.0
             hits.append(
                 ManualHit(
                     doc_id=r["doc_id"],
                     doc_title=r["doc_title"],
                     page=int(r["page"]),
-                    line_no=int(r["line_no"]),
-                    line_end=int(r["line_no"]),
+                    line_no=base_line,
+                    line_end=line_end,
                     section_num=r["section_num"],
                     section_title=r["section_title"],
                     breadcrumb=r["breadcrumb"],
                     text=r["text"],
                     context_lines=context_lines,
                     bbox={
-                        "x0": float(r["x0"]),
-                        "y0": float(r["y0"]),
-                        "x1": float(r["x1"]),
-                        "y1": float(r["y1"]),
-                        "page_w": float(r["page_w"]),
-                        "page_h": float(r["page_h"]),
-                        "nx0": round(float(r["x0"]) / float(r["page_w"]), 5),
-                        "ny0": round(float(r["y0"]) / float(r["page_h"]), 5),
-                        "nw": round((float(r["x1"]) - float(r["x0"])) / float(r["page_w"]), 5),
-                        "nh": round((float(r["y1"]) - float(r["y0"])) / float(r["page_h"]), 5),
+                        "x0": ux0,
+                        "y0": uy0,
+                        "x1": ux1,
+                        "y1": uy1,
+                        "page_w": pw,
+                        "page_h": ph,
+                        "nx0": round(ux0 / pw, 5),
+                        "ny0": round(uy0 / ph, 5),
+                        "nw": round((ux1 - ux0) / pw, 5),
+                        "nh": round((uy1 - uy0) / ph, 5),
                     },
                     score=score,
                 )
@@ -595,6 +682,7 @@ class ManualIndex:
         highlight_lines: list[int] | None = None,
         dpi: int = 135,
         bake_highlights: bool = False,
+        include_toc: bool = True,
     ) -> dict:
         doc_info = self.get_document(doc_id)
         if doc_info is None:
@@ -620,11 +708,16 @@ class ManualIndex:
             if ln["line_no"] in hl_set
         ]
 
-        pdf = pymupdf.open(doc_info["file_path"])
-        try:
-            pdf_page = pdf[page_num - 1]
-            pw, ph = float(pdf_page.rect.width), float(pdf_page.rect.height)
-            if bake_highlights and highlights:
+        cache_key = (doc_id, page_num, dpi)
+        cached = self._page_img_cache.get(cache_key) if not bake_highlights else None
+        if cached is not None:
+            self._page_img_cache.move_to_end(cache_key)
+            data_url, width_px, height_px, pw, ph = cached
+        elif bake_highlights and highlights:
+            pdf = pymupdf.open(doc_info["file_path"])
+            try:
+                pdf_page = pdf[page_num - 1]
+                pw, ph = float(pdf_page.rect.width), float(pdf_page.rect.height)
                 for hl in highlights:
                     rect = pymupdf.Rect(
                         hl["nx0"] * pw,
@@ -635,22 +728,35 @@ class ManualIndex:
                     annot = pdf_page.add_highlight_annot(rect)
                     annot.set_colors(stroke=(1.0, 0.92, 0.25))
                     annot.update()
+                pix = pdf_page.get_pixmap(dpi=dpi, alpha=False)
+                data_url = "data:image/png;base64," + base64.b64encode(pix.tobytes("png")).decode("ascii")
+                width_px, height_px = pix.width, pix.height
+            finally:
+                pdf.close()
+        else:
+            pdf = self._get_open_doc(doc_id, doc_info["file_path"])
+            pdf_page = pdf[page_num - 1]
+            pw, ph = float(pdf_page.rect.width), float(pdf_page.rect.height)
             pix = pdf_page.get_pixmap(dpi=dpi, alpha=False)
-            png_bytes = pix.tobytes("png")
-            data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
-            return {
-                "doc_id": doc_id,
-                "doc_title": doc_info["title"],
-                "page": page_num,
-                "page_count": page_count,
-                "width_px": pix.width,
-                "height_px": pix.height,
-                "page_w": pw,
-                "page_h": ph,
-                "image_data_url": data_url,
-                "toc": doc_info["toc"],
-                "highlights": highlights,
-                "lines": page_lines,
-            }
-        finally:
-            pdf.close()
+            data_url = "data:image/png;base64," + base64.b64encode(pix.tobytes("png")).decode("ascii")
+            width_px, height_px = pix.width, pix.height
+            self._page_img_cache[cache_key] = (data_url, width_px, height_px, pw, ph)
+            while len(self._page_img_cache) > 24:
+                self._page_img_cache.popitem(last=False)
+
+        out = {
+            "doc_id": doc_id,
+            "doc_title": doc_info["title"],
+            "page": page_num,
+            "page_count": page_count,
+            "width_px": width_px,
+            "height_px": height_px,
+            "page_w": pw,
+            "page_h": ph,
+            "image_data_url": data_url,
+            "highlights": highlights,
+            "lines": page_lines,
+        }
+        if include_toc:
+            out["toc"] = doc_info["toc"]
+        return out

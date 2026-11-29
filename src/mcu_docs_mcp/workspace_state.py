@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import tempfile
 
 from .pdf_index import ManualIndex
@@ -37,8 +38,31 @@ def _resolve_writable_data_dir(explicit: str | Path | None, workspace_dir: Path 
     return fallback
 
 
+def _match_best_path(paths: list[Path], mcu_name: str | None) -> Path | None:
+    if not paths:
+        return None
+    if not mcu_name:
+        return paths[0]
+    norm = re.sub(r"[^A-Z0-9]", "", mcu_name.upper())
+    best: tuple[int, Path] | None = None
+    for p in paths:
+        stem = re.sub(r"[^A-Z0-9]", "", p.stem.upper())
+        # Compute common prefix length
+        prefix_len = 0
+        for a, b in zip(norm, stem):
+            if a == b:
+                prefix_len += 1
+            else:
+                break
+        score = prefix_len * 10 + (100 if norm in stem or stem in norm else 0)
+        cand = (-score, p)
+        if best is None or cand < best:
+            best = cand
+    return best[1] if best is not None else paths[0]
+
+
 class WorkspaceRegistry:
-    """Manages local SQLite manual index plus SVD and Pin AF databases."""
+    """Manages local SQLite manual index plus multi-MCU SVD and Pin AF databases."""
 
     def __init__(
         self,
@@ -60,12 +84,62 @@ class WorkspaceRegistry:
             self.demo_dir = candidate if candidate.exists() else None
 
         self.index = ManualIndex(self.data_dir / "manual_index.sqlite")
+        self.svd_files: list[Path] = []
+        self.pin_files: list[Path] = []
+        self._svd_cache: dict[Path, SvdDatabase] = {}
+        self._pin_cache: dict[Path, PinDatabase] = {}
         self.svd_db: SvdDatabase | None = None
         self.pin_db: PinDatabase | None = None
         self._bootstrapped = False
 
     def close(self) -> None:
         self.index.close()
+
+    def register_svd(self, svd_path: str | Path) -> SvdDatabase:
+        p = Path(svd_path).resolve()
+        if p not in self.svd_files:
+            self.svd_files.insert(0, p)
+        db = SvdDatabase.from_file(p)
+        self._svd_cache[p] = db
+        self.svd_db = db
+        return db
+
+    def register_pin_xml(self, xml_path: str | Path) -> PinDatabase:
+        p = Path(xml_path).resolve()
+        if p not in self.pin_files:
+            self.pin_files.insert(0, p)
+        db = PinDatabase.from_xml(p)
+        self._pin_cache[p] = db
+        self.pin_db = db
+        return db
+
+    def get_svd_for_mcu(self, mcu_name: str | None = None) -> SvdDatabase | None:
+        self.ensure_bootstrapped()
+        if not self.svd_files:
+            return self.svd_db
+        chosen = _match_best_path(self.svd_files, mcu_name)
+        if chosen is None:
+            return self.svd_db
+        if chosen not in self._svd_cache:
+            try:
+                self._svd_cache[chosen] = SvdDatabase.from_file(chosen)
+            except Exception:
+                return self.svd_db
+        return self._svd_cache[chosen]
+
+    def get_pin_db_for_mcu(self, mcu_name: str | None = None) -> PinDatabase | None:
+        self.ensure_bootstrapped()
+        if not self.pin_files:
+            return self.pin_db
+        chosen = _match_best_path(self.pin_files, mcu_name)
+        if chosen is None:
+            return self.pin_db
+        if chosen not in self._pin_cache:
+            try:
+                self._pin_cache[chosen] = PinDatabase.from_xml(chosen)
+            except Exception:
+                return self.pin_db
+        return self._pin_cache[chosen]
 
     def ensure_bootstrapped(self) -> None:
         if self._bootstrapped:
@@ -77,6 +151,10 @@ class WorkspaceRegistry:
             search_roots.append(self.docs_dir)
         if self.workspace_dir and self.workspace_dir.exists():
             search_roots.append(self.workspace_dir)
+        # Also discover previously fetched SVD/Pin files inside data_dir
+        for sub in (self.data_dir / "svd", self.data_dir / "pin_db"):
+            if sub.exists():
+                search_roots.append(sub)
 
         pdf_files: list[Path] = []
         svd_files: list[Path] = []
@@ -90,19 +168,19 @@ class WorkspaceRegistry:
                     continue
                 suf = p.suffix.lower()
                 if suf == ".pdf":
-                    pdf_files.append(p)
+                    pdf_files.append(p.resolve())
                 elif suf == ".svd":
-                    svd_files.append(p)
+                    svd_files.append(p.resolve())
                 elif suf == ".xml" and ("pin" in p.name.lower() or "stm32" in p.name.lower()):
-                    pin_files.append(p)
+                    pin_files.append(p.resolve())
 
         if self.demo_dir and self.demo_dir.exists():
             if not pdf_files and not self.index.list_documents():
-                pdf_files.extend(sorted((self.demo_dir / "docs").glob("*.pdf")))
+                pdf_files.extend(sorted(p.resolve() for p in (self.demo_dir / "docs").glob("*.pdf")))
             if not svd_files:
-                svd_files.extend(sorted((self.demo_dir / "svd").glob("*.svd")))
+                svd_files.extend(sorted(p.resolve() for p in (self.demo_dir / "svd").glob("*.svd")))
             if not pin_files:
-                pin_files.extend(sorted((self.demo_dir / "pin_db").glob("*.xml")))
+                pin_files.extend(sorted(p.resolve() for p in (self.demo_dir / "pin_db").glob("*.xml")))
 
         for pdf_path in sorted(set(pdf_files)):
             try:
@@ -110,16 +188,21 @@ class WorkspaceRegistry:
             except Exception:
                 pass
 
-        for svd_path in sorted(set(svd_files)):
+        self.svd_files = sorted(set(svd_files))
+        self.pin_files = sorted(set(pin_files))
+
+        for svd_path in self.svd_files:
             try:
                 self.svd_db = SvdDatabase.from_file(svd_path)
+                self._svd_cache[svd_path] = self.svd_db
                 break
             except Exception:
                 pass
 
-        for pin_path in sorted(set(pin_files)):
+        for pin_path in self.pin_files:
             try:
                 self.pin_db = PinDatabase.from_xml(pin_path)
+                self._pin_cache[pin_path] = self.pin_db
                 break
             except Exception:
                 pass

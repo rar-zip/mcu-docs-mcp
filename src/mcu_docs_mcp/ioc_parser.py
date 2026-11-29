@@ -7,7 +7,12 @@ import re
 
 
 def _unescape_ioc(text: str) -> str:
-    return text.replace("\\:", ":").replace("\\=", "=").replace("\\\\", "\\")
+    return (
+        text.replace("\\:", ":")
+        .replace("\\=", "=")
+        .replace("\\ ", " ")
+        .replace("\\\\", "\\")
+    )
 
 
 def _parse_float(value: str | None) -> float | None:
@@ -41,14 +46,14 @@ def parse_ioc_file(path: str | Path) -> dict:
         "hal_version": raw_props.get("MxCube.Version", ""),
     }
 
-    # Extract physical pins (exclude virtual pins VP_*)
+    # Extract physical pins (exclude virtual pins VP_*), supporting CubeMX suffixes like PA13 (JTMS-SWDIO), PH0 - OSC_IN
     pin_map: dict[str, dict] = {}
-    pin_pattern = re.compile(r"^(P[A-K]\d+(?:-[A-Za-z0-9_]+)?)\.([A-Za-z0-9_]+)$")
+    pin_pattern = re.compile(r"^(P[A-K]\d+(?:[\s_-][A-Za-z0-9_ /()-]+)?)\.([A-Za-z0-9_]+)$")
     for k, v in sorted(raw_props.items()):
         m = pin_pattern.match(k)
         if not m:
             continue
-        pin_name, attr = m.group(1), m.group(2)
+        pin_name, attr = m.group(1).strip(), m.group(2)
         entry = pin_map.setdefault(pin_name, {"pin": pin_name, "signal": "", "label": "", "mode": "", "pull": "", "speed": ""})
         if attr == "Signal":
             entry["signal"] = v
@@ -63,29 +68,31 @@ def parse_ioc_file(path: str | Path) -> dict:
         elif attr == "Locked":
             entry["locked"] = v.lower() == "true"
 
-    # Extract RCC clock frequencies (normalized to MHz + raw Hz)
-    clock_keys = {
-        "hse_hz": "RCC.HSE_VALUE",
-        "hsi_hz": "RCC.HSI_VALUE",
-        "sysclk_hz": "RCC.SYSCLKFreq_VALUE",
-        "hclk_hz": "RCC.HCLKFreq_VALUE",
-        "apb1_hz": "RCC.PCLK1Freq_VALUE",
-        "apb2_hz": "RCC.PCLK2Freq_VALUE",
-        "apb1_tim_hz": "RCC.APB1TimFreq_Value",
-        "apb2_tim_hz": "RCC.APB2TimFreq_Value",
-        "pll_m": "RCC.PLLM",
-        "pll_n": "RCC.PLLN",
-        "pll_p": "RCC.PLLP",
-        "pll_q": "RCC.PLLQ",
-        "ahb_div": "RCC.AHBCLKDivider",
-        "apb1_div": "RCC.APB1CLKDivider",
-        "apb2_div": "RCC.APB2CLKDivider",
+    # Extract RCC clock frequencies (normalized to MHz + raw Hz), including H7/G4 aliases
+    clock_keys: dict[str, tuple[str, ...]] = {
+        "hse_hz": ("RCC.HSE_VALUE",),
+        "hsi_hz": ("RCC.HSI_VALUE",),
+        "sysclk_hz": ("RCC.SYSCLKFreq_VALUE", "RCC.SYSCLKFreq_Value"),
+        "hclk_hz": ("RCC.HCLKFreq_VALUE", "RCC.HCLKFreq_Value"),
+        "apb1_hz": ("RCC.PCLK1Freq_VALUE", "RCC.APB1Freq_Value"),
+        "apb2_hz": ("RCC.PCLK2Freq_VALUE", "RCC.APB2Freq_Value"),
+        "apb1_tim_hz": ("RCC.APB1TimFreq_Value", "RCC.TIMG1Freq_Value"),
+        "apb2_tim_hz": ("RCC.APB2TimFreq_Value", "RCC.TIMG2Freq_Value"),
+        "fdcan_hz": ("RCC.FDCANFreq_Value",),
+        "pll_m": ("RCC.PLLM",),
+        "pll_n": ("RCC.PLLN",),
+        "pll_p": ("RCC.PLLP",),
+        "pll_q": ("RCC.PLLQ",),
+        "ahb_div": ("RCC.AHBCLKDivider",),
+        "apb1_div": ("RCC.APB1CLKDivider", "RCC.D2PPRE1"),
+        "apb2_div": ("RCC.APB2CLKDivider", "RCC.D2PPRE2"),
     }
     clocks: dict[str, float | str] = {}
-    for out_key, ioc_key in clock_keys.items():
-        if ioc_key in raw_props:
-            num = _parse_float(raw_props[ioc_key])
-            clocks[out_key] = num if num is not None else raw_props[ioc_key]
+    for out_key, ioc_keys in clock_keys.items():
+        raw_val = next((raw_props[ik] for ik in ioc_keys if ik in raw_props), None)
+        if raw_val is not None:
+            num = _parse_float(raw_val)
+            clocks[out_key] = num if num is not None else raw_val
             if out_key.endswith("_hz") and num is not None:
                 clocks[out_key[:-3] + "_mhz"] = round(num / 1_000_000.0, 4)
 

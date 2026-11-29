@@ -1,15 +1,23 @@
-"""Rich/JSON CLI for mcu-docs-mcp: index, search, calc, ioc2json, uvprojx2json, diff, audit, fetch, norm, git-install, serve."""
+"""Rich/JSON CLI for mcu-docs-mcp: index, search, calc, fault, ioc2json, uvprojx2json, diff, audit, fetch, norm, git-install, serve."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
 from .auditor import audit_project
-from .calculators import calc_can_bittiming, calc_tim_deadtime, calc_tim_pwm, calc_uart_baud
+from .calculators import (
+    calc_can_bittiming,
+    calc_fdcan_bittiming,
+    calc_tim_deadtime,
+    calc_tim_pwm,
+    calc_uart_baud,
+    decode_cortex_m_fault,
+)
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
@@ -17,6 +25,17 @@ from .mcp_server import main as serve_main
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
 from .uvprojx_parser import parse_uvprojx_file
 from .workspace_state import WorkspaceRegistry
+
+
+def _ensure_utf8_stdio() -> None:
+    """Force UTF-8 stdout/stderr on Windows consoles (prevents cp1252/gbk UnicodeEncodeError)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def _format_norm_text(path: Path) -> str:
@@ -91,6 +110,7 @@ def install_git_textconv(repo_dir: Path) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="mcu-docs", description="STM32/MCU Docs Locator, Calculators & CubeMX/Keil Diff CLI")
     parser.add_argument("--data-dir", default=None, help="SQLite index data directory")
     parser.add_argument("--demo-dir", default=None, help="Demo dataset directory")
@@ -108,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
     p_search.add_argument("--limit", type=int, default=5)
 
     p_calc = sub.add_parser("calc", help="Run silicon timing calculators")
-    p_calc.add_argument("mode", choices=["tim_deadtime", "tim_pwm", "uart_baud", "can_bittiming"])
+    p_calc.add_argument("mode", choices=["tim_deadtime", "tim_pwm", "uart_baud", "can_bittiming", "fdcan_bittiming"])
     p_calc.add_argument("--clk-mhz", type=float, required=True)
     p_calc.add_argument("--target-ns", type=float, default=200.0)
     p_calc.add_argument("--ckd-div", type=int, default=1)
@@ -116,6 +136,14 @@ def main(argv: list[str] | None = None) -> int:
     p_calc.add_argument("--duty", type=float, default=50.0)
     p_calc.add_argument("--baud", type=int, default=115200)
     p_calc.add_argument("--kbps", type=float, default=500.0)
+    p_calc.add_argument("--sjw", type=int, default=1)
+    p_calc.add_argument("--data-kbps", type=float, default=2000.0)
+
+    p_fault = sub.add_parser("fault", help="Decode Cortex-M SCB->CFSR/HFSR/BFAR/MMFAR fault registers")
+    p_fault.add_argument("--cfsr", default="0x0", help="SCB->CFSR hex value (e.g. 0x00008200)")
+    p_fault.add_argument("--hfsr", default="0x0", help="SCB->HFSR hex value (e.g. 0x40000000)")
+    p_fault.add_argument("--bfar", default=None, help="SCB->BFAR hex address (e.g. 0x40010044)")
+    p_fault.add_argument("--mmfar", default=None, help="SCB->MMFAR hex address")
 
     p_ioc = sub.add_parser("ioc2json", help="Convert CubeMX .ioc to structured JSON")
     p_ioc.add_argument("ioc_path")
@@ -184,8 +212,10 @@ def main(argv: list[str] | None = None) -> int:
             res = calc_tim_pwm(args.clk_mhz, args.freq_hz, args.duty)
         elif args.mode == "uart_baud":
             res = calc_uart_baud(args.clk_mhz, args.baud)
+        elif args.mode == "can_bittiming":
+            res = calc_can_bittiming(args.clk_mhz, args.kbps, sjw=args.sjw)
         else:
-            res = calc_can_bittiming(args.clk_mhz, args.kbps)
+            res = calc_fdcan_bittiming(args.clk_mhz, args.kbps, args.data_kbps)
         print(json.dumps(res, indent=2, ensure_ascii=False))
         return 0
 
@@ -218,6 +248,18 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         reg.ensure_bootstrapped()
+        if args.cmd == "fault":
+            res = decode_cortex_m_fault(
+                cfsr=args.cfsr,
+                hfsr=args.hfsr,
+                mmfar=args.mmfar,
+                bfar=args.bfar,
+                svd_db=reg.svd_db,
+                lang=args.lang,
+            )
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+
         if args.cmd == "index":
             res = reg.index.index_pdf(Path(args.pdf_path), doc_id=args.doc_id, title=args.title, force=True)
             print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -231,11 +273,13 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.cmd == "audit":
             eff_lang = resolve_lang(args.lang)
+            ioc_peek = parse_ioc_file(args.ioc_path)
+            mcu_name = ioc_peek.get("mcu", {}).get("user_name") or ioc_peek.get("mcu", {}).get("name")
             report = audit_project(
                 ioc_path=args.ioc_path,
                 uvprojx_path=args.uvprojx,
-                svd_db=reg.svd_db,
-                pin_db=reg.pin_db,
+                svd_db=reg.get_svd_for_mcu(mcu_name),
+                pin_db=reg.get_pin_db_for_mcu(mcu_name),
                 manual_index=reg.index,
                 lang=eff_lang,
             )
@@ -265,8 +309,6 @@ def main(argv: list[str] | None = None) -> int:
 
 def main_zh(argv: list[str] | None = None) -> int:
     """Zero-config Simplified Chinese CLI entrypoint (`mcu-docs-zh`)."""
-    import os
-
     os.environ.setdefault("MCU_DOCS_LANG", "zh")
     return main(argv)
 

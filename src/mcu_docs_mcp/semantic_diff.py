@@ -131,6 +131,32 @@ def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
                     }
                 )
 
+    # 1b. FDCAN nominal bitrate drift check (STM32G4 / H7 / U5)
+    for fd_name in ("FDCAN1", "FDCAN2"):
+        b_fd = b_per.get(fd_name, {})
+        a_fd = a_per.get(fd_name, {})
+        b_fd_clk = b_clk.get("fdcan_mhz") or b_apb1
+        a_fd_clk = a_clk.get("fdcan_mhz") or a_apb1
+        if a_fd and isinstance(a_fd_clk, (int, float)) and isinstance(b_fd_clk, (int, float)):
+            b_brp = _parse_int_loose(b_fd.get("NominalPrescaler"))
+            b_ts1 = _parse_int_loose(b_fd.get("NominalTimeSeg1"))
+            b_ts2 = _parse_int_loose(b_fd.get("NominalTimeSeg2"))
+            a_brp = _parse_int_loose(a_fd.get("NominalPrescaler"))
+            a_ts1 = _parse_int_loose(a_fd.get("NominalTimeSeg1"))
+            a_ts2 = _parse_int_loose(a_fd.get("NominalTimeSeg2"))
+            if all(x is not None for x in (b_brp, b_ts1, b_ts2, a_brp, a_ts1, a_ts2)):
+                old_fd = eval_can_bittiming(float(b_fd_clk), int(b_brp), int(b_ts1), int(b_ts2))
+                new_fd = eval_can_bittiming(float(a_fd_clk), int(a_brp), int(a_ts1), int(a_ts2))
+                if abs(old_fd["bitrate_kbps"] - new_fd["bitrate_kbps"]) > 0.5:
+                    msg = (
+                        f"{fd_name} 时钟从 {b_fd_clk:g} MHz 变为 {a_fd_clk:g} MHz，仲裁段波特率已从 "
+                        f"{old_fd['bitrate_kbps']} kbps 漂移至 {new_fd['bitrate_kbps']} kbps。"
+                        if eff_lang == "zh"
+                        else f"{fd_name} clock shifted {b_fd_clk:g} MHz -> {a_fd_clk:g} MHz: nominal bitrate drifted "
+                        f"from {old_fd['bitrate_kbps']} kbps to {new_fd['bitrate_kbps']} kbps."
+                    )
+                    warnings.append({"severity": "CRITICAL", "category": "FDCAN_BITRATE_DRIFT", "message": msg})
+
     # 2. USART baudrate verification under new APB1/APB2 clocks
     profile = resolve_silicon_profile(after.get("mcu", {}).get("user_name") or after.get("mcu", {}).get("name"))
     for p_name, p_cfg in a_per.items():

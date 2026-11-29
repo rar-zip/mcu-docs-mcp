@@ -260,6 +260,36 @@ def audit_project(
                     }
                 )
 
+    # 5b. FDCAN1/FDCAN2 nominal bit timing audit (STM32G4 / H7 / U5)
+    for fd_name in ("FDCAN1", "FDCAN2"):
+        if fd_name in periphs:
+            fd_cfg = periphs[fd_name]
+            fd_clk = clocks.get("fdcan_mhz") or clocks.get("apb1_mhz")
+            brp = _parse_int_loose(fd_cfg.get("NominalPrescaler"))
+            ts1 = _parse_int_loose(fd_cfg.get("NominalTimeSeg1"))
+            ts2 = _parse_int_loose(fd_cfg.get("NominalTimeSeg2"))
+            if isinstance(fd_clk, (int, float)) and fd_clk > 0 and brp and ts1 and ts2:
+                fd_eval = eval_can_bittiming(float(fd_clk), brp, ts1, ts2)
+                expected_kbps = _parse_int_loose(fd_cfg.get("TargetBitrateKbps")) or 500
+                if abs(fd_eval["bitrate_kbps"] - expected_kbps) > 2.0:
+                    findings.append(
+                        {
+                            "severity": "HIGH",
+                            "code": "FDCAN_BITRATE_DRIFT",
+                            "title": (
+                                f"{fd_name} 仲裁段实际波特率为 {fd_eval['bitrate_kbps']} kbps（时钟 {fd_clk:g} MHz，偏离目标 ~{expected_kbps} kbps）"
+                                if zh
+                                else f"{fd_name} nominal bitrate is {fd_eval['bitrate_kbps']} kbps (expected ~{expected_kbps} kbps at {fd_clk:g} MHz)"
+                            ),
+                            "detail": (
+                                f"当前 NominalPrescaler={brp}, TimeSeg1={ts1}, TimeSeg2={ts2} -> {fd_eval['bitrate_kbps']} kbps（采样点 {fd_eval['sample_point_pct']}%）。"
+                                if zh
+                                else f"Current NominalPrescaler={brp}, TimeSeg1={ts1}, TimeSeg2={ts2} gives {fd_eval['bitrate_kbps']} kbps (SP {fd_eval['sample_point_pct']}%)."
+                            ),
+                            "citation": None,
+                        }
+                    )
+
     # 6. USART baudrate audit
     for p_name, p_cfg in periphs.items():
         if p_name.startswith(("USART", "UART")):

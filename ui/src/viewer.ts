@@ -38,6 +38,14 @@ interface HighlightBox {
   section_title: string;
 }
 
+interface SelectedRegion {
+  nx0: number;
+  ny0: number;
+  nw: number;
+  nh: number;
+  lines: PageLine[];
+}
+
 interface SearchHit {
   doc_id: string;
   page: number;
@@ -75,9 +83,11 @@ interface ViewerState {
 const I18N: Record<Lang, Record<string, string>> = {
   en: {
     toc: "TOC",
-    searchPlaceholder: "Search register, formula, errata...",
+    searchPlaceholder: "Search register, formula, errata... (/)",
     find: "Find",
     ruler: "L#",
+    region: "Region",
+    regionHint: "Drag on the page to box-select a diagram or multi-line table",
     hits: "Hits",
     chapters: "Chapters",
     noToc: "No TOC bookmarks",
@@ -89,7 +99,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     searching: "Searching manual...",
     located: "Located",
     noHits: "No hits",
-    clickHint: "Click any line (L1..L{n}) to cite or ask AI",
+    clickHint: "Click any line (L1..L{n}), drag Region, or use ←/→ & /",
     copiedPrefix: "Copied",
     attachedPrefix: "Attached",
     attachedSuffix: "to next message",
@@ -98,9 +108,11 @@ const I18N: Record<Lang, Record<string, string>> = {
   },
   zh: {
     toc: "目录",
-    searchPlaceholder: "搜索寄存器、死区公式、芯片勘误...",
+    searchPlaceholder: "搜索寄存器、死区公式、芯片勘误... (按 / 聚焦)",
     find: "查找",
     ruler: "行号",
+    region: "框选",
+    regionHint: "在页面上按住左键拖拽，可框选波形图、原理图或多行表格",
     hits: "命中结果",
     chapters: "章节目录",
     noToc: "暂无目录书签",
@@ -112,7 +124,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     searching: "正在检索手册...",
     located: "已定位",
     noHits: "未找到匹配项",
-    clickHint: "点击页面任意行（L1..L{n}）即可复制引用或追问 AI",
+    clickHint: "点击页面任意行（L1..L{n}）、开启「框选」或用 ←/→ 翻页",
     copiedPrefix: "已复制",
     attachedPrefix: "已附加",
     attachedSuffix: "到下一轮对话",
@@ -125,18 +137,21 @@ const root = document.getElementById("app")!;
 
 let state: ViewerState | null = null;
 let selectedLine: PageLine | null = null;
+let selectedRegion: SelectedRegion | null = null;
+let boxMode = false;
 let showRuler = true;
 let showSidebar = true;
 let zoomPct = 100;
 let searchResults: SearchHit[] = [];
 let statusToast = "";
+const tocCache = new Map<string, TocEntry[]>();
 let currentLang: Lang =
   typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
     ? "zh"
     : "en";
 let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.2.0" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.3.0" }, {});
 
 function t(key: string): string {
   return I18N[currentLang][key] ?? I18N.en[key] ?? key;
@@ -156,6 +171,32 @@ function buildCitation(line: PageLine | HighlightBox): string {
   return `[${state.doc_id} ${sec}, P.${state.page}, L.${line.line_no}]`;
 }
 
+function buildRegionCitation(region: SelectedRegion): { cite: string; snippet: string } {
+  if (!state) return { cite: "", snippet: "" };
+  const x0p = Math.round(region.nx0 * 100);
+  const y0p = Math.round(region.ny0 * 100);
+  const x1p = Math.round((region.nx0 + region.nw) * 100);
+  const y1p = Math.round((region.ny0 + region.nh) * 100);
+  if (region.lines.length > 0) {
+    const first = region.lines[0];
+    const last = region.lines[region.lines.length - 1];
+    const sec = first.section_num ? `§${first.section_num}` : first.section_title;
+    const span = first.line_no === last.line_no ? `L.${first.line_no}` : `L.${first.line_no}-${last.line_no}`;
+    const joined = region.lines.map((l) => l.text).join(" / ");
+    return {
+      cite: `[${state.doc_id} ${sec}, P.${state.page}, ${span}]`,
+      snippet: joined.length > 220 ? `${joined.slice(0, 220)}…` : joined,
+    };
+  }
+  const fallbackSec = state.lines[0]?.section_num ? `§${state.lines[0].section_num}` : state.doc_title;
+  const cite = `[${state.doc_id} ${fallbackSec}, P.${state.page}, Region (${x0p}%,${y0p}%)..(${x1p}%,${y1p}%)]`;
+  const snippet =
+    currentLang === "zh"
+      ? `图示/波形框选区域 (${x0p}%,${y0p}%)..(${x1p}%,${y1p}%)`
+      : `Diagram/table region (${x0p}%,${y0p}%)..(${x1p}%,${y1p}%)`;
+  return { cite, snippet };
+}
+
 function applyPayload(structured: unknown): void {
   if (!structured || typeof structured !== "object") return;
   const obj = structured as Record<string, unknown>;
@@ -166,7 +207,16 @@ function applyPayload(structured: unknown): void {
     currentLang = viewer.lang;
   }
 
+  if (Array.isArray(viewer.toc) && viewer.toc.length > 0) {
+    tocCache.set(viewer.doc_id, viewer.toc);
+  } else if (tocCache.has(viewer.doc_id)) {
+    viewer.toc = tocCache.get(viewer.doc_id)!;
+  } else if (!Array.isArray(viewer.toc)) {
+    viewer.toc = [];
+  }
+
   state = viewer;
+  selectedRegion = null;
   if (Array.isArray(viewer.hits)) {
     searchResults = viewer.hits;
   }
@@ -196,7 +246,13 @@ async function loadPage(docId: string, page: number, highlightLines: number[] = 
     render();
     const res = await app.callServerTool({
       name: "app_render_page",
-      arguments: { doc_id: docId, page, highlight_lines: highlightLines, lang: currentLang },
+      arguments: {
+        doc_id: docId,
+        page,
+        highlight_lines: highlightLines,
+        include_toc: !tocCache.has(docId),
+        lang: currentLang,
+      },
     });
     statusToast = "";
     applyPayload(res.structuredContent);
@@ -273,6 +329,16 @@ function render(): void {
       })()
     : "";
 
+  const regionRect = selectedRegion
+    ? (() => {
+        const rx = selectedRegion.nx0 * 1000;
+        const ry = selectedRegion.ny0 * 1000 * aspectRatio;
+        const rw = selectedRegion.nw * 1000;
+        const rh = selectedRegion.nh * 1000 * aspectRatio;
+        return `<rect class="region-rect" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="3" />`;
+      })()
+    : "";
+
   const lineBands = state.lines
     .map((ln) => {
       const ry = ln.ny0 * 1000 * aspectRatio - 2;
@@ -311,9 +377,15 @@ function render(): void {
       : "";
 
   const activeLine = selectedLine;
-  const footerText = activeLine
-    ? `${buildCitation(activeLine)} — ${activeLine.text}`
-    : statusToast || t("clickHint").replace("{n}", String(state.lines.length));
+  const regionMeta = selectedRegion ? buildRegionCitation(selectedRegion) : null;
+  const hasSelection = Boolean(activeLine || regionMeta);
+  const activeCite = activeLine ? buildCitation(activeLine) : regionMeta ? regionMeta.cite : "";
+  const activeSnippet = activeLine ? activeLine.text : regionMeta ? regionMeta.snippet : "";
+  const footerText = hasSelection
+    ? `${activeCite} — ${activeSnippet}`
+    : boxMode
+      ? t("regionHint")
+      : statusToast || t("clickHint").replace("{n}", String(state.lines.length));
 
   root.innerHTML = `
     <div class="shell">
@@ -331,10 +403,11 @@ function render(): void {
           <input id="search-input" type="search" placeholder="${escapeHtml(t("searchPlaceholder"))}" value="${escapeHtml(state.query || "")}" />
           <button type="submit" class="btn">${escapeHtml(t("find"))}</button>
         </form>
-        <button id="btn-prev" class="btn" ${state.page <= 1 ? "disabled" : ""}>&lsaquo;</button>
+        <button id="btn-prev" class="btn" ${state.page <= 1 ? "disabled" : ""} title="←">&lsaquo;</button>
         <span class="page-pill">${escapeHtml(pageText)}</span>
-        <button id="btn-next" class="btn" ${state.page >= state.page_count ? "disabled" : ""}>&rsaquo;</button>
+        <button id="btn-next" class="btn" ${state.page >= state.page_count ? "disabled" : ""} title="→">&rsaquo;</button>
         <button id="btn-ruler" class="btn ${showRuler ? "btn-active" : ""}">${escapeHtml(t("ruler"))}</button>
+        <button id="btn-box" class="btn ${boxMode ? "btn-active" : ""}" title="${escapeHtml(t("regionHint"))}">${escapeHtml(t("region"))}</button>
         <button id="btn-zoom" class="btn">${zoomPct}%</button>
         <button id="btn-lang" class="btn" title="Switch Chinese / English">${escapeHtml(t("langToggle"))}</button>
       </div>
@@ -353,11 +426,13 @@ function render(): void {
 
         <div class="viewport">
           <div class="page-card" style="width:${pageWidthPx}px;height:${pageHeightPx}px;">
-            <img src="${state.image_data_url}" alt="${escapeHtml(state.doc_id)} Page ${state.page}" />
-            <svg class="overlay-svg" viewBox="0 0 1000 ${(1000 * aspectRatio).toFixed(2)}" preserveAspectRatio="none">
+            <img src="${state.image_data_url}" alt="${escapeHtml(state.doc_id)} Page ${state.page}" draggable="false" />
+            <svg id="overlay-svg" class="overlay-svg ${boxMode ? "box-mode" : ""}" viewBox="0 0 1000 ${(1000 * aspectRatio).toFixed(2)}" preserveAspectRatio="none">
               ${svgRects}
               ${selRect}
-              ${lineBands}
+              ${regionRect}
+              ${boxMode ? "" : lineBands}
+              <rect id="draft-region" class="region-rect-draft" x="0" y="0" width="0" height="0" rx="2" style="display:none" />
             </svg>
           </div>
         </div>
@@ -366,9 +441,9 @@ function render(): void {
       <div class="footer-bar">
         <span class="footer-cite" title="${escapeHtml(footerText)}">${escapeHtml(footerText)}</span>
         <div class="footer-actions">
-          <button id="btn-copy" class="btn" ${activeLine ? "" : "disabled"}>${escapeHtml(t("copy"))}</button>
-          ${canUpdateCtx ? `<button id="btn-attach" class="btn" ${activeLine ? "" : "disabled"}>${escapeHtml(t("attach"))}</button>` : ""}
-          ${canMessage ? `<button id="btn-ask" class="btn btn-primary" ${activeLine ? "" : "disabled"}>${escapeHtml(t("ask"))}</button>` : ""}
+          <button id="btn-copy" class="btn" ${hasSelection ? "" : "disabled"}>${escapeHtml(t("copy"))}</button>
+          ${canUpdateCtx ? `<button id="btn-attach" class="btn" ${hasSelection ? "" : "disabled"}>${escapeHtml(t("attach"))}</button>` : ""}
+          ${canMessage ? `<button id="btn-ask" class="btn btn-primary" ${hasSelection ? "" : "disabled"}>${escapeHtml(t("ask"))}</button>` : ""}
         </div>
       </div>
     </div>
@@ -381,6 +456,14 @@ function render(): void {
 
   document.getElementById("btn-ruler")?.addEventListener("click", () => {
     showRuler = !showRuler;
+    render();
+  });
+
+  document.getElementById("btn-box")?.addEventListener("click", () => {
+    boxMode = !boxMode;
+    if (boxMode) {
+      selectedLine = null;
+    }
     render();
   });
 
@@ -433,26 +516,93 @@ function render(): void {
   root.querySelectorAll<SVGRectElement>(".line-hit-band").forEach((rect) => {
     rect.addEventListener("click", () => {
       const lnNo = Number(rect.dataset.line || "0");
+      selectedRegion = null;
       selectedLine = state?.lines.find((l) => l.line_no === lnNo) ?? null;
       render();
     });
   });
 
+  const overlaySvg = document.getElementById("overlay-svg") as SVGSVGElement | null;
+  const draftRect = document.getElementById("draft-region") as SVGRectElement | null;
+  if (boxMode && overlaySvg && draftRect) {
+    let dragging = false;
+    let startNx = 0;
+    let startNy = 0;
+    const toNorm = (evt: PointerEvent): { nx: number; ny: number } => {
+      const b = overlaySvg.getBoundingClientRect();
+      const nx = Math.max(0, Math.min(1, (evt.clientX - b.left) / Math.max(1, b.width)));
+      const ny = Math.max(0, Math.min(1, (evt.clientY - b.top) / Math.max(1, b.height)));
+      return { nx, ny };
+    };
+    overlaySvg.addEventListener("pointerdown", (evt) => {
+      if (evt.button !== 0) return;
+      evt.preventDefault();
+      dragging = true;
+      overlaySvg.setPointerCapture(evt.pointerId);
+      const p = toNorm(evt);
+      startNx = p.nx;
+      startNy = p.ny;
+      draftRect.style.display = "block";
+      draftRect.setAttribute("x", (startNx * 1000).toFixed(1));
+      draftRect.setAttribute("y", (startNy * 1000 * aspectRatio).toFixed(1));
+      draftRect.setAttribute("width", "0");
+      draftRect.setAttribute("height", "0");
+    });
+    overlaySvg.addEventListener("pointermove", (evt) => {
+      if (!dragging) return;
+      const p = toNorm(evt);
+      const nx0 = Math.min(startNx, p.nx);
+      const ny0 = Math.min(startNy, p.ny);
+      const nw = Math.abs(p.nx - startNx);
+      const nh = Math.abs(p.ny - startNy);
+      draftRect.setAttribute("x", (nx0 * 1000).toFixed(1));
+      draftRect.setAttribute("y", (ny0 * 1000 * aspectRatio).toFixed(1));
+      draftRect.setAttribute("width", (nw * 1000).toFixed(1));
+      draftRect.setAttribute("height", (nh * 1000 * aspectRatio).toFixed(1));
+    });
+    const finishDrag = (evt: PointerEvent) => {
+      if (!dragging) return;
+      dragging = false;
+      draftRect.style.display = "none";
+      const p = toNorm(evt);
+      const nx0 = Math.min(startNx, p.nx);
+      const ny0 = Math.min(startNy, p.ny);
+      const nw = Math.abs(p.nx - startNx);
+      const nh = Math.abs(p.ny - startNy);
+      if (nw >= 0.015 && nh >= 0.015 && state) {
+        const nx1 = nx0 + nw;
+        const ny1 = ny0 + nh;
+        const overlapped = state.lines.filter((ln) => {
+          const lx0 = ln.nx0;
+          const ly0 = ln.ny0;
+          const lx1 = ln.nx0 + ln.nw;
+          const ly1 = ln.ny0 + ln.nh;
+          return lx0 <= nx1 && lx1 >= nx0 && ly0 <= ny1 && ly1 >= ny0;
+        });
+        selectedLine = null;
+        selectedRegion = { nx0, ny0, nw, nh, lines: overlapped };
+        render();
+      }
+    };
+    overlaySvg.addEventListener("pointerup", finishDrag);
+    overlaySvg.addEventListener("pointercancel", finishDrag);
+  }
+
   document.getElementById("btn-copy")?.addEventListener("click", async () => {
-    if (!activeLine) return;
-    const text = `${buildCitation(activeLine)} ${activeLine.text}`;
+    if (!hasSelection) return;
+    const text = `${activeCite} ${activeSnippet}`;
     try {
       await navigator.clipboard.writeText(text);
-      statusToast = `${t("copiedPrefix")} ${buildCitation(activeLine)}`;
+      statusToast = `${t("copiedPrefix")} ${activeCite}`;
     } catch {
-      statusToast = buildCitation(activeLine);
+      statusToast = activeCite;
     }
     render();
   });
 
   document.getElementById("btn-attach")?.addEventListener("click", async () => {
-    if (!activeLine) return;
-    const citation = `${buildCitation(activeLine)} ${activeLine.text}`;
+    if (!hasSelection) return;
+    const citation = `${activeCite} ${activeSnippet}`;
     const payloadText =
       currentLang === "zh"
         ? `用户选中的芯片手册引用：${citation}`
@@ -460,17 +610,16 @@ function render(): void {
     await app.updateModelContext({
       content: [{ type: "text", text: payloadText }],
     });
-    statusToast = `${t("attachedPrefix")} ${buildCitation(activeLine)} ${t("attachedSuffix")}`;
+    statusToast = `${t("attachedPrefix")} ${activeCite} ${t("attachedSuffix")}`;
     render();
   });
 
   document.getElementById("btn-ask")?.addEventListener("click", async () => {
-    if (!activeLine) return;
-    const citation = buildCitation(activeLine);
+    if (!hasSelection) return;
     const prompt =
       currentLang === "zh"
-        ? `请结合手册原文 ${citation}：“${activeLine.text}”，详细解释其硬件机制及对应的 STM32 寄存器/HAL 配置要点。`
-        : `Explain ${citation}: "${activeLine.text}" and show the exact STM32 register/HAL implication.`;
+        ? `请结合手册原文 ${activeCite}：“${activeSnippet}”，详细解释其硬件机制及对应的 STM32 寄存器/HAL 配置要点。`
+        : `Explain ${activeCite}: "${activeSnippet}" and show the exact STM32 register/HAL implication.`;
     await app.sendMessage({
       role: "user",
       content: {
@@ -480,6 +629,39 @@ function render(): void {
     });
   });
 }
+
+window.addEventListener("keydown", (e) => {
+  if (!state) return;
+  const tag = (document.activeElement?.tagName || "").toUpperCase();
+  const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+  if (e.key === "Escape") {
+    if (inInput) {
+      (document.activeElement as HTMLElement).blur();
+    }
+    if (selectedLine || selectedRegion || boxMode) {
+      selectedLine = null;
+      selectedRegion = null;
+      boxMode = false;
+      render();
+    }
+    return;
+  }
+  if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === "/") {
+    e.preventDefault();
+    const inp = document.getElementById("search-input") as HTMLInputElement | null;
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  } else if (e.key === "ArrowLeft" && state.page > 1) {
+    e.preventDefault();
+    void loadPage(state.doc_id, state.page - 1, []);
+  } else if (e.key === "ArrowRight" && state.page < state.page_count) {
+    e.preventDefault();
+    void loadPage(state.doc_id, state.page + 1, []);
+  }
+});
 
 app.ontoolinput = ({ arguments: args }) => {
   const q = args && typeof args === "object" ? String((args as Record<string, unknown>).query ?? "") : "";

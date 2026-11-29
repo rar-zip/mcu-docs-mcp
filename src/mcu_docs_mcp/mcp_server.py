@@ -14,9 +14,11 @@ from . import __version__
 from .auditor import audit_project
 from .calculators import (
     calc_can_bittiming,
+    calc_fdcan_bittiming,
     calc_tim_deadtime,
     calc_tim_pwm,
     calc_uart_baud,
+    decode_cortex_m_fault,
 )
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
@@ -78,6 +80,7 @@ class McpDocsServer:
         banner_severity: str = "INFO",
         query: str = "",
         lang: str | None = None,
+        include_toc: bool = True,
     ) -> dict | None:
         docs = self._doc_summaries()
         if not docs:
@@ -89,6 +92,7 @@ class McpDocsServer:
             page=page,
             highlight_lines=highlight_lines or [],
             dpi=125,
+            include_toc=include_toc,
         )
         rendered["docs"] = docs
         rendered["lang"] = eff_lang
@@ -104,9 +108,14 @@ class McpDocsServer:
         return rendered
 
     def handle_request(self, req: dict[str, Any]) -> dict[str, Any] | None:
+        if not isinstance(req, dict):
+            return self._error(None, -32600, "Invalid Request: expected JSON object")
         method = req.get("method")
         req_id = req.get("id")
-        params = req.get("params") or {}
+        raw_params = req.get("params")
+        if raw_params is not None and not isinstance(raw_params, dict):
+            return self._error(req_id, -32602, "Invalid params: expected JSON object")
+        params = raw_params or {}
 
         # Notifications have no id and require no response
         if req_id is None:
@@ -327,20 +336,38 @@ class McpDocsServer:
                     "properties": {
                         "mode": {
                             "type": "string",
-                            "enum": ["tim_deadtime", "tim_pwm", "uart_baud", "can_bittiming"],
+                            "enum": ["tim_deadtime", "tim_pwm", "uart_baud", "can_bittiming", "fdcan_bittiming"],
                             "description": "Calculator mode.",
                         },
-                        "clk_mhz": {"type": "number", "description": "Input peripheral/timer clock in MHz (e.g. 168, 84, 42)."},
+                        "clk_mhz": {"type": "number", "description": "Input peripheral/timer clock in MHz (e.g. 168, 84, 42, 170)."},
                         "target_ns": {"type": "number", "description": "Target dead-time in nanoseconds (for tim_deadtime)."},
                         "ckd_div": {"type": "integer", "description": "TIMx_CR1.CKD clock division 1, 2, or 4 (default 1)."},
                         "target_freq_hz": {"type": "number", "description": "Target PWM frequency in Hz (for tim_pwm)."},
                         "duty_percent": {"type": "number", "description": "PWM duty cycle 0..100 (default 50)."},
                         "baudrate": {"type": "integer", "description": "Target UART baudrate (for uart_baud, e.g. 115200)."},
                         "oversampling": {"type": "integer", "description": "UART oversampling 16 or 8 (default 16)."},
-                        "bitrate_kbps": {"type": "number", "description": "Target CAN bitrate in kbps (for can_bittiming, e.g. 500)."},
+                        "bitrate_kbps": {"type": "number", "description": "Target CAN/FDCAN nominal bitrate in kbps (default 500)."},
+                        "data_kbps": {"type": "number", "description": "Target FDCAN data-phase bitrate in kbps (default 2000)."},
                         "sample_point_pct": {"type": "number", "description": "Target CAN sample point % (default 87.5)."},
+                        "sjw": {"type": "integer", "description": "bxCAN SJW 1..4 (default 1; enforced <= TS2)."},
                     },
                     "required": ["mode", "clk_mhz"],
+                },
+            },
+            {
+                "name": "decode_fault_registers",
+                "title": "Decode Cortex-M HardFault (CFSR/HFSR/BFAR/MMFAR)",
+                "description": "Decode ARM Cortex-M SCB->CFSR, HFSR, MMFAR, and BFAR fault registers and cross-resolve faulting peripheral addresses (e.g. 0x40010044 -> TIM1_BDTR) against loaded SVD.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cfsr": {"type": "string", "description": "SCB->CFSR 32-bit hex/int (e.g. '0x00008200')."},
+                        "hfsr": {"type": "string", "description": "SCB->HFSR 32-bit hex/int (e.g. '0x40000000')."},
+                        "bfar": {"type": "string", "description": "Optional SCB->BFAR 32-bit faulting address."},
+                        "mmfar": {"type": "string", "description": "Optional SCB->MMFAR 32-bit faulting address."},
+                        "mcu": {"type": "string", "description": "Optional MCU part name to pick matching SVD."},
+                        "lang": lang_prop,
+                    },
                 },
             },
             {
@@ -402,6 +429,7 @@ class McpDocsServer:
                         "doc_id": {"type": "string"},
                         "page": {"type": "integer"},
                         "highlight_lines": {"type": "array", "items": {"type": "integer"}},
+                        "include_toc": {"type": "boolean"},
                         "lang": lang_prop,
                     },
                     "required": ["doc_id", "page"],
@@ -426,6 +454,22 @@ class McpDocsServer:
         ]
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(args, dict):
+            return {"content": [{"type": "text", "text": "Invalid tool arguments: expected JSON object."}], "isError": True}
+        try:
+            return self._dispatch_tool(name, args)
+        except KeyError as exc:
+            return {
+                "content": [{"type": "text", "text": f"Missing required parameter {exc} for tool '{name}'."}],
+                "isError": True,
+            }
+        except (ValueError, TypeError, FileNotFoundError, OSError) as exc:
+            return {
+                "content": [{"type": "text", "text": f"Tool '{name}' error: {exc}"}],
+                "isError": True,
+            }
+
+    def _dispatch_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self.registry.ensure_bootstrapped()
         eff_lang = resolve_lang(args.get("lang") or self.default_lang, query_hint=str(args.get("query") or ""))
         zh = eff_lang == "zh"
@@ -576,16 +620,46 @@ class McpDocsServer:
             mode = args["mode"]
             clk_mhz = float(args["clk_mhz"])
             if mode == "tim_deadtime":
+                if "target_ns" not in args:
+                    raise KeyError("target_ns")
                 res = calc_tim_deadtime(clk_mhz, float(args["target_ns"]), int(args.get("ckd_div") or 1))
             elif mode == "tim_pwm":
+                if "target_freq_hz" not in args:
+                    raise KeyError("target_freq_hz")
                 res = calc_tim_pwm(clk_mhz, float(args["target_freq_hz"]), float(args.get("duty_percent") or 50.0))
             elif mode == "uart_baud":
+                if "baudrate" not in args:
+                    raise KeyError("baudrate")
                 res = calc_uart_baud(clk_mhz, int(args["baudrate"]), int(args.get("oversampling") or 16))
             elif mode == "can_bittiming":
-                res = calc_can_bittiming(clk_mhz, float(args["bitrate_kbps"]), float(args.get("sample_point_pct") or 87.5))
+                res = calc_can_bittiming(
+                    clk_mhz,
+                    float(args.get("bitrate_kbps") or 500.0),
+                    float(args.get("sample_point_pct") or 87.5),
+                    int(args.get("sjw") or 1),
+                )
+            elif mode == "fdcan_bittiming":
+                res = calc_fdcan_bittiming(
+                    clk_mhz,
+                    float(args.get("bitrate_kbps") or 500.0),
+                    float(args.get("data_kbps") or 2000.0),
+                    float(args.get("sample_point_pct") or 87.5),
+                )
             else:
                 return {"content": [{"type": "text", "text": f"Unsupported mode: {mode}"}], "isError": True}
-            return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "structuredContent": res}
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}], "structuredContent": res}
+
+        if name == "decode_fault_registers":
+            svd_db = self.registry.get_svd_for_mcu(args.get("mcu"))
+            res = decode_cortex_m_fault(
+                cfsr=args.get("cfsr") or 0,
+                hfsr=args.get("hfsr") or 0,
+                mmfar=args.get("mmfar"),
+                bfar=args.get("bfar"),
+                svd_db=svd_db,
+                lang=eff_lang,
+            )
+            return {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}], "structuredContent": res}
 
         if name == "diff_project_configs":
             ioc_d = None
@@ -603,11 +677,13 @@ class McpDocsServer:
             return {"content": [{"type": "text", "text": md}], "structuredContent": {"ioc_diff": ioc_d, "uvprojx_diff": uv_d, "markdown": md}}
 
         if name == "audit_project":
+            ioc_peek = parse_ioc_file(args["ioc_path"])
+            mcu_name = ioc_peek.get("mcu", {}).get("user_name") or ioc_peek.get("mcu", {}).get("name")
             report = audit_project(
                 ioc_path=args["ioc_path"],
                 uvprojx_path=args.get("uvprojx_path"),
-                svd_db=self.registry.svd_db,
-                pin_db=self.registry.pin_db,
+                svd_db=self.registry.get_svd_for_mcu(mcu_name),
+                pin_db=self.registry.get_pin_db_for_mcu(mcu_name),
                 manual_index=self.registry.index,
                 lang=eff_lang,
             )
@@ -644,9 +720,9 @@ class McpDocsServer:
         if name == "fetch_stm32_data":
             res = fetch_stm32_open_data(str(args["part"]), self.registry.data_dir)
             if res.get("svd_file"):
-                self.registry.svd_db = SvdDatabase.from_file(res["svd_file"])
+                self.registry.register_svd(res["svd_file"])
             if res.get("pin_xml"):
-                self.registry.pin_db = PinDatabase.from_xml(res["pin_xml"])
+                self.registry.register_pin_xml(res["pin_xml"])
             return {
                 "content": [{"type": "text", "text": json.dumps(res, indent=2)}],
                 "structuredContent": res,
@@ -662,6 +738,7 @@ class McpDocsServer:
                 page=int(args["page"]),
                 highlight_lines=[int(x) for x in (args.get("highlight_lines") or [])],
                 lang=eff_lang,
+                include_toc=bool(args.get("include_toc", False)),
             )
             return {
                 "content": [{"type": "text", "text": f"Rendered {args['doc_id']} page {args['page']}"}],

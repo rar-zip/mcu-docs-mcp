@@ -1,4 +1,4 @@
-"""CMSIS-SVD XML parser, register/bitfield search, and 32-bit hex decoder."""
+"""CMSIS-SVD XML parser with <dim> array expansion, O(1) register lookup, address resolution & 32-bit hex decoder."""
 
 from __future__ import annotations
 
@@ -46,6 +46,23 @@ def _parse_bit_range(field_elem: ET.Element) -> tuple[int, int]:
     offset = _parse_int(_clean_text(field_elem, "bitOffset"), 0)
     width = _parse_int(_clean_text(field_elem, "bitWidth"), 1)
     return offset, max(1, width)
+
+
+def _expand_dim_indices(dim: int, dim_index: str) -> list[str]:
+    if dim <= 1:
+        return [""]
+    if dim_index:
+        if "," in dim_index:
+            parts = [p.strip() for p in dim_index.split(",") if p.strip()]
+            if len(parts) == dim:
+                return parts
+        m = re.match(r"^(\d+)-(\d+)$", dim_index.strip())
+        if m:
+            start, end = int(m.group(1)), int(m.group(2))
+            seq = [str(i) for i in range(start, end + 1)]
+            if len(seq) == dim:
+                return seq
+    return [str(i) for i in range(dim)]
 
 
 @dataclass
@@ -125,11 +142,29 @@ class SvdPeripheral:
 
 
 class SvdDatabase:
-    """In-memory CMSIS-SVD register and bitfield database."""
+    """In-memory CMSIS-SVD register and bitfield database with O(1) symbol & address indexes."""
 
     def __init__(self, device_name: str, peripherals: dict[str, SvdPeripheral]) -> None:
         self.device_name = device_name
         self.peripherals = peripherals
+        self._by_full_name: dict[str, SvdRegister] = {}
+        self._by_reg_name: dict[str, list[SvdRegister]] = {}
+        self._by_addr: dict[int, SvdRegister] = {}
+        self._periph_ranges: list[tuple[int, int, SvdPeripheral]] = []
+        self._build_indexes()
+
+    def _build_indexes(self) -> None:
+        for p_name, p_obj in self.peripherals.items():
+            max_end = p_obj.base_address + 0x400
+            for r_name, r_obj in p_obj.registers.items():
+                self._by_full_name[f"{p_name}_{r_name}".upper()] = r_obj
+                self._by_reg_name.setdefault(r_name.upper(), []).append(r_obj)
+                self._by_addr[r_obj.absolute_address] = r_obj
+                reg_end = r_obj.absolute_address + max(4, r_obj.size // 8)
+                if reg_end > max_end:
+                    max_end = reg_end
+            self._periph_ranges.append((p_obj.base_address, max_end, p_obj))
+        self._periph_ranges.sort(key=lambda item: item[0])
 
     @classmethod
     def from_file(cls, path: str | Path) -> "SvdDatabase":
@@ -141,26 +176,33 @@ class SvdDatabase:
         default_access = _clean_text(root, "access", "read-write")
 
         peripherals: dict[str, SvdPeripheral] = {}
-        periph_elems = root.findall("./peripherals/peripheral")
-        pending_derived: list[tuple[ET.Element, str]] = []
+        pending: list[ET.Element] = list(root.findall("./peripherals/peripheral"))
 
-        for p_elem in periph_elems:
-            name = _clean_text(p_elem, "name")
-            if not name:
-                continue
-            derived_from = p_elem.attrib.get("derivedFrom")
-            if derived_from and derived_from not in peripherals:
-                pending_derived.append((p_elem, derived_from))
-                continue
-            peripherals[name] = cls._parse_peripheral(
-                p_elem, peripherals, default_size, default_reset, default_access
-            )
-
-        for p_elem, derived_from in pending_derived:
-            name = _clean_text(p_elem, "name")
-            peripherals[name] = cls._parse_peripheral(
-                p_elem, peripherals, default_size, default_reset, default_access
-            )
+        # Multi-pass resolution to support multi-hop derivedFrom chains (C -> B -> A)
+        while pending:
+            next_pending: list[ET.Element] = []
+            progressed = False
+            for p_elem in pending:
+                name = _clean_text(p_elem, "name")
+                if not name:
+                    continue
+                derived_from = p_elem.attrib.get("derivedFrom")
+                if derived_from and derived_from not in peripherals:
+                    next_pending.append(p_elem)
+                    continue
+                peripherals[name] = cls._parse_peripheral(
+                    p_elem, peripherals, default_size, default_reset, default_access
+                )
+                progressed = True
+            if not progressed:
+                for p_elem in next_pending:
+                    name = _clean_text(p_elem, "name")
+                    if name:
+                        peripherals[name] = cls._parse_peripheral(
+                            p_elem, peripherals, default_size, default_reset, default_access
+                        )
+                break
+            pending = next_pending
 
         return cls(device_name=device_name, peripherals=peripherals)
 
@@ -200,8 +242,8 @@ class SvdDatabase:
         p_access = _clean_text(p_elem, "access", default_access)
 
         for r_elem in p_elem.findall("./registers/register"):
-            r_name = _clean_text(r_elem, "name")
-            if not r_name:
+            raw_name = _clean_text(r_elem, "name")
+            if not raw_name:
                 continue
             r_offset = _parse_int(_clean_text(r_elem, "addressOffset"), 0)
             r_size = _parse_int(_clean_text(r_elem, "size"), p_size)
@@ -237,17 +279,38 @@ class SvdDatabase:
                     )
                 )
             fields.sort(key=lambda f: f.lsb, reverse=True)
-            registers[r_name] = SvdRegister(
-                peripheral=name,
-                base_address=base_address,
-                name=r_name,
-                address_offset=r_offset,
-                size=r_size,
-                reset_value=r_reset,
-                access=r_access,
-                description=r_desc,
-                fields=fields,
-            )
+
+            # CMSIS-SVD <dim> register array expansion (e.g., CCR%s -> CCR1..CCR4)
+            dim = _parse_int(_clean_text(r_elem, "dim"), 0)
+            if dim > 1:
+                dim_inc = _parse_int(_clean_text(r_elem, "dimIncrement"), max(4, r_size // 8))
+                dim_idx = _clean_text(r_elem, "dimIndex")
+                indices = _expand_dim_indices(dim, dim_idx)
+                for i, idx_str in enumerate(indices):
+                    expanded_name = raw_name.replace("%s", idx_str) if "%s" in raw_name else f"{raw_name}{idx_str}"
+                    registers[expanded_name] = SvdRegister(
+                        peripheral=name,
+                        base_address=base_address,
+                        name=expanded_name,
+                        address_offset=r_offset + i * dim_inc,
+                        size=r_size,
+                        reset_value=r_reset,
+                        access=r_access,
+                        description=r_desc,
+                        fields=list(fields),
+                    )
+            else:
+                registers[raw_name] = SvdRegister(
+                    peripheral=name,
+                    base_address=base_address,
+                    name=raw_name,
+                    address_offset=r_offset,
+                    size=r_size,
+                    reset_value=r_reset,
+                    access=r_access,
+                    description=r_desc,
+                    fields=fields,
+                )
 
         return SvdPeripheral(
             name=name,
@@ -257,17 +320,68 @@ class SvdDatabase:
             registers=registers,
         )
 
+    def resolve_address(self, addr: int | str) -> dict | None:
+        """Resolve a 32-bit memory address (e.g. '0x40010044') to its exact SVD register or peripheral."""
+        try:
+            target = addr if isinstance(addr, int) else _parse_int(str(addr))
+        except ValueError:
+            return None
+
+        exact = self._by_addr.get(target)
+        if exact is not None:
+            return {
+                "match_type": "register",
+                "address": f"0x{target:08X}",
+                "peripheral": exact.peripheral,
+                "register": exact.name,
+                "full_name": f"{exact.peripheral}_{exact.name}",
+                "offset": f"0x{exact.address_offset:04X}",
+                "register_info": exact.to_dict(),
+            }
+
+        for base, end, p_obj in self._periph_ranges:
+            if base <= target < end:
+                return {
+                    "match_type": "peripheral_range",
+                    "address": f"0x{target:08X}",
+                    "peripheral": p_obj.name,
+                    "register": None,
+                    "full_name": p_obj.name,
+                    "offset": f"0x{target - base:04X}",
+                    "register_info": None,
+                }
+        return None
+
     def lookup_register(self, query: str, peripheral: str | None = None, limit: int = 10) -> list[dict]:
-        """Look up registers matching query like 'TIM1_BDTR', 'TIM1->BDTR', or 'BDTR'."""
-        norm = query.strip().upper().replace("->", "_").replace(".", "_")
+        """Look up registers by symbol ('TIM1_BDTR', 'TIM1->BDTR', 'BDTR') or memory address ('0x40010044')."""
+        q_raw = query.strip()
+        if q_raw.lower().startswith("0x"):
+            resolved = self.resolve_address(q_raw)
+            if resolved and resolved.get("register_info"):
+                return [resolved["register_info"]]
+            if resolved and resolved.get("peripheral"):
+                p_obj = self.peripherals.get(resolved["peripheral"])
+                if p_obj:
+                    return [r.to_dict() for r in list(p_obj.registers.values())[:limit]]
+            return []
+
+        norm = q_raw.upper().replace("->", "_").replace(".", "_")
         explicit_periph = peripheral.strip().upper() if peripheral else None
 
-        # Split TIM1_BDTR -> (TIM1, BDTR) if prefix matches a known peripheral
+        # O(1) exact full-name fast path
+        if not explicit_periph and norm in self._by_full_name:
+            return [self._by_full_name[norm].to_dict()]
+        if explicit_periph and f"{explicit_periph}_{norm}" in self._by_full_name:
+            return [self._by_full_name[f"{explicit_periph}_{norm}"].to_dict()]
+        if not explicit_periph and norm in self._by_reg_name:
+            exact_list = sorted(self._by_reg_name[norm], key=lambda r: (r.peripheral, r.address_offset))
+            return [r.to_dict() for r in exact_list[:limit]]
+
         parsed_periph: str | None = explicit_periph
         parsed_reg: str = norm
         if not parsed_periph and "_" in norm:
             head, tail = norm.split("_", 1)
-            if head in self.peripherals:
+            if any(k.upper() == head for k in self.peripherals):
                 parsed_periph = head
                 parsed_reg = tail
 
@@ -292,7 +406,6 @@ class SvdDatabase:
                 elif norm in full_upper or norm in r_obj.description.upper():
                     score = 40
                 else:
-                    # Also match by bitfield name (e.g., "DTG")
                     if any(norm == f.name.upper() for f in r_obj.fields):
                         score = 55
                 if score > 0:

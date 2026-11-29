@@ -855,7 +855,7 @@ def build_rm0090_zh_pdf(out_path: Path) -> None:
     _header_footer(p3, "RM0090 中文节选", "TIM1/TIM8 寄存器定义", 3, total)
     toc.append([2, "17.4.18 刹车和死区寄存器 (TIMx_BDTR)", 3, 68])
     p3.insert_text((48, 82), "17.4.18 刹车和死区寄存器 (TIMx_BDTR)", fontsize=13.5, fontname="china-ss", color=(0.08, 0.14, 0.28))
-    p3.insert_text((48, 102), "偏移地址: 0x44   |   TIM1 基址: 0x40010000 (绝对地址: 0x40010044)   |   复位值: 0x00000000", fontsize=8.8, fontname="china-ss", color=(0.25, 0.30, 0.40))
+    p3.insert_text((48, 102), "偏移: 0x44 | TIM1基址: 0x40010000 (绝对: 0x40010044) | 复位: 0x00000000", fontsize=7.8, fontname="china-ss", color=(0.25, 0.30, 0.40))
     y = _draw_register_grid(
         p3,
         48,
@@ -873,20 +873,20 @@ def build_rm0090_zh_pdf(out_path: Path) -> None:
         ],
     )
     lines_p3 = [
-        "位 15 MOE：主输出使能（置 1 后，已使能 CCxE/CCxNE 的通道方可输出 PWM）。",
+        "位 15 MOE：主输出使能（置 1 后已使能 CCxE/CCxNE 的通道方可输出 PWM）。",
         "位 12 BKE：刹车使能（置 1 允许外部 BRK 故障引脚硬件强制封锁输出）。",
-        "位 7:0 DTG[7:0]：死区发生器配置。按高 3 位划分四段非线性编码公式：",
-        "  区间 0: DTG[7:5] = 0xx (0x00..0x7F) -> DT = DTG[6:0] * t_DTS，步长 1 * t_DTS。",
-        "  区间 1: DTG[7:6] = 10  (0x80..0xBF) -> DT = (64 + DTG[5:0]) * 2 * t_DTS，步长 2 * t_DTS。",
-        "  区间 2: DTG[7:5] = 110 (0xC0..0xDF) -> DT = (32 + DTG[4:0]) * 8 * t_DTS，步长 8 * t_DTS。",
-        "  区间 3: DTG[7:5] = 111 (0xE0..0xFF) -> DT = (32 + DTG[4:0]) * 16 * t_DTS，步长 16 * t_DTS。",
-        "示例（168 MHz, CKD=00, 目标 200 ns 死区）：DTG = 34 (0x22) -> 实际死区 = 202.38 ns。",
-        "示例（168 MHz, 目标 1000 ns 死区）：DTG = 0x94 (148) -> 实际死区 = 1000.0 ns。",
+        "位 7:0 DTG[7:0]：死区发生器配置，按高 3 位划分四段非线性公式：",
+        "  区间 0: 0xx (0x00..7F) DT = DTG[6:0]*t_DTS (步长 1*t_DTS)。",
+        "  区间 1: 10x (0x80..BF) DT = (64+DTG[5:0])*2*t_DTS (步长 2x)。",
+        "  区间 2: 110 (0xC0..DF) DT = (32+DTG[4:0])*8*t_DTS (步长 8x)。",
+        "  区间 3: 111 (0xE0..FF) DT = (32+DTG[4:0])*16*t_DTS (步长 16x)。",
+        "示例(168MHz, 目标 200ns 死区)：DTG = 34 (0x22) -> 实际死区 = 202.38 ns。",
+        "示例(168MHz, 目标 1000ns 死区)：DTG = 0x94 (148) -> 实际死区 = 1000.0 ns。",
     ]
     y += 8
     for ln in lines_p3:
-        p3.insert_text((48, y), ln, fontsize=9.4, fontname="china-ss", color=(0.10, 0.14, 0.20))
-        y += 19
+        p3.insert_text((48, y), ln, fontsize=7.8, fontname="china-ss", color=(0.10, 0.14, 0.20))
+        y += 18
 
     # Page 4: 28.3.9 SPI DMA 传输结束与 NSS 片选关闭时序要求
     p4 = doc.new_page(width=595, height=842)

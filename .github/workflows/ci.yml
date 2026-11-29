@@ -32,6 +32,10 @@ jobs:
       - name: CLI smoke checks
         run: |
           mcu-docs calc tim_deadtime --clk-mhz 168 --target-ns 200
+          mcu-docs calc fdcan_bittiming --clk-mhz 170 --kbps 500 --data-kbps 2000
+          mcu-docs fault --cfsr 0x00008200 --bfar 0x40010044
           mcu-docs diff --ioc-before examples/stm32f407_motor_drive/motor_ctrl_v1.ioc --ioc-after examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx-before examples/stm32f407_motor_drive/motor_ctrl_v1.uvprojx --uvprojx-after examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
           mcu-docs audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
           mcu-docs search "TIMx_BDTR DTG"
+          mcu-docs-zh search "死区时间 DTG"
+          mcu-docs-zh audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
