@@ -25,6 +25,8 @@ All notable changes to `mcu-docs-mcp` are documented in this file.
 - **Clean CLI Error Handling (`cli.py`)**:
   - Wrapped CLI entrypoints with top-level error formatting, converting internal `ValueError`, `KeyError`, and `FileNotFoundError` into clean single-line stderr diagnostics (with `--debug` / `MCU_DOCS_DEBUG=1` opt-in for full tracebacks).
 
+## [0.5.0] - 2026-11-29
+
 ### Added
 - **Official Native DeepSeek Harness (`dsh`) Plugin Package (`dsh-plugin/`)**:
   - Zero-dependency ESM Cordis bundle declaring `dsh.bundle.patch` (`./cordis.patch.yml`), 180×180 raster storefront icon (`assets/icon-180.png`), explicit prerelease `peerDependencies`, and prebuilt release tarball (`dsh-mcu-docs-0.5.0.tgz`).
