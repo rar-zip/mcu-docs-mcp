@@ -32,10 +32,21 @@ def _split_defines(raw: str) -> list[str]:
 
 
 def parse_uvprojx_file(path: str | Path) -> dict:
-    """Parse a Keil uVision5 .uvprojx project XML into deterministic structured JSON."""
+    """Parse a Keil uVision5 .uvprojx project XML into deterministic structured JSON.
+
+    Robust against Git merge conflicts, truncated XML, and file permission errors.
+    """
     proj_path = Path(path)
-    tree = ET.parse(str(proj_path))
-    root = tree.getroot()
+    if not proj_path.is_file():
+        raise FileNotFoundError(f"Keil project file not found: {proj_path}")
+
+    try:
+        tree = ET.parse(str(proj_path))
+        root = tree.getroot()
+    except ET.ParseError as err:
+        raise ValueError(f"Corrupted or invalid Keil .uvprojx XML file '{proj_path}': {err}") from err
+    except OSError as err:
+        raise FileNotFoundError(f"Failed to read Keil .uvprojx file '{proj_path}': {err}") from err
 
     targets = []
     for t_elem in root.findall("./Targets/Target"):

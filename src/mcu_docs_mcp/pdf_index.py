@@ -711,8 +711,12 @@ class ManualIndex:
         return hits
 
     def _run_fts(self, match_expr: str, doc_id: str | None, limit: int) -> list[sqlite3.Row]:
+        # FTS5 bm25 weights correspond strictly to column declaration order in lines_fts:
+        # Col 0: doc_id (UNINDEXED -> weight 0.0)
+        # Col 1: section_title (structural match -> weight 2.0)
+        # Col 2: text (body match -> weight 1.0)
         sql = """
-            SELECT l.*, d.title AS doc_title, bm25(lines_fts, 2.0, 1.0) AS rank
+            SELECT l.*, d.title AS doc_title, bm25(lines_fts, 0.0, 2.0, 1.0) AS rank
             FROM lines_fts
             JOIN lines l ON l.id = lines_fts.rowid
             JOIN documents d ON d.doc_id = l.doc_id

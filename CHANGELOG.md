@@ -2,7 +2,28 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
-## [0.5.0] - 2026-11-29
+## [0.5.1] - 2026-11-30
+
+### Fixed & Hardened (Hardware Audit & Fuzzing Fixes)
+- **USART_BRR 16-Bit Register Overflow & Zero-Mantissa Prevention (`calculators.py`, `auditor.py`)**:
+  - Enforced strict hardware validity bounds on STM32 16-bit `USART_BRR` (`0x0000..0xFFFF`) and 12-bit mantissa (`1 <= mantissa <= 4095`).
+  - Fixed silent baudrate corruption where extreme combinations (e.g. 84MHz / 300bps) produced 19-bit `0x445C0`, truncating into `0x45C0` (4704 bps) on actual silicon. Flagged with `CRITICAL` severity and explicit warning annotations.
+  - Prevented mantissa=0 divide-by-zero hardware lockups under high-baud conditions.
+- **CAN_BTR Parameter Validation & Mode-Bit Protection (`calculators.py`, `semantic_diff.py`, `auditor.py`)**:
+  - Added strict parameter range validation and bitwise masking (`& 0x03`, `& 0x07`, `& 0x0F`, `& 0x03FF`) in `eval_can_bittiming` to prevent illegal shift values from contaminating `CAN_BTR` mode bits (Bit 26 `LBKM` loopback and Bit 27 `SILM` silent mode).
+  - Explicitly separated classical bxCAN (1..16 TQ) and CAN FD (1..256 TQ) limits via `is_fdcan` parameter.
+- **PWM Timer Nyquist Limit Verification (`calculators.py`)**:
+  - Added physical frequency limit enforcement: `target_freq_hz <= tim_clk / 2` (minimum PWM cycle is 2 timer clock ticks). Out-of-spec requests now raise clear `ValueError` instead of emitting impossible 75% error rate configurations.
+- **SQLite FTS5 BM25 Column Weight Alignment (`pdf_index.py`)**:
+  - Corrected column weight ordering in `lines_fts` BM25 scoring: `bm25(lines_fts, 0.0, 2.0, 1.0)`, properly mapping `0.0` to unindexed `doc_id`, `2.0` to `section_title`, and `1.0` to body `text`.
+- **Keil .uvprojx XML Parsing Resilience (`uvprojx_parser.py`, `auditor.py`)**:
+  - Hardened XML parsing with `try...except (ET.ParseError, OSError)` handling.
+  - Corrupted XML files or Git merge conflict markers (`<<<<<<< HEAD`) now produce structured `CRITICAL` findings (`UVPROJX_PARSE_ERROR`) instead of unhandled crashes.
+- **FDCAN Data Phase Bitrate & TDC Audit (`auditor.py`)**:
+  - Added comprehensive audit for CAN FD Data Phase: `DataPrescaler`, `DataTimeSeg1`, `DataTimeSeg2`, and `DataSyncJumpWidth`.
+  - Audits `DataSJW <= DataTimeSeg2` (ISO 11898-1), detects data bitrate drift, warns on sub-optimal sample points (<60% or >85%), and verifies Transceiver Delay Compensation (`FDCAN_TDC_RECOMMENDED`) for high-speed data rates >= 2 Mbps.
+- **Clean CLI Error Handling (`cli.py`)**:
+  - Wrapped CLI entrypoints with top-level error formatting, converting internal `ValueError`, `KeyError`, and `FileNotFoundError` into clean single-line stderr diagnostics (with `--debug` / `MCU_DOCS_DEBUG=1` opt-in for full tracebacks).
 
 ### Added
 - **Official Native DeepSeek Harness (`dsh`) Plugin Package (`dsh-plugin/`)**:

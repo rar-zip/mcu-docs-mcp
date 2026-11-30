@@ -97,6 +97,12 @@ def calc_tim_pwm(
         raise ValueError("duty_percent must be between 0 and 100")
 
     tim_clk_hz = tim_clk_mhz * 1_000_000.0
+    if target_freq_hz > (tim_clk_hz / 2.0):
+        raise ValueError(
+            f"target_freq_hz ({target_freq_hz:g} Hz) exceeds the timer Nyquist limit "
+            f"({tim_clk_hz / 2.0:g} Hz at tim_clk={tim_clk_mhz:g} MHz; minimum PWM period is 2 clock ticks)"
+        )
+
     max_arr = (1 << counter_bits) - 1
     ideal_total = tim_clk_hz / target_freq_hz
 
@@ -158,7 +164,7 @@ def calc_tim_pwm(
 
 
 def calc_uart_baud(pclk_mhz: float, baudrate: int, oversampling: int = 16) -> dict:
-    """Compute STM32 USART_BRR register value and actual baudrate error."""
+    """Compute STM32 USART_BRR register value, 16-bit validity bounds, and actual baudrate error."""
     if pclk_mhz <= 0 or baudrate <= 0:
         raise ValueError("pclk_mhz and baudrate must be positive")
     if oversampling not in (8, 16):
@@ -182,8 +188,31 @@ def calc_uart_baud(pclk_mhz: float, baudrate: int, oversampling: int = 16) -> di
 
     err_pct = ((actual_baud - baudrate) / baudrate) * 100.0
     abs_err = abs(err_pct)
-    status = "OK" if abs_err <= 1.5 else ("WARN" if abs_err <= 2.5 else "CRITICAL")
 
+    # STM32 USART_BRR hardware boundary rules:
+    # 1. BRR is a 16-bit register (0x0000..0xFFFF). Mantissa is 12 bits (1..4095).
+    # 2. Mantissa must be >= 1 (cannot be 0; division by zero hardware malfunction).
+    # 3. Mantissa > 4095 or BRR > 0xFFFF causes 16-bit hardware register truncation (e.g. 84MHz/300bps).
+    is_overflow = (mantissa > 4095) or (brr > 0xFFFF)
+    is_underflow = (mantissa < 1)
+    is_valid_range = not (is_overflow or is_underflow)
+
+    range_warning = None
+    if is_overflow:
+        range_warning = (
+            f"USART_BRR 16-bit register overflow (BRR=0x{brr:X} exceeds 0xFFFF, mantissa={mantissa} > 4095). "
+            "Hardware will truncate upper bits, causing silent baudrate corruption!"
+        )
+        status = "CRITICAL"
+    elif is_underflow:
+        range_warning = (
+            "USART_BRR mantissa is 0 (hardware divide-by-zero risk; mantissa must be between 1 and 4095)."
+        )
+        status = "CRITICAL"
+    else:
+        status = "OK" if abs_err <= 1.5 else ("WARN" if abs_err <= 2.5 else "CRITICAL")
+
+    c_note = f" /* CRITICAL: {range_warning} */" if range_warning else ""
     return {
         "calculator": "uart_baud",
         "pclk_mhz": pclk_mhz,
@@ -195,30 +224,89 @@ def calc_uart_baud(pclk_mhz: float, baudrate: int, oversampling: int = 16) -> di
         "brr_hex": f"0x{brr:04X}",
         "actual_baud": round(actual_baud, 2),
         "error_percent": round(err_pct, 4),
+        "is_valid_range": is_valid_range,
+        "range_warning": range_warning,
         "status": status,
-        "c_snippet": f"USARTx->BRR = 0x{brr:04X}U; /* Actual={actual_baud:.1f} bps ({err_pct:+.3f}%) */",
+        "c_snippet": f"USARTx->BRR = 0x{brr:04X}U; /* Actual={actual_baud:.1f} bps ({err_pct:+.3f}%) */{c_note}",
     }
 
 
-def eval_can_bittiming(pclk_mhz: float, brp: int, ts1: int, ts2: int, sjw: int = 1) -> dict:
-    """Evaluate exact CAN bitrate and sample point from concrete BRP/TS1/TS2 values."""
-    if pclk_mhz <= 0 or brp < 1 or ts1 < 1 or ts2 < 1:
-        raise ValueError("Invalid CAN timing parameters")
+def eval_can_bittiming(
+    pclk_mhz: float,
+    brp: int,
+    ts1: int,
+    ts2: int,
+    sjw: int = 1,
+    is_fdcan: bool = False,
+) -> dict:
+    """Evaluate exact CAN bitrate, sample point, and masked register (safe against mode bit corruption).
+
+    Supports both classical STM32 bxCAN (CAN_BTR) and CAN FD (FDCAN NBTP).
+    """
+    if pclk_mhz <= 0:
+        raise ValueError("pclk_mhz must be positive")
+
+    if is_fdcan:
+        if not (1 <= brp <= 1024):
+            raise ValueError(f"FDCAN BRP prescaler must be between 1 and 1024 (got {brp})")
+        if not (1 <= ts1 <= 256):
+            raise ValueError(f"FDCAN TimeSeg1 (TS1) must be between 1 and 256 TQ (got {ts1})")
+        if not (1 <= ts2 <= 128):
+            raise ValueError(f"FDCAN TimeSeg2 (TS2) must be between 1 and 128 TQ (got {ts2})")
+        if not (1 <= sjw <= 128):
+            raise ValueError(f"FDCAN SJW must be between 1 and 128 TQ (got {sjw})")
+    else:
+        if not (1 <= brp <= 1024):
+            raise ValueError(f"CAN BRP prescaler must be between 1 and 1024 (got {brp})")
+        if not (1 <= ts1 <= 16):
+            raise ValueError(f"CAN TimeSeg1 (TS1) must be between 1 and 16 TQ (got {ts1})")
+        if not (1 <= ts2 <= 8):
+            raise ValueError(f"CAN TimeSeg2 (TS2) must be between 1 and 8 TQ (got {ts2})")
+        if not (1 <= sjw <= 4):
+            raise ValueError(f"CAN SJW must be between 1 and 4 TQ (got {sjw})")
+
     total_tq = 1 + ts1 + ts2
     bitrate_kbps = (pclk_mhz * 1000.0) / (brp * total_tq)
     sample_point_pct = ((1 + ts1) / total_tq) * 100.0
-    can_btr = ((sjw - 1) << 24) | ((ts2 - 1) << 20) | ((ts1 - 1) << 16) | (brp - 1)
-    return {
+
+    # In STM32 CAN_BTR (bxCAN):
+    # Bit 27: SILM (Silent mode), Bit 26: LBKM (Loop back mode)
+    # Bits 25:24: SJW[1:0] (2 bits, 1..4 TQ)
+    # Bits 22:20: TS2[2:0] (3 bits, 1..8 TQ)
+    # Bits 19:16: TS1[3:0] (4 bits, 1..16 TQ)
+    # Bits 9:0:   BRP[9:0] (10 bits, 1..1024)
+    # Enforce strict bit masking so illegal/unmasked shifts never contaminate SILM or LBKM!
+    can_btr = (
+        (((sjw - 1) & 0x03) << 24)
+        | (((ts2 - 1) & 0x07) << 20)
+        | (((ts1 - 1) & 0x0F) << 16)
+        | ((brp - 1) & 0x03FF)
+    )
+    sjw_valid = sjw <= ts2
+
+    res = {
         "pclk_mhz": pclk_mhz,
         "brp": brp,
         "ts1": ts1,
         "ts2": ts2,
         "sjw": sjw,
+        "sjw_valid": sjw_valid,
         "total_tq": total_tq,
         "bitrate_kbps": round(bitrate_kbps, 3),
         "sample_point_pct": round(sample_point_pct, 2),
         "can_btr_hex": f"0x{can_btr:08X}",
     }
+    if is_fdcan:
+        nbtp = (
+            (((sjw - 1) & 0x7F) << 25)
+            | (((brp - 1) & 0x1FF) << 16)
+            | (((ts1 - 1) & 0xFF) << 8)
+            | ((ts2 - 1) & 0x7F)
+        )
+        res["is_fdcan"] = True
+        res["nbtp_hex"] = f"0x{nbtp:08X}"
+
+    return res
 
 
 def calc_can_bittiming(

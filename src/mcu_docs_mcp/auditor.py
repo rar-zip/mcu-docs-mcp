@@ -61,9 +61,31 @@ def audit_project(
     """Audit an STM32 project across CubeMX .ioc, Keil .uvprojx, SVD, Pin XML, and Errata manuals."""
     zh = resolve_lang(lang) == "zh"
     ioc = parse_ioc_file(ioc_path)
-    uv = parse_uvprojx_file(uvprojx_path) if uvprojx_path else None
-
     findings: list[dict] = []
+
+    uv = None
+    if uvprojx_path:
+        try:
+            uv = parse_uvprojx_file(uvprojx_path)
+        except Exception as err:
+            findings.append(
+                {
+                    "severity": "CRITICAL",
+                    "code": "UVPROJX_PARSE_ERROR",
+                    "title": (
+                        f"Keil 工程文件解析失败: {Path(uvprojx_path).name}"
+                        if zh
+                        else f"Failed to parse Keil project: {Path(uvprojx_path).name}"
+                    ),
+                    "detail": (
+                        f"无法解析 .uvprojx XML（请核查文件是否损坏或存在 Git 合并冲突标记）: {err}"
+                        if zh
+                        else f"Could not parse .uvprojx XML (check file integrity or Git merge conflict markers): {err}"
+                    ),
+                    "citation": None,
+                }
+            )
+
     clocks = ioc.get("clocks", {})
     pins = ioc.get("pins", {})
     periphs = ioc.get("peripherals", {})
@@ -330,7 +352,7 @@ def audit_project(
                             "citation": None,
                         }
                     )
-                fd_eval = eval_can_bittiming(float(fd_clk), brp, ts1, ts2, sjw=min(sjw, ts2))
+                fd_eval = eval_can_bittiming(float(fd_clk), brp, ts1, ts2, sjw=min(sjw, ts2), is_fdcan=True)
                 expected_kbps = _parse_int_loose(fd_cfg.get("TargetBitrateKbps")) or 500
                 if abs(fd_eval["bitrate_kbps"] - expected_kbps) > 2.0:
                     findings.append(
@@ -351,6 +373,93 @@ def audit_project(
                         }
                     )
 
+            # Audit FDCAN Data Phase (high-speed bitrate, SJW <= TS2, sample point & TDC)
+            d_brp = _parse_int_loose(fd_cfg.get("DataPrescaler"))
+            d_ts1 = _parse_int_loose(fd_cfg.get("DataTimeSeg1"))
+            d_ts2 = _parse_int_loose(fd_cfg.get("DataTimeSeg2"))
+            d_sjw = _parse_int_loose(fd_cfg.get("DataSyncJumpWidth")) or 1
+            if isinstance(fd_clk, (int, float)) and fd_clk > 0 and d_brp and d_ts1 and d_ts2:
+                if d_sjw > d_ts2:
+                    findings.append(
+                        {
+                            "severity": "CRITICAL",
+                            "code": "FDCAN_DATA_SJW_EXCEEDS_TS2",
+                            "title": (
+                                f"{fd_name} 数据段 DataSyncJumpWidth ({d_sjw}) > DataTimeSeg2 ({d_ts2})"
+                                if zh
+                                else f"{fd_name} DataSyncJumpWidth ({d_sjw}) exceeds DataTimeSeg2 ({d_ts2})"
+                            ),
+                            "detail": (
+                                "ISO 11898-1 / CAN FD 要求数据段 SJW 必须 <= DataTimeSeg2。"
+                                if zh
+                                else "ISO 11898-1 CAN FD requires DataSyncJumpWidth <= DataTimeSeg2."
+                            ),
+                            "citation": None,
+                        }
+                    )
+                d_eval = eval_can_bittiming(float(fd_clk), d_brp, d_ts1, d_ts2, sjw=min(d_sjw, d_ts2), is_fdcan=True)
+                expected_data_kbps = (
+                    _parse_int_loose(fd_cfg.get("TargetDataBitrateKbps"))
+                    or _parse_int_loose(fd_cfg.get("DataBitrateKbps"))
+                    or 2000
+                )
+                if abs(d_eval["bitrate_kbps"] - expected_data_kbps) > 2.0:
+                    findings.append(
+                        {
+                            "severity": "HIGH",
+                            "code": "FDCAN_DATA_BITRATE_DRIFT",
+                            "title": (
+                                f"{fd_name} 数据段实际波特率为 {d_eval['bitrate_kbps']} kbps（时钟 {fd_clk:g} MHz，偏离目标 ~{expected_data_kbps} kbps）"
+                                if zh
+                                else f"{fd_name} data bitrate is {d_eval['bitrate_kbps']} kbps (expected ~{expected_data_kbps} kbps at {fd_clk:g} MHz)"
+                            ),
+                            "detail": (
+                                f"当前 DataPrescaler={d_brp}, DataTimeSeg1={d_ts1}, DataTimeSeg2={d_ts2} -> {d_eval['bitrate_kbps']} kbps（采样点 {d_eval['sample_point_pct']}%）。"
+                                if zh
+                                else f"Current DataPrescaler={d_brp}, DataTimeSeg1={d_ts1}, DataTimeSeg2={d_ts2} gives {d_eval['bitrate_kbps']} kbps (SP {d_eval['sample_point_pct']}%)."
+                            ),
+                            "citation": None,
+                        }
+                    )
+                if d_eval["sample_point_pct"] < 60.0 or d_eval["sample_point_pct"] > 85.0:
+                    findings.append(
+                        {
+                            "severity": "WARN",
+                            "code": "FDCAN_DATA_SAMPLE_POINT_SUBOPTIMAL",
+                            "title": (
+                                f"{fd_name} 数据段采样点为 {d_eval['sample_point_pct']}%（建议在 70%~80% 之间）"
+                                if zh
+                                else f"{fd_name} data sample point is {d_eval['sample_point_pct']}% (recommended 70%-80%)"
+                            ),
+                            "detail": (
+                                "高速 CAN FD 数据段极易受总线反射与收发器延时影响，非典型采样点极易诱发 CRC 校验与位错误。"
+                                if zh
+                                else "High-speed CAN FD data phase is sensitive to loop delays; non-typical sample points cause CRC/bit errors."
+                            ),
+                            "citation": None,
+                        }
+                    )
+                if d_eval["bitrate_kbps"] >= 2000.0:
+                    tdc_raw = str(fd_cfg.get("TxDelayCompensation", "") or fd_cfg.get("TdcOffset", "")).lower()
+                    if not tdc_raw or tdc_raw in ("0", "disable", "disabled", "false"):
+                        findings.append(
+                            {
+                                "severity": "WARN",
+                                "code": "FDCAN_TDC_RECOMMENDED",
+                                "title": (
+                                    f"{fd_name} 数据段波特率达 {d_eval['bitrate_kbps']} kbps（>= 2 Mbps）但未配置发送延时补偿 (TDC)"
+                                    if zh
+                                    else f"{fd_name} data rate {d_eval['bitrate_kbps']} kbps (>= 2 Mbps) without Transceiver Delay Compensation (TDC)"
+                                ),
+                                "detail": (
+                                    "在 2 Mbps 及以上的高速数据段，收发器环路延时往往超过一个位时间（Bit Time），强烈建议配置 FDCAN_DBTP.TDC 发送延时补偿。"
+                                    if zh
+                                    else "Transceiver loop delay exceeds one bit time at >= 2 Mbps; configure DBTP.TDC and TDCO offset."
+                                ),
+                                "citation": None,
+                            }
+                        )
+
     # 6. USART baudrate audit
     for p_name, p_cfg in periphs.items():
         if p_name.startswith(("USART", "UART")):
@@ -359,15 +468,23 @@ def audit_project(
             if baud and isinstance(pclk, (int, float)) and pclk > 0:
                 u_res = calc_uart_baud(float(pclk), baud)
                 if u_res["status"] != "OK":
+                    if not u_res.get("is_valid_range", True):
+                        title = (
+                            f"{p_name} 波特率寄存器严重溢出或非法（{u_res.get('range_warning')}）"
+                            if zh
+                            else f"{p_name} BRR register overflow/invalid ({u_res.get('range_warning')})"
+                        )
+                    else:
+                        title = (
+                            f"{p_name} 波特率误差过高 ({u_res['error_percent']:+.3f}%)"
+                            if zh
+                            else f"{p_name} baudrate error {u_res['error_percent']:+.3f}%"
+                        )
                     findings.append(
                         {
                             "severity": u_res["status"],
                             "code": "UART_BAUD_ERROR",
-                            "title": (
-                                f"{p_name} 波特率误差过高 ({u_res['error_percent']:+.3f}%)"
-                                if zh
-                                else f"{p_name} baudrate error {u_res['error_percent']:+.3f}%"
-                            ),
+                            "title": title,
                             "detail": (
                                 f"目标 {baud} bps -> 实际 {u_res['actual_baud']} bps（BRR={u_res['brr_hex']}）。"
                                 if zh

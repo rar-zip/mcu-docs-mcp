@@ -109,12 +109,13 @@ def install_git_textconv(repo_dir: Path) -> dict:
     return {"gitattributes": str(attr_path), "drivers": ["mcu-ioc", "mcu-uvprojx"]}
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main_impl(argv: list[str] | None = None) -> int:
     _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="mcu-docs", description="STM32/MCU Docs Locator, Calculators & CubeMX/Keil Diff CLI")
     parser.add_argument("--data-dir", default=None, help="SQLite index data directory")
     parser.add_argument("--demo-dir", default=None, help="Demo dataset directory")
     parser.add_argument("--lang", choices=["auto", "zh", "en"], default=None, help="Output language (zh/en/auto)")
+    parser.add_argument("--debug", action="store_true", help="Print full Python traceback on unexpected errors")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_idx = sub.add_parser("index", help="Index a PDF manual into SQLite FTS5 line-bbox index")
@@ -377,6 +378,26 @@ def main(argv: list[str] | None = None) -> int:
         reg.close()
 
     return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI top-level entrypoint with user-friendly error formatting."""
+    effective_argv = argv if argv is not None else sys.argv[1:]
+    is_debug = os.environ.get("MCU_DOCS_DEBUG") == "1" or ("--debug" in effective_argv)
+
+    try:
+        return _main_impl(argv)
+    except (ValueError, KeyError, FileNotFoundError) as err:
+        if is_debug:
+            import traceback
+
+            traceback.print_exc()
+        else:
+            sys.stderr.write(f"Error: {err}\n")
+        return 1
+    except KeyboardInterrupt:
+        sys.stderr.write("\nInterrupted.\n")
+        return 130
 
 
 def main_zh(argv: list[str] | None = None) -> int:

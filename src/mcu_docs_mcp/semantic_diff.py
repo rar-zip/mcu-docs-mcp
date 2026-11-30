@@ -145,8 +145,8 @@ def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
             a_ts1 = _parse_int_loose(a_fd.get("NominalTimeSeg1"))
             a_ts2 = _parse_int_loose(a_fd.get("NominalTimeSeg2"))
             if all(x is not None for x in (b_brp, b_ts1, b_ts2, a_brp, a_ts1, a_ts2)):
-                old_fd = eval_can_bittiming(float(b_fd_clk), int(b_brp), int(b_ts1), int(b_ts2))
-                new_fd = eval_can_bittiming(float(a_fd_clk), int(a_brp), int(a_ts1), int(a_ts2))
+                old_fd = eval_can_bittiming(float(b_fd_clk), int(b_brp), int(b_ts1), int(b_ts2), is_fdcan=True)
+                new_fd = eval_can_bittiming(float(a_fd_clk), int(a_brp), int(a_ts1), int(a_ts2), is_fdcan=True)
                 if abs(old_fd["bitrate_kbps"] - new_fd["bitrate_kbps"]) > 0.5:
                     msg = (
                         f"{fd_name} 时钟从 {b_fd_clk:g} MHz 变为 {a_fd_clk:g} MHz，仲裁段波特率已从 "
