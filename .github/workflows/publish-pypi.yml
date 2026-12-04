@@ -41,11 +41,21 @@ jobs:
         with:
           name: python-package-distributions
           path: dist/
+      - name: Detect PYPI_API_TOKEN secret
+        id: auth
+        env:
+          PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+        run: |
+          if [ -n "$PYPI_API_TOKEN" ]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish via PyPI Trusted Publishing (OIDC)
-        if: ${{ secrets.PYPI_API_TOKEN == '' }}
+        if: steps.auth.outputs.has_token == 'false'
         uses: pypa/gh-action-pypi-publish@release/v1
       - name: Publish via PYPI_API_TOKEN fallback
-        if: ${{ secrets.PYPI_API_TOKEN != '' }}
+        if: steps.auth.outputs.has_token == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}

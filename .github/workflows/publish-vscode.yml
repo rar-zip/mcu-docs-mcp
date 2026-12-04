@@ -30,14 +30,22 @@ jobs:
           name: vscode-extension-vsix
           path: mcu-docs-vscode.vsix
       - name: Publish to VS Code Marketplace (if VSCE_PAT secret is set)
-        if: ${{ secrets.VSCE_PAT != '' }}
         working-directory: vscode-extension
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx --yes @vscode/vsce publish --packagePath ../mcu-docs-vscode.vsix -p "$VSCE_PAT"
+        run: |
+          if [ -n "$VSCE_PAT" ]; then
+            npx --yes @vscode/vsce publish --packagePath ../mcu-docs-vscode.vsix -p "$VSCE_PAT"
+          else
+            echo "VSCE_PAT not configured; skipping VS Code Marketplace upload."
+          fi
       - name: Publish to Open VSX (if OVSX_PAT secret is set)
-        if: ${{ secrets.OVSX_PAT != '' }}
         working-directory: vscode-extension
         env:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
-        run: npx --yes ovsx publish ../mcu-docs-vscode.vsix -p "$OVSX_PAT"
+        run: |
+          if [ -n "$OVSX_PAT" ]; then
+            npx --yes ovsx publish ../mcu-docs-vscode.vsix -p "$OVSX_PAT"
+          else
+            echo "OVSX_PAT not configured; skipping Open VSX upload."
+          fi
