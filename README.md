@@ -43,7 +43,7 @@
 | Environment | Integration | What You Get |
 | :--- | :--- | :--- |
 | **Antigravity / Claude / Cursor** | Native MCP + SEP-1865 MCP Apps | Embedded side-pane PDF viewer auto-jumping to highlighted lines during chat |
-| **DeepSeek Harness (`dsh`) Desktop** | `mcu-docs install dsh` (`@deepseek-ai/dsh-mcp-client`) | Auto-mounts all 10 hardware tools (`mcp__mcu_docs_mcp__*`) + installs 4 `SKILL.md` skills into `~/.dsh/skills/` |
+| **DeepSeek Harness (`dsh`) Desktop** | Install **`dsh-mcu-docs`** from `dsh-market` | Prominent **left-sidebar MCU Workbench** (overview, embedded high-res PDF highlight viewer, library/chip manager, quick lookup) + 10 native JSON-Schema hardware tools |
 | **VS Code** | **Native Extension** (`vscode-extension/`) + `mcu-docs install vscode` | Works **with OR without AI**: right-click `TIM1->BDTR` in C code to jump straight to the PDF, right-click `.ioc` for native **Problems Panel** diagnostics, plus Copilot/Cline MCP |
 | **OpenAI Codex CLI** | `mcu-docs install codex` | Safely merges `~/.codex/config.toml` + installs 4 `SKILL.md` workflows + `AGENTS.md` |
 | **Standalone Browser Viewer** | `mcu-docs viewer` | Local `127.0.0.1` companion PDF viewer alongside Keil, CubeIDE, or any terminal |
@@ -59,16 +59,16 @@ Don't want to hand-edit JSON, TOML, or YAML? **Just paste this single sentence i
 
 ---
 
-### 1. DeepSeek Harness (`dsh`) Desktop (Native `dsh-plugin/` Package)
+### 1. DeepSeek Harness (`dsh`) Desktop (Listed in `dsh-market`, with Left-Sidebar Workbench)
 
-Ships a native Cordis bundle [`dsh-plugin/`](./dsh-plugin/README.md) packaged per [`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md) with all 10 hardware tools and automatic Python / `uvx` backend discovery:
+Ships a native Cordis bundle [`dsh-plugin/`](./dsh-plugin/README.md) with a prominent **left-sidebar MCU Docs (`MCU 助手`)** workbench, embedded high-res PDF highlight viewer, Chinese/English i18n, and 10 strict JSON-Schema hardware tools:
 
 ```bash
-# 1. Install the Python backend (or skip if uv/uvx is already on PATH)
+# 1. Install the local Python hardware engine once
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
 
-# 2. Install the native DSH plugin directly (or search rar-zip/mcu-docs-mcp#dsh-plugin once listed in dsh-market)
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.5.0/dsh-mcu-docs-0.5.0.tgz
+# 2. Install from dsh-market (search dsh-mcu-docs) or via CLI:
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.6.0/dsh-mcu-docs-0.6.0.tgz
 ```
 <details>
 <summary>Or attach via MCP config after <code>pip install</code></summary>

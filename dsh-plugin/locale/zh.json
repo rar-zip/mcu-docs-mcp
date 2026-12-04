@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MCU 芯片手册与硬件审计助手",
+    "description": "左侧栏集成高清 PDF 行级高亮阅读器，提供 STM32/MCU 手册精准检索、CMSIS-SVD 寄存器与 HardFault 解析、死区/PWM/CAN/UART 时序计算及 CubeMX/Keil 工程审查。"
+  }
+}

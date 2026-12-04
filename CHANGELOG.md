@@ -2,6 +2,19 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.6.0] - 2026-12-04
+
+### Fixed (Critical — DeepSeek Harness `dsh-plugin`)
+- **Fixed fatal tool parameter JSON Schema bug that broke DeepSeek Harness chats after installing `dsh-mcu-docs`**: Previously `dsh-plugin/src/index.js` passed shorthand `defineTool` parameter maps directly to `ctx.tools.register()` without compiling them into strict JSON Schema (`type: "object"`, `properties`, top-level `required`), causing DSH's LLM adapters (`dsh-llm-deepseek` / `dsh-llm-pi-ai`) and `assertObjectJsonSchema` to reject every chat request. All 10 tools now compile to strict JSON Schema verified directly against real `@deepseek-ai/dsh-tools` and `@deepseek-ai/cordis`.
+- **Fixed DSH working directory & AbortSignal handling**: Tool execution now resolves the session workspace via `ctx.get('workingDirectory')?.ensure(...)` and forwards `exec.signal` for cooperative cancellation, with `isConcurrencySafe` enabled for read-only tools.
+
+### Added
+- **DSH Prominent Left-Sidebar Chinese MCU Workbench (`dsh-plugin/client.js` & `src/httpRoutes.js`)**:
+  - Registers a prominent **`MCU 助手`** (`MCU Docs`) entry in DSH's left sidebar (`sidebar.panellist`) opening a full-page 4-tab workbench (`功能与用法` / `手册阅读器` / `资料库与芯片` / `实时快查`).
+  - **Embedded Same-Origin High-Res PDF Highlight Viewer**: Mounts `/dsh-mcu-docs/viewer` & allowlisted `/dsh-mcu-docs/rpc` directly on DSH's `webServer`, sharing the live `McuMcpBridge` backend so AI manual searches in chat auto-jump and highlight inside the left-sidebar viewer.
+  - **Complete Chinese Localization**: Added `dsh-plugin/locale/zh.json`, `locale/en.json`, `README.zh-CN.md`, Chinese `presentCall` tool cards in DSH chat transcripts, bilingual descriptions, and lightweight `systemPrompt` hardware grounding rules.
+- **Workspace Status Auto-Scan & Web Viewer Deep-Linking (`mcp_server.py`, `web_viewer.py`)**: Added internal `app_workspace_status` tool (auto-discovering CubeMX `.ioc` + parsed MCU part, `.uvprojx`, and local PDFs) and `?doc=&page=&l1=&l2=` deep-link query support in `web_viewer.py`.
+
 ## [0.5.1] - 2026-11-30
 
 ### Fixed & Hardened (Hardware Audit & Fuzzing Fixes)

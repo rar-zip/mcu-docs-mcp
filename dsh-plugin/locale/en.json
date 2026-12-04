@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MCU Docs & Hardware Auditor",
+    "description": "Left-sidebar MCU workbench with line-level PDF manual viewer, CMSIS-SVD register & HardFault decoder, silicon timing calculators, and CubeMX/Keil project auditing."
+  }
+}

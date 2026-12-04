@@ -74,6 +74,43 @@ def _build_host_shell_html(token: str, locale: str, title: str) -> str:
 
         if (msg.method === "ui/notifications/initialized") {{
           viewerReady = true;
+          const sp = new URLSearchParams(window.location.search);
+          const initDoc = sp.get("doc");
+          const initPage = parseInt(sp.get("page") || "1", 10) || 1;
+          const l1 = parseInt(sp.get("l1") || "0", 10);
+          const l2 = parseInt(sp.get("l2") || String(l1 || 0), 10);
+          if (initDoc) {{
+            const hl = [];
+            if (l1 > 0) {{
+              const end = Math.max(l1, l2 || l1);
+              for (let n = l1; n <= end && hl.length < 40; n++) hl.push(n);
+            }}
+            fetch("/rpc", {{
+              method: "POST",
+              headers: {{ "Content-Type": "application/json", "X-MCU-Token": TOKEN }},
+              body: JSON.stringify({{
+                jsonrpc: "2.0",
+                id: "init-focus",
+                method: "tools/call",
+                params: {{
+                  name: "app_render_page",
+                  arguments: {{ doc_id: initDoc, page: initPage, highlight_lines: hl, include_toc: true }},
+                }},
+              }}),
+            }})
+              .then((r) => r.json())
+              .then((resp) => {{
+                const vs = resp && resp.result && resp.result.structuredContent && resp.result.structuredContent.viewer_state;
+                if (vs) {{
+                  postToFrame({{
+                    jsonrpc: "2.0",
+                    method: "ui/notifications/tool-result",
+                    params: {{ content: [{{ type: "text", text: "Deep-link loaded" }}], structuredContent: {{ viewer_state: vs }} }},
+                  }});
+                }}
+              }})
+              .catch(() => {{}});
+          }}
           pollUpdates();
           return;
         }}

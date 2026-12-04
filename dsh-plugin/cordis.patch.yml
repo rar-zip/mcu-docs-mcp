@@ -1,6 +1,9 @@
+# dsh-mcu-docs — DeepSeek Harness 插件挂载声明
+# 启用后会在左侧栏新增「MCU 助手」整页工作台，并向对话模型注入 10 个硬件检索/计算/审计工具。
 - insert:
     - id: dsh-mcu-docs
       name: dsh-mcu-docs
       config:
         language: auto
         timeoutMs: 90000
+        injectPrompt: true

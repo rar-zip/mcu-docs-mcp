@@ -22,14 +22,19 @@
   <img src="./docs/assets/hero-demo-zh.gif" alt="mcu-docs-mcp 中文版演示：左侧零幻觉算出 TIM1_BDTR 死区并审出工程隐患，右侧实时弹开中文版 RM0090 精确高亮对应页和行" width="960" />
 </p>
 
-## 平时到底怎么搭配 AI 使用？
+## 30 秒搞懂怎么用（别再一知半解！）
 
-很多同学第一次看 MCP 项目会懵：“这么多命令，难道要我天天手敲吗？”
-**完全不用！** `mcu-docs-mcp` 是装在你的 AI 软件里的**工具插件**：你只需要**配一次**，以后写代码、调板子时**正常用人话跟 AI 说话**，AI 会在后台自己去调工具：
+很多同学第一次看这类工具会懵：“装完以后我到底要点哪？这么多命令难道要天天手敲吗？”
+
+**记住一句话就够了**：`mcu-docs-mcp` 是装在 AI 背后的**本地硬件资料库 + 计算器 + 工程体检仪**，整个使用闭环只有 3 步：
+
+1. **放进你的手册（可选）**：把你的芯片 PDF（STM32 / GD32 / CH32V / ESP32 / 传感器手册）直接拖进阅读器窗口，或在左侧栏工作台导入文件夹；如果工程里有 CubeMX `.ioc`，还能自动识别芯片型号一键拉取 ST 官方 SVD 与引脚复用库。
+2. **平时正常用中文跟 AI 聊天**：不用背任何命令或工具名，直接把你的寄存器、死区/PWM/CAN 参数、HardFault 报错或 `.ioc`/`.uvprojx` 工程丢给 AI，AI 会在后台自动调工具查证，**绝不靠记忆瞎编、绝不心算死区**。
+3. **点击高亮阅读器核对原文**：AI 回复会附带精确到 `[DocID §章节, P.页码, L.行号]` 的原文引用；在 **Antigravity / VS Code / DeepSeek Harness 左侧栏「MCU 助手」** 里可直接看到同步高亮的原版 PDF 页面！
 
 | 你平时直接这样问 AI | AI 在后台自动帮你干什么 | 你立刻得到什么 |
 | :--- | :--- | :--- |
-| *“TIM1 在 168MHz 下配 200ns 死区，DTG 写多少？顺便翻手册给我核对”* | 自动调用确定性死区计算器 + 原厂 PDF 定位器（绝不心算、绝不瞎编） | 拿到精确值 `0x22`（`202.38 ns`），**右侧自动弹开 RM0090 第 3 页黄框高亮公式行** |
+| *“TIM1 在 168MHz 下配 200ns 死区，DTG 写多少？顺便翻手册给我核对”* | 自动调用确定性死区计算器 + 原厂 PDF 定位器（绝不心算、绝不瞎编） | 拿到精确值 `0x22`（`202.38 ns`），**阅读器自动翻到 RM0090 对应页黄框高亮公式行** |
 | *“帮我审一下我刚改完的 `motor_ctrl.ioc` 和 Keil `.uvprojx` 有没有坑”* | 自动交叉解析 `.ioc`、Keil、官方 Pin XML 与芯片勘误表 PDF | 立刻揪出**互补 PWM 零死区炸管、APB1 改频导致 CAN 漂移、Keil 丢源文件、HSE 宏冲突**，附精确勘误页行引用 |
 | *“板子进 HardFault 了，`CFSR=0x00008200, BFAR=0x40010044` 是啥问题？”* | 自动位域解码 Cortex-M 故障寄存器 + SVD 地址反查 | 一秒锁定 `PRECISERR`，定位故障地址命中 **`TIM1_BDTR`**，提示先检查 `RCC` 时钟是否开启 |
 
@@ -42,7 +47,7 @@
 | 你常用的软件 | 怎么接入 | 效果说明 |
 | :--- | :--- | :--- |
 | **Antigravity / Claude / Cursor** | 标准 MCP + SEP-1865 MCP Apps | 聊天时直接内嵌/侧栏弹出高清 PDF 高亮阅读器 |
-| **DeepSeek Harness (`dsh`) 桌面端** | 一行命令 `mcu-docs install dsh --lang zh` | 自动通过 `@deepseek-ai/dsh-mcp-client` 挂载全部工具 + 同步 4 套嵌入式 `SKILL.md` 到 `~/.dsh/skills/` |
+| **DeepSeek Harness (`dsh`) 桌面端** | 在 `dsh-market` 搜索 **`dsh-mcu-docs`** 一键安装 | **左侧栏原生中文「MCU 助手」整页工作台**（功能总览 + 内嵌高亮 PDF 阅读器 + 手册/芯片管理 + 实时快查）+ 10 个原生硬件工具与中文卡片 |
 | **VS Code（嵌入式主战场）** | **原生独立扩展**（`vscode-extension/`）+ `mcu-docs install vscode` | **既给 Copilot/Cline 当 AI 外挂，也可不开 AI 独立用**：右键 C 代码 `TIM1->BDTR` 直达 PDF 高亮页，右键 `.ioc` 直接把隐患标红到 VS Code **问题（Problems）面板**！ |
 | **OpenAI Codex CLI** | 一行命令 `mcu-docs install codex --lang zh` | 无损合并 `~/.codex/config.toml` + 安装 4 套 `SKILL.md` + 根目录 `AGENTS.md` |
 | **独立浏览器阅读器（任意终端/Keil 旁）** | `mcu-docs viewer` | 在本地 `127.0.0.1` 打开完整高亮 PDF 阅读器（支持拖拽导入、`Ctrl+滚轮` 缩放） |
@@ -58,17 +63,18 @@
 
 ---
 
-### 1. DeepSeek Harness (`dsh`) 桌面端（原生插件包，支持 `dsh-market` 收录）
+### 1. DeepSeek Harness (`dsh`) 桌面端（已收录 `dsh-market`，含左侧栏中文工作台）
 
-仓库已按 [`awesome-dsh-plugin`](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/blob/main/contributing.md) 规范内置原生 Cordis 插件包 [`dsh-plugin/`](./dsh-plugin/README.md)（含 10 个原生硬件工具 + 自动探测本机 Python / `uvx` 后端）：
+仓库内置原生 Cordis 插件包 [`dsh-plugin/`](./dsh-plugin/README.zh-CN.md)（全中文界面 + 左侧栏 **「MCU 助手」** 整页工作台 + 内嵌高亮 PDF 阅读器 + 10 个标准 JSON Schema 硬件工具）：
 
 ```bash
-# 1. 安装 Python 后端（或本机已有 uv/uvx 时可免装）
+# 1. 安装本机 Python 硬件引擎（仅需一次）
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
 
-# 2. 在 DeepSeek Harness 中一键安装插件（后续审核通过后也可在 dsh-market 直接搜索 rar-zip/mcu-docs-mcp#dsh-plugin 安装）
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.5.0/dsh-mcu-docs-0.5.0.tgz
+# 2. 在 DeepSeek Harness 的 dsh-market 直接搜索 dsh-mcu-docs 安装，或命令行安装：
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.6.0/dsh-mcu-docs-0.6.0.tgz
 ```
+安装启用后，直接点击 DeepSeek Harness **左侧栏「MCU 助手」** 即可查看全部用法、管理本地 PDF/芯片数据并打开内嵌高亮阅读器。
 <details>
 <summary>或者在已安装 <code>mcu-docs</code> 的终端里通过 MCP 方式写入 <code>cordis.patch.yml</code>（需先执行上面的 pip install）</summary>
 

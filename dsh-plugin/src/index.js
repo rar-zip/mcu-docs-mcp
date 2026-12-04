@@ -1,130 +1,222 @@
 import { McuMcpBridge } from './mcpBridge.js'
+import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
+export const PLUGIN_VERSION = '0.6.0'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
   render: (_args, value) => [{ type: 'text', text: String(value ?? '') }],
 }
 
+/**
+ * Compile shorthand parameter definitions into strict JSON Schema (`type: 'object'`,
+ * `properties`, and top-level `required`) required by `@deepseek-ai/dsh-tools` and
+ * DeepSeek / OpenAI / Anthropic / Gemini tool-calling APIs.
+ */
+export function compileParameters(paramSpecs = {}) {
+  const properties = {}
+  const required = []
+  for (const [key, raw] of Object.entries(paramSpecs)) {
+    if (!raw || typeof raw !== 'object') continue
+    const prop = { type: raw.type || 'string' }
+    if (typeof raw.description === 'string') prop.description = raw.description
+    if (Array.isArray(raw.enum) && raw.enum.length > 0) prop.enum = [...raw.enum]
+    properties[key] = prop
+    if (raw.required === true) {
+      required.push(key)
+    }
+  }
+  const schema = { type: 'object', properties }
+  if (required.length > 0) {
+    schema.required = required
+  }
+  return schema
+}
+
 const TOOL_SPECS = [
   {
     name: 'mcu_search_manual',
     mcpName: 'search_manual',
-    description: 'Search indexed MCU/STM32/sensor PDF manuals (English & Chinese) down to exact [DocID §Section, P.Page, L.Line] citations.',
+    readOnly: true,
+    kind: 'search',
+    presentTitle: (a) => (a?.query ? `检索芯片手册：${a.query}` : '检索芯片手册'),
+    description:
+      '检索本地已索引的 STM32/MCU/传感器 PDF 手册（支持中英文），返回精确到 [DocID §章节, P.页码, L.行号] 的可核对原文引用，并自动同步左侧栏「MCU 助手 → 手册阅读器」定位高亮。',
     parameters: {
-      query: { type: 'string', required: true, description: 'Register, bitfield, peripheral, or errata keywords (e.g. "TIMx_BDTR DTG", "死区时间", "I2C1 BUSY").' },
-      doc_id: { type: 'string', description: 'Optional indexed document ID filter.' },
-      limit: { type: 'number', description: 'Max hits to return (default 5).' },
-      lang: { type: 'string', description: 'Output language: auto, zh, or en.' },
+      query: { type: 'string', required: true, description: '寄存器、位域、外设或勘误关键词（如 "TIMx_BDTR DTG"、"死区时间"、"I2C1 BUSY"）。' },
+      doc_id: { type: 'string', description: '可选：限定在某一本已索引手册 doc_id 内检索。' },
+      limit: { type: 'number', description: '可选：最大返回命中条数（默认 5）。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
   {
     name: 'mcu_open_manual_viewer',
     mcpName: 'open_manual_viewer',
-    description: 'Locate a specific manual document, page, line range, or query and return its exact rendered page citation metadata.',
+    readOnly: true,
+    kind: 'read',
+    presentTitle: (a) => {
+      if (a?.query) return `手册阅读器定位：${a.query}`
+      if (a?.doc_id && a?.page) return `打开手册 ${a.doc_id} 第 ${a.page} 页`
+      return '打开芯片手册高亮阅读器'
+    },
+    description:
+      '将手册阅读器定位到指定文档、页码、行号范围或检索词并高亮对应行。调用后用户可直接点左侧栏「MCU 助手 → 手册阅读器」核对高清原文页。',
     parameters: {
-      doc_id: { type: 'string', description: 'Optional indexed document ID.' },
-      page: { type: 'number', description: '1-based page number.' },
-      line_start: { type: 'number', description: 'First line number to highlight.' },
-      line_end: { type: 'number', description: 'Last line number to highlight.' },
-      query: { type: 'string', description: 'Optional search query to jump directly to the best matching line.' },
-      lang: { type: 'string', description: 'Output language: auto, zh, or en.' },
+      doc_id: { type: 'string', description: '可选：已索引手册 ID。' },
+      page: { type: 'number', description: '可选：页码（从 1 开始）。' },
+      line_start: { type: 'number', description: '可选：高亮起始行号。' },
+      line_end: { type: 'number', description: '可选：高亮结束行号。' },
+      query: { type: 'string', description: '可选：检索关键词，直接跳转到最佳匹配行。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
   {
     name: 'mcu_index_pdf_manual',
     mcpName: 'index_pdf_manual',
-    description: 'Index a local MCU reference manual, datasheet, errata PDF, or an entire folder of PDFs into SQLite FTS5.',
+    readOnly: false,
+    kind: 'execute',
+    presentTitle: (a) => (a?.path ? `导入芯片手册：${a.path}` : '导入本地 PDF 芯片手册'),
+    description:
+      '将本机单个 MCU 参考手册/数据手册/勘误表 PDF 或整个文件夹批量解析并写入 SQLite FTS5 行级索引库。',
     parameters: {
-      path: { type: 'string', required: true, description: 'Path to a local .pdf file or directory containing PDFs.' },
-      doc_id: { type: 'string', description: 'Optional short document ID when indexing a single PDF.' },
-      title: { type: 'string', description: 'Optional display title when indexing a single PDF.' },
+      path: { type: 'string', required: true, description: '本地 .pdf 文件路径或包含 PDF 的目录路径。' },
+      doc_id: { type: 'string', description: '可选：导入单个 PDF 时指定的简短文档 ID。' },
+      title: { type: 'string', description: '可选：导入单个 PDF 时指定的显示标题。' },
     },
   },
   {
     name: 'mcu_lookup_register',
     mcpName: 'lookup_register',
-    description: 'Look up CMSIS-SVD peripheral registers (multi-hop derivedFrom, <dim> arrays, <cluster>, hex address reverse lookup like 0x40010044) and optionally decode a 32-bit hex value.',
+    readOnly: true,
+    kind: 'search',
+    presentTitle: (a) => (a?.query ? `查询寄存器：${a.query}` : '查询 CMSIS-SVD 寄存器'),
+    description:
+      '通过 CMSIS-SVD 查询外设寄存器基址、偏移量、位域定义（支持多跳 derivedFrom、<dim> 数组、<cluster> 及 0x40010044 地址反查），并可逐位解码 32 位十六进制值。',
     parameters: {
-      query: { type: 'string', required: true, description: 'Register name (TIM1_BDTR, SPI1_SR) or 32-bit hex address (0x40010044).' },
-      peripheral: { type: 'string', description: 'Optional peripheral name filter.' },
-      decode_hex: { type: 'string', description: 'Optional 32-bit hex value to decode bit-by-bit (e.g. 0x00008C22).' },
-      lang: { type: 'string', description: 'Output language: auto, zh, or en.' },
+      query: { type: 'string', required: true, description: '寄存器名（如 TIM1_BDTR、SPI1_SR）或 32 位十六进制地址（如 0x40010044）。' },
+      peripheral: { type: 'string', description: '可选：限定外设名称。' },
+      decode_hex: { type: 'string', description: '可选：要逐位解码的 32 位十六进制寄存器值（如 0x00008C22）。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
   {
     name: 'mcu_lookup_pin_af',
     mcpName: 'lookup_pin_af',
-    description: 'Query official STM32_open_pin_data XML for valid GPIO alternate functions by pin (PA9) or signal (TIM1_CH1N, USART1_TX).',
+    readOnly: true,
+    kind: 'search',
+    presentTitle: (a) => (a?.query ? `查询引脚复用：${a.query}` : '查询 STM32 引脚复用 AF'),
+    description:
+      '查询 ST 官方 STM32_open_pin_data XML，根据引脚名（如 PA9）或外设信号（如 TIM1_CH1N、USART1_TX）核对合法的 GPIO 复用通道（AF）。',
     parameters: {
-      query: { type: 'string', required: true, description: 'Pin name or peripheral signal.' },
+      query: { type: 'string', required: true, description: '引脚名或外设信号名（如 PA9、PB13、TIM1_CH1N）。' },
     },
   },
   {
     name: 'mcu_calc_peripheral_timing',
     mcpName: 'calc_peripheral_timing',
-    description: 'Deterministic silicon calculator for TIMx_BDTR.DTG[7:0] 4-range dead-time, PWM PSC/ARR/CCR, USART_BRR, bxCAN CAN_BTR, and FDCAN NBTP/DBTP.',
+    readOnly: true,
+    kind: 'execute',
+    presentTitle: (a) => {
+      const modeNames = {
+        tim_deadtime: '死区时间 DTG',
+        tim_pwm: 'PWM 分频/占空比',
+        uart_baud: '串口波特率 BRR',
+        can_bittiming: 'bxCAN 位时序',
+        fdcan_bittiming: 'FDCAN 位时序',
+      }
+      const label = modeNames[a?.mode] || a?.mode || '外设时序'
+      return `硬件时序计算：${label}`
+    },
+    description:
+      '确定性硬件时序计算器：精确计算 TIMx_BDTR.DTG[7:0] 4 段非线性死区、PWM PSC/ARR/CCR、USART_BRR、bxCAN CAN_BTR 与 FDCAN NBTP/DBTP，严禁人工心算。',
     parameters: {
-      mode: { type: 'string', required: true, description: 'One of: tim_deadtime, tim_pwm, uart_baud, can_bittiming, fdcan_bittiming.' },
-      clk_mhz: { type: 'number', required: true, description: 'Input peripheral/timer clock in MHz.' },
-      target_ns: { type: 'number', description: 'Target dead-time in nanoseconds (tim_deadtime).' },
-      ckd_div: { type: 'number', description: 'TIMx_CR1.CKD clock division: 1, 2, or 4.' },
-      target_freq_hz: { type: 'number', description: 'Target PWM frequency in Hz (tim_pwm).' },
-      duty_percent: { type: 'number', description: 'PWM duty cycle 0..100 (tim_pwm).' },
-      baudrate: { type: 'number', description: 'Target UART baudrate (uart_baud).' },
-      oversampling: { type: 'number', description: 'UART oversampling 16 or 8.' },
-      bitrate_kbps: { type: 'number', description: 'Target CAN/FDCAN nominal bitrate in kbps.' },
-      data_kbps: { type: 'number', description: 'Target FDCAN data-phase bitrate in kbps.' },
-      sample_point_pct: { type: 'number', description: 'Target CAN sample point % (default 87.5).' },
-      sjw: { type: 'number', description: 'bxCAN SJW 1..4 (enforced <= TS2).' },
+      mode: {
+        type: 'string',
+        required: true,
+        enum: ['tim_deadtime', 'tim_pwm', 'uart_baud', 'can_bittiming', 'fdcan_bittiming'],
+        description: '计算模式：tim_deadtime / tim_pwm / uart_baud / can_bittiming / fdcan_bittiming。',
+      },
+      clk_mhz: { type: 'number', required: true, description: '外设/定时器输入时钟频率（MHz）。' },
+      target_ns: { type: 'number', description: '目标死区时间（ns，用于 tim_deadtime）。' },
+      ckd_div: { type: 'number', description: 'TIMx_CR1.CKD 时钟分频：1、2 或 4。' },
+      target_freq_hz: { type: 'number', description: '目标 PWM 频率（Hz，用于 tim_pwm）。' },
+      duty_percent: { type: 'number', description: 'PWM 占空比 0..100（用于 tim_pwm）。' },
+      baudrate: { type: 'number', description: '目标串口波特率（用于 uart_baud）。' },
+      oversampling: { type: 'number', description: '串口过采样倍数：16 或 8。' },
+      bitrate_kbps: { type: 'number', description: '目标 CAN/FDCAN 标称波特率（kbps）。' },
+      data_kbps: { type: 'number', description: '目标 FDCAN 数据段波特率（kbps）。' },
+      sample_point_pct: { type: 'number', description: '目标 CAN 采样点百分比（默认 87.5）。' },
+      sjw: { type: 'number', description: 'bxCAN SJW（1..4，自动约束 <= TS2）。' },
     },
   },
   {
     name: 'mcu_decode_fault_registers',
     mcpName: 'decode_fault_registers',
-    description: 'Decode ARM Cortex-M SCB->CFSR, HFSR, MMFAR, and BFAR HardFault registers and cross-resolve faulting peripheral addresses via SVD.',
+    readOnly: true,
+    kind: 'execute',
+    presentTitle: (a) => (a?.cfsr ? `解析 HardFault：CFSR=${a.cfsr}` : '解析 Cortex-M HardFault 故障寄存器'),
+    description:
+      '逐位解析 ARM Cortex-M SCB->CFSR、HFSR、MMFAR、BFAR 死机故障寄存器，并结合 SVD 自动反查出错外设地址及根因建议。',
     parameters: {
-      cfsr: { type: 'string', description: 'SCB->CFSR 32-bit hex/int (e.g. 0x00008200).' },
-      hfsr: { type: 'string', description: 'SCB->HFSR 32-bit hex/int (e.g. 0x40000000).' },
-      bfar: { type: 'string', description: 'Optional SCB->BFAR faulting address (e.g. 0x40010044).' },
-      mmfar: { type: 'string', description: 'Optional SCB->MMFAR faulting address.' },
-      mcu: { type: 'string', description: 'Optional MCU part name to pick matching SVD.' },
-      lang: { type: 'string', description: 'Output language: auto, zh, or en.' },
+      cfsr: { type: 'string', description: 'SCB->CFSR 32 位十六进制值（如 0x00008200）。' },
+      hfsr: { type: 'string', description: 'SCB->HFSR 32 位十六进制值（如 0x40000000）。' },
+      bfar: { type: 'string', description: '可选：SCB->BFAR 总线出错地址（如 0x40010044）。' },
+      mmfar: { type: 'string', description: '可选：SCB->MMFAR 内存管理出错地址。' },
+      mcu: { type: 'string', description: '可选：MCU 型号名称，用于匹配对应 SVD 文件。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
   {
     name: 'mcu_diff_project_configs',
     mcpName: 'diff_project_configs',
-    description: 'Compute semantic diff between before/after CubeMX .ioc and/or Keil .uvprojx files with derived CAN/FDCAN/UART drift and dropped-file alerts.',
+    readOnly: true,
+    kind: 'read',
+    presentTitle: () => '对比 CubeMX / Keil 工程配置变更',
+    description:
+      '对改前/改后的 CubeMX .ioc 与 Keil .uvprojx 做语义级差异分析，自动暴露 CAN/FDCAN/UART 波特率漂移、引脚改动与遗漏源文件。',
     parameters: {
-      ioc_before: { type: 'string', description: 'Path to baseline .ioc file.' },
-      ioc_after: { type: 'string', description: 'Path to updated .ioc file.' },
-      uvprojx_before: { type: 'string', description: 'Optional baseline .uvprojx file.' },
-      uvprojx_after: { type: 'string', description: 'Optional updated .uvprojx file.' },
-      lang: { type: 'string', description: 'Output language: auto, zh, or en.' },
+      ioc_before: { type: 'string', description: '变更前的 .ioc 文件路径。' },
+      ioc_after: { type: 'string', description: '变更后的 .ioc 文件路径。' },
+      uvprojx_before: { type: 'string', description: '可选：变更前的 .uvprojx 文件路径。' },
+      uvprojx_after: { type: 'string', description: '可选：变更后的 .uvprojx 文件路径。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
   {
     name: 'mcu_audit_project',
     mcpName: 'audit_project',
-    description: 'Cross-audit an STM32 .ioc (and optional Keil .uvprojx) against silicon bus limits (F0..H7/U5), dead-time shoot-through, CAN/FDCAN timing, pins & Errata PDFs.',
+    readOnly: true,
+    kind: 'read',
+    presentTitle: (a) => (a?.ioc_path ? `硬件审计：${a.ioc_path}` : '审查 STM32 CubeMX / Keil 工程'),
+    description:
+      '交叉审计 STM32 CubeMX .ioc（及可选 Keil .uvprojx）：核查 F0..H7/U5 总线超频、互补 PWM 死区直通风险、CAN/FDCAN 时序、引脚复用合法性及已知勘误表。',
     parameters: {
-      ioc_path: { type: 'string', required: true, description: 'Path to CubeMX .ioc file.' },
-      uvprojx_path: { type: 'string', description: 'Optional path to Keil .uvprojx file.' },
-      lang: { type: 'string', description: 'Output language: auto, zh, or en.' },
+      ioc_path: { type: 'string', required: true, description: 'CubeMX .ioc 文件路径。' },
+      uvprojx_path: { type: 'string', description: '可选：Keil .uvprojx 文件路径。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
   {
     name: 'mcu_fetch_stm32_data',
     mcpName: 'fetch_stm32_data',
-    description: 'Download and load official STM32_open_pin_data XML and CMSIS-SVD files for an STM32 part (e.g. STM32G474RETx, STM32H743VITx).',
+    readOnly: false,
+    kind: 'fetch',
+    presentTitle: (a) => (a?.part ? `拉取 ST 官方芯片数据：${a.part}` : '拉取 ST 官方 SVD 与引脚复用库'),
+    description:
+      '自动从官方仓库下载并加载指定 STM32 型号（如 STM32G474RETx、STM32H743VITx）的 STM32_open_pin_data XML 与 CMSIS-SVD 文件。',
     parameters: {
-      part: { type: 'string', required: true, description: 'STM32 part number or family prefix.' },
+      part: { type: 'string', required: true, description: 'STM32 型号或系列前缀（如 STM32F407VGTx、STM32G474RETx）。' },
     },
   },
 ]
+
+const MCU_SYSTEM_PROMPT = [
+  '## MCU 芯片手册与硬件审计规则（dsh-mcu-docs）',
+  '- 当用户询问 STM32/MCU 寄存器地址、位域定义、引脚复用、PWM/死区/UART/CAN/FDCAN 时序、HardFault 寄存器诊断、CubeMX `.ioc` / Keil `.uvprojx` 工程审查或芯片数据手册内容时，优先调用 `mcu_*` 工具获取确定性依据，严禁凭记忆编造寄存器偏移、位域或心算 `TIMx_BDTR.DTG[7:0]` / `CAN_BTR`。',
+  '- 当 `mcu_search_manual` 或 `mcu_audit_project` 返回原文引用时，请在回复中保留精确的 `[DocID §章节, P.页码, L.行号]`，并可提示用户点击左侧栏「MCU 助手 → 手册阅读器」直接查看同步高亮的 PDF 原文页。',
+].join('\n')
 
 function cleanArgs(rawArgs, defaultLang) {
   const out = {}
@@ -141,23 +233,59 @@ function cleanArgs(rawArgs, defaultLang) {
   return out
 }
 
-export function buildToolDefinitions(bridge, config = {}) {
+async function resolveSessionWorkspace(ctx, exec) {
+  if (exec && typeof exec.cwd === 'string' && exec.cwd.trim()) {
+    return exec.cwd.trim()
+  }
+  try {
+    const wd = ctx && typeof ctx.get === 'function' ? ctx.get('workingDirectory') : undefined
+    if (wd && typeof wd.ensure === 'function' && exec && exec.agent) {
+      const resolved = await wd.ensure(exec.agent, exec.signal)
+      if (typeof resolved === 'string' && resolved.trim()) return resolved.trim()
+    }
+  } catch {
+    // Ignore when workingDirectory service is unavailable
+  }
+  return undefined
+}
+
+export function buildToolDefinitions(bridge, config = {}, ctx = null) {
   const defaultLang = config.language || 'auto'
-  return TOOL_SPECS.map((spec) => ({
-    name: spec.name,
-    description: spec.description,
-    parameters: spec.parameters,
-    output: TEXT_OUTPUT,
-    async execute(args, exec) {
-      const cwd = exec && typeof exec.cwd === 'string' ? exec.cwd : undefined
-      return bridge.callTool(spec.mcpName, cleanArgs(args, defaultLang), cwd)
-    },
-  }))
+  const timeoutMs = Number(config.timeoutMs) > 0 ? Number(config.timeoutMs) : 90_000
+
+  return TOOL_SPECS.map((spec) => {
+    const def = {
+      name: spec.name,
+      description: spec.description,
+      parameters: compileParameters(spec.parameters),
+      output: TEXT_OUTPUT,
+      timeoutMs,
+      isConcurrencySafe: () => Boolean(spec.readOnly),
+      presentCall(args) {
+        const safeArgs = args && typeof args === 'object' ? args : {}
+        return {
+          card: 'generic',
+          title: spec.presentTitle(safeArgs),
+          kind: spec.kind || 'other',
+        }
+      },
+      async execute(args, exec) {
+        const cwd = await resolveSessionWorkspace(ctx, exec)
+        const signal = exec && exec.signal ? exec.signal : undefined
+        const text = await bridge.callTool(spec.mcpName, cleanArgs(args, defaultLang), cwd, signal)
+        if (spec.mcpName === 'open_manual_viewer' && text) {
+          return `${text}\n提示：已在左侧栏「MCU 助手 → 手册阅读器」同步定位并高亮该页原文。`
+        }
+        return text
+      },
+    }
+    return def
+  })
 }
 
 export function apply(ctx, config = {}) {
   const bridge = new McuMcpBridge(config)
-  const defs = buildToolDefinitions(bridge, config)
+  const defs = buildToolDefinitions(bridge, config, ctx)
 
   if (ctx && ctx.tools && typeof ctx.tools.register === 'function') {
     for (const def of defs) {
@@ -169,7 +297,35 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  if (ctx && typeof ctx.on === 'function') {
+  // Optional: mount same-origin HTTP routes for the left-sidebar MCU Workbench & embedded PDF Viewer
+  if (ctx && typeof ctx.inject === 'function') {
+    ctx.inject(['webServer'], (host) => {
+      if (!host.webServer || typeof host.webServer.register !== 'function') return
+      host.effect(
+        () => mountHttpRoutes(host.webServer, bridge, config, PLUGIN_VERSION),
+        'dsh-mcu-docs: http routes & viewer bridge',
+      )
+    })
+
+    if (config.injectPrompt !== false) {
+      ctx.inject(['systemPrompt'], (host) => {
+        if (!host.systemPrompt || typeof host.systemPrompt.section !== 'function') return
+        host.effect(
+          () => host.systemPrompt.section({
+            name: 'dsh-mcu-docs',
+            order: 3200,
+            interpolate: false,
+            text: MCU_SYSTEM_PROMPT,
+          }),
+          'dsh-mcu-docs: system prompt guidance',
+        )
+      })
+    }
+  }
+
+  if (ctx && typeof ctx.effect === 'function') {
+    ctx.effect(() => () => bridge.dispose(), 'dsh-mcu-docs: bridge cleanup')
+  } else if (ctx && typeof ctx.on === 'function') {
     ctx.on('dispose', () => bridge.dispose())
   }
 

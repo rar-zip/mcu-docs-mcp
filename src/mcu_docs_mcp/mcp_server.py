@@ -529,6 +529,18 @@ class McpDocsServer:
                 },
                 "_meta": app_only_meta,
             },
+            {
+                "name": "app_workspace_status",
+                "title": "Workspace & Library Status (App Only)",
+                "description": "Internal UI tool returning indexed PDFs, loaded SVD/Pin DBs, and auto-discovered CubeMX .ioc / Keil .uvprojx / PDF files in the active workspace.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "workspace": {"type": "string"},
+                    },
+                },
+                "_meta": app_only_meta,
+            },
         ]
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -957,7 +969,64 @@ class McpDocsServer:
                 "structuredContent": {"ok": ok, "backend": backend, "length": len(text)},
             }
 
+        if name == "app_workspace_status":
+            status_payload = self._build_workspace_status(args.get("workspace"))
+            return {
+                "content": [{"type": "text", "text": json.dumps(status_payload, ensure_ascii=False)}],
+                "structuredContent": status_payload,
+            }
+
         return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
+
+    def _build_workspace_status(self, workspace_override: str | None = None) -> dict[str, Any]:
+        docs = self._doc_summaries()
+        ws_raw = workspace_override or (str(self.registry.workspace_dir) if self.registry.workspace_dir else None)
+        ws_path = Path(ws_raw).expanduser().resolve() if ws_raw else None
+        discovered_ioc: list[dict[str, Any]] = []
+        discovered_uv: list[str] = []
+        discovered_pdfs: list[str] = []
+        skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "build", "dist", ".mcu-docs", "Debug", "Release", "Objects", "Listings"}
+
+        if ws_path and ws_path.is_dir():
+            visited = 0
+            for root, dirs, files in os.walk(ws_path):
+                rel_depth = len(Path(root).relative_to(ws_path).parts)
+                dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".")]
+                if rel_depth >= 3:
+                    dirs[:] = []
+                visited += 1
+                if visited > 120:
+                    break
+                for fname in sorted(files):
+                    low = fname.lower()
+                    full = Path(root) / fname
+                    if low.endswith(".ioc") and len(discovered_ioc) < 8:
+                        mcu_part = ""
+                        try:
+                            parsed = parse_ioc_file(full)
+                            mcu_part = str(parsed.get("mcu", {}).get("user_name") or parsed.get("mcu", {}).get("name") or "")
+                        except Exception:
+                            mcu_part = ""
+                        discovered_ioc.append({"path": str(full), "name": fname, "mcu": mcu_part})
+                    elif low.endswith(".uvprojx") and len(discovered_uv) < 8:
+                        discovered_uv.append(str(full))
+                    elif low.endswith(".pdf") and len(discovered_pdfs) < 12:
+                        discovered_pdfs.append(str(full))
+
+        return {
+            "version": __version__,
+            "workspace": str(ws_path) if ws_path else None,
+            "data_dir": str(self.registry.data_dir),
+            "docs_dir": str(self.registry.docs_dir) if self.registry.docs_dir else None,
+            "docs": docs,
+            "svds": [p.name for p in self.registry.svd_files],
+            "pin_files": [p.name for p in self.registry.pin_files],
+            "discovered": {
+                "ioc_files": discovered_ioc,
+                "uvprojx_files": discovered_uv,
+                "pdf_files": discovered_pdfs,
+            },
+        }
 
 
 def run_stdio_server(server: McpDocsServer) -> None:

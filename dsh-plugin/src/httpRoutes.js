@@ -1,0 +1,432 @@
+import { detectBackend, INSTALL_BACKEND_CMD } from './mcpBridge.js'
+
+const ROUTE_PREFIX = '/dsh-mcu-docs'
+const MAX_BODY_BYTES = 25 * 1024 * 1024
+
+const ALLOWED_RPC_TOOLS = new Set([
+  'app_list_docs',
+  'app_render_page',
+  'app_search_in_doc',
+  'app_import_pdf_chunk',
+  'app_import_path',
+  'app_rescan_workspace',
+  'app_delete_doc',
+  'app_copy_to_clipboard',
+  'app_workspace_status',
+])
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true
+  if (origin === 'dsh-app://app' || origin === 'null') return true
+  try {
+    const u = new URL(origin)
+    return (
+      u.hostname === '127.0.0.1'
+      || u.hostname === 'localhost'
+      || u.hostname === '::1'
+      || u.hostname === '[::1]'
+    )
+  } catch {
+    return false
+  }
+}
+
+function sendJson(res, status, data) {
+  const body = Buffer.from(JSON.stringify(data), 'utf8')
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': String(body.length),
+    'Cache-Control': 'no-store',
+  })
+  res.end(body)
+}
+
+function sendHtml(res, status, html) {
+  const body = Buffer.from(html, 'utf8')
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': String(body.length),
+    'Cache-Control': 'no-store',
+  })
+  res.end(body)
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let total = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      total += chunk.length
+      if (total > MAX_BODY_BYTES) {
+        reject(Object.assign(new Error('Request body too large'), { status: 413 }))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8').trim()
+        resolve(text ? JSON.parse(text) : {})
+      } catch (err) {
+        reject(Object.assign(new Error(`Invalid JSON body: ${err.message}`), { status: 400 }))
+      }
+    })
+    req.on('error', (err) => reject(err))
+  })
+}
+
+function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
+  const locale = lang === 'en' ? 'en-US' : 'zh-CN'
+  const title = lang === 'en' ? 'MCU Manual Viewer' : 'MCU 芯片手册高精度阅读器'
+  return `<!DOCTYPE html>
+<html lang="${locale}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #111827; }
+    iframe { border: none; width: 100%; height: 100%; display: block; }
+  </style>
+</head>
+<body>
+  <iframe id="viewer-frame" src="./viewer-frame" title="${title}" allow="clipboard-write"></iframe>
+  <script>
+    (function () {
+      const LOCALE = ${JSON.stringify(locale)};
+      const VERSION = ${JSON.stringify(version)};
+      const frame = document.getElementById("viewer-frame");
+      let lastSeq = 0;
+      let viewerReady = false;
+
+      function postToFrame(msg) {
+        if (frame && frame.contentWindow) {
+          frame.contentWindow.postMessage(msg, "*");
+        }
+      }
+
+      function detectTheme() {
+        try {
+          const sp = new URLSearchParams(window.location.search);
+          const t = sp.get("theme");
+          if (t === "dark" || t === "light") return t;
+        } catch {}
+        return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+
+      window.addEventListener("message", async (event) => {
+        if (!frame || event.source !== frame.contentWindow) return;
+        const msg = event.data;
+        if (!msg || msg.jsonrpc !== "2.0") return;
+
+        if (msg.method === "ui/initialize") {
+          postToFrame({
+            jsonrpc: "2.0",
+            id: msg.id,
+            result: {
+              protocolVersion: "2026-01-26",
+              hostInfo: { name: "dsh-mcu-docs", version: VERSION },
+              hostCapabilities: {},
+              hostContext: {
+                theme: detectTheme(),
+                locale: LOCALE,
+              },
+            },
+          });
+          return;
+        }
+
+        if (msg.method === "ui/notifications/initialized") {
+          viewerReady = true;
+          pollUpdates(true);
+          return;
+        }
+
+        if (msg.method === "tools/call") {
+          try {
+            const resp = await fetch("./rpc", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(msg),
+            });
+            const data = await resp.json();
+            postToFrame(data);
+          } catch (err) {
+            postToFrame({
+              jsonrpc: "2.0",
+              id: msg.id,
+              error: { code: -32603, message: String(err) },
+            });
+          }
+          return;
+        }
+
+        if (msg.id !== undefined) {
+          postToFrame({ jsonrpc: "2.0", id: msg.id, result: {} });
+        }
+      });
+
+      async function pollUpdates(forceInitial) {
+        if (!viewerReady) return;
+        try {
+          const qs = forceInitial ? "?since=0" : ("?since=" + lastSeq);
+          const resp = await fetch("./poll" + qs, { cache: "no-store" });
+          if (!resp.ok) return;
+          const data = await resp.json();
+          if (data && data.viewer_state && (forceInitial || data.seq > lastSeq)) {
+            lastSeq = data.seq;
+            postToFrame({
+              jsonrpc: "2.0",
+              method: "ui/notifications/tool-result",
+              params: {
+                content: [{ type: "text", text: "Synced from DSH" }],
+                structuredContent: { viewer_state: data.viewer_state },
+              },
+            });
+          }
+        } catch {
+          // Ignore transient poll errors
+        }
+      }
+
+      setInterval(() => pollUpdates(false), 900);
+    })();
+  </script>
+</body>
+</html>`
+}
+
+function buildMissingBackendHtml(errorText) {
+  const safeErr = String(errorText || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>需要安装 mcu-docs-mcp 引擎</title>
+  <style>
+    body { margin: 0; padding: 32px; font-family: system-ui, -apple-system, "Microsoft YaHei UI", sans-serif; background: #14171f; color: #e5e7eb; line-height: 1.65; }
+    .card { max-width: 640px; margin: 24px auto; padding: 24px; border-radius: 12px; border: 1px solid #2d3446; background: #1b202c; }
+    h2 { margin: 0 0 10px; font-size: 18px; color: #93c5fd; }
+    pre { padding: 12px 14px; border-radius: 8px; background: #0f131a; border: 1px solid #2d3446; overflow-x: auto; font-size: 13px; color: #a7f3d0; }
+    .err { margin-top: 12px; font-size: 12px; color: #fca5a5; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>尚未检测到本机 mcu-docs-mcp Python 引擎</h2>
+    <p>手册高亮阅读器依赖本机 Python 引擎渲染 PDF 页面与行级坐标。请在终端运行下面这条命令安装（装完后刷新即可使用）：</p>
+    <pre>${INSTALL_BACKEND_CMD}</pre>
+    <p style="font-size:13px;color:#9ca3af;">提示：你也可以直接在 DSH 对话框里对 AI 说「帮我运行上面的 pip install 命令安装 mcu-docs-mcp」。</p>
+    <div class="err">${safeErr}</div>
+  </div>
+</body>
+</html>`
+}
+
+/**
+ * Mount same-origin HTTP routes under `/dsh-mcu-docs` on DSH's `webServer` service.
+ * Returns a disposer function.
+ */
+export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0') {
+  const defaultLang = config.language === 'en' ? 'en' : 'zh'
+
+  return webServer.register({
+    kind: 'prefix',
+    path: ROUTE_PREFIX,
+    async handler(req, res) {
+      try {
+        const method = String(req.method || 'GET').toUpperCase()
+        const parsed = new URL(req.url || '/', 'http://127.0.0.1')
+        const subPath = parsed.pathname.slice(ROUTE_PREFIX.length) || '/'
+
+        if (method !== 'GET' && method !== 'HEAD') {
+          const origin = req.headers.origin
+          if (!isAllowedOrigin(origin)) {
+            return sendJson(res, 403, { ok: false, error: 'Forbidden origin' })
+          }
+        }
+
+        // 1. GET /dsh-mcu-docs/status
+        if (method === 'GET' && subPath === '/status') {
+          const backend = detectBackend(config)
+          if (!backend.ok) {
+            return sendJson(res, 200, {
+              ok: false,
+              pluginVersion: version,
+              backendInstalled: false,
+              backendError: backend.error,
+              installCommand: INSTALL_BACKEND_CMD,
+              docs: [],
+              svds: [],
+              pin_files: [],
+              discovered: { ioc_files: [], uvprojx_files: [], pdf_files: [] },
+            })
+          }
+          const wsParam = parsed.searchParams.get('workspace') || undefined
+          try {
+            const out = await bridge.callToolRaw('app_workspace_status', wsParam ? { workspace: wsParam } : {}, wsParam)
+            const payload = out.structuredContent || {}
+            return sendJson(res, 200, {
+              ok: true,
+              pluginVersion: version,
+              backendInstalled: true,
+              backendSource: backend.source,
+              backendCommand: backend.command,
+              installCommand: INSTALL_BACKEND_CMD,
+              viewerSeq: bridge.viewerSeq,
+              ...payload,
+            })
+          } catch (err) {
+            return sendJson(res, 200, {
+              ok: false,
+              pluginVersion: version,
+              backendInstalled: false,
+              backendError: err?.message ?? String(err),
+              installCommand: INSTALL_BACKEND_CMD,
+              docs: [],
+              svds: [],
+              pin_files: [],
+              discovered: { ioc_files: [], uvprojx_files: [], pdf_files: [] },
+            })
+          }
+        }
+
+        // 2. GET /dsh-mcu-docs/viewer
+        if (method === 'GET' && (subPath === '/viewer' || subPath === '/viewer/')) {
+          const langParam = parsed.searchParams.get('lang') || defaultLang
+          return sendHtml(res, 200, buildViewerHostHtml(langParam, version))
+        }
+
+        // 3. GET /dsh-mcu-docs/viewer-frame
+        if (method === 'GET' && subPath === '/viewer-frame') {
+          try {
+            const html = await bridge.readViewerHtml()
+            return sendHtml(res, 200, html)
+          } catch (err) {
+            return sendHtml(res, 200, buildMissingBackendHtml(err?.message ?? String(err)))
+          }
+        }
+
+        // 4. GET /dsh-mcu-docs/poll
+        if (method === 'GET' && subPath === '/poll') {
+          const since = Number(parsed.searchParams.get('since') || '0') || 0
+          return sendJson(res, 200, bridge.getViewerUpdate(since))
+        }
+
+        // 5. POST /dsh-mcu-docs/rpc (allowlisted SEP-1865 app_* tool calls)
+        if (method === 'POST' && subPath === '/rpc') {
+          const body = await readJsonBody(req)
+          const reqId = body.id ?? null
+          if (body.method !== 'tools/call' || !body.params || typeof body.params.name !== 'string') {
+            return sendJson(res, 400, {
+              jsonrpc: '2.0',
+              id: reqId,
+              error: { code: -32600, message: 'Only allowlisted tools/call requests are accepted.' },
+            })
+          }
+          const toolName = body.params.name
+          if (!ALLOWED_RPC_TOOLS.has(toolName)) {
+            return sendJson(res, 403, {
+              jsonrpc: '2.0',
+              id: reqId,
+              error: { code: -32601, message: `Tool '${toolName}' is not allowed on /rpc.` },
+            })
+          }
+          const out = await bridge.callToolRaw(toolName, body.params.arguments || {})
+          return sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id: reqId,
+            result: out.raw && out.raw.result ? out.raw.result : {
+              content: [{ type: 'text', text: out.text }],
+              structuredContent: out.structuredContent,
+              isError: out.isError,
+            },
+          })
+        }
+
+        // 6. POST /dsh-mcu-docs/focus (jump embedded viewer to a doc/page/lines)
+        if (method === 'POST' && subPath === '/focus') {
+          const body = await readJsonBody(req)
+          const docId = String(body.doc_id || '').trim()
+          const page = Number(body.page || 1) || 1
+          const hl = Array.isArray(body.highlight_lines) ? body.highlight_lines.map(Number).filter(Number.isFinite) : []
+          if (!docId) {
+            return sendJson(res, 400, { ok: false, error: 'Missing doc_id' })
+          }
+          const out = await bridge.callToolRaw('app_render_page', {
+            doc_id: docId,
+            page,
+            highlight_lines: hl,
+            include_toc: true,
+          })
+          return sendJson(res, 200, { ok: !out.isError, seq: bridge.viewerSeq, text: out.text })
+        }
+
+        // 7. POST /dsh-mcu-docs/import (import local PDF file or directory)
+        if (method === 'POST' && subPath === '/import') {
+          const body = await readJsonBody(req)
+          const targetPath = String(body.path || '').trim()
+          if (!targetPath) {
+            return sendJson(res, 400, { ok: false, error: '请输入本地 PDF 文件或目录路径。' })
+          }
+          const out = await bridge.callToolRaw('app_import_path', { path: targetPath })
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            text: out.text,
+            result: out.structuredContent || null,
+          })
+        }
+
+        // 8. POST /dsh-mcu-docs/rescan
+        if (method === 'POST' && subPath === '/rescan') {
+          const out = await bridge.callToolRaw('app_rescan_workspace', {})
+          return sendJson(res, 200, { ok: !out.isError, result: out.structuredContent || null })
+        }
+
+        // 9. POST /dsh-mcu-docs/fetch-part
+        if (method === 'POST' && subPath === '/fetch-part') {
+          const body = await readJsonBody(req)
+          const part = String(body.part || '').trim()
+          if (!part) {
+            return sendJson(res, 400, { ok: false, error: '请输入 STM32 芯片型号，例如 STM32G474RETx。' })
+          }
+          const out = await bridge.callToolRaw('fetch_stm32_data', { part })
+          return sendJson(res, 200, { ok: !out.isError, text: out.text, result: out.structuredContent || null })
+        }
+
+        // 10. POST /dsh-mcu-docs/quick-query
+        if (method === 'POST' && subPath === '/quick-query') {
+          const body = await readJsonBody(req)
+          const mode = String(body.mode || 'manual')
+          const query = String(body.query || '').trim()
+          if (!query) {
+            return sendJson(res, 400, { ok: false, error: '请输入查询关键词。' })
+          }
+          let out
+          if (mode === 'register') {
+            out = await bridge.callToolRaw('lookup_register', { query, lang: defaultLang })
+          } else if (mode === 'pin') {
+            out = await bridge.callToolRaw('lookup_pin_af', { query })
+          } else {
+            out = await bridge.callToolRaw('search_manual', { query, limit: 6, lang: defaultLang })
+          }
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            text: out.text,
+            result: out.structuredContent || null,
+            viewerSeq: bridge.viewerSeq,
+          })
+        }
+
+        return sendJson(res, 404, { ok: false, error: `Unknown route: ${subPath}` })
+      } catch (err) {
+        const status = Number(err?.status) || 500
+        return sendJson(res, status, { ok: false, error: err?.message ?? String(err) })
+      }
+    },
+  })
+}
