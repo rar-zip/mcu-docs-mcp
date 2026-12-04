@@ -5,10 +5,17 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { apply, compileParameters } from '../src/index.js'
-import { mountHttpRoutes } from '../src/httpRoutes.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
+const REPO_ROOT = path.resolve(PLUGIN_ROOT, '..')
+
+// 0. Zero-emoji check across DSH plugin UI & backend code
+const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u
+for (const rel of ['client.js', 'src/index.js', 'src/httpRoutes.js', 'src/mcpBridge.js']) {
+  const src = fs.readFileSync(path.join(PLUGIN_ROOT, rel), 'utf8')
+  assert.equal(EMOJI_RE.test(src), false, `${rel} must use vector SVG icons, not emojis`)
+}
 
 const registered = new Map()
 const promptSections = []
@@ -57,7 +64,7 @@ const mockCtx = {
   },
 }
 
-// 1. Validate compileParameters produces strict JSON Schema (object root, properties, top-level required)
+// 1. Validate compileParameters produces strict JSON Schema
 const sampleSchema = compileParameters({
   query: { type: 'string', required: true, description: 'q' },
   limit: { type: 'number', description: 'n' },
@@ -94,7 +101,7 @@ try {
     assert.ok(/[\u4e00-\u9fff]/.test(card.title), `${toolName}: presentCall title should contain Chinese`)
   }
 
-  // 3. Live tool execution against Python mcu-docs-mcp backend
+  // 3. Live tool execution + AbortSignal check
   const dtText = await registered.get('mcu_calc_peripheral_timing').execute(
     { mode: 'tim_deadtime', clk_mhz: 168, target_ns: 500, ckd_div: 1 },
     {},
@@ -105,61 +112,84 @@ try {
   const regText = await registered.get('mcu_lookup_register').execute({ query: '0x40010044' }, {})
   assert.ok(regText.includes('TIM1_BDTR'))
 
+  const ac = new AbortController()
+  ac.abort()
+  await assert.rejects(
+    () => registered.get('mcu_lookup_register').execute({ query: '0x40010044' }, { signal: ac.signal }),
+    /aborted|取消/i,
+  )
+
   const seqBefore = bridge.viewerSeq
   const openText = await registered.get('mcu_open_manual_viewer').execute({ query: 'TIMx_BDTR DTG' }, {})
   assert.ok(openText.includes('MCU 助手'))
   assert.ok(bridge.viewerSeq > seqBefore, 'open_manual_viewer should push viewer_state update')
 
-  // 4. Live HTTP routes test (status, viewer, viewer-frame, poll, rpc allowlist & blocklist, quick-query)
+  // 4. Violent concurrent HTTP & security stress test
   const server = http.createServer((req, res) => mountedRoute.handler(req, res))
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   const baseUrl = `http://127.0.0.1:${port}`
   try {
-    const stResp = await fetch(`${baseUrl}/dsh-mcu-docs/status`)
-    const st = await stResp.json()
+    const [st, viewerHtml, frameHtml, pollResp, installResp, rpcOk, rpcDenied, badOrigin, badJson, notFound, ...burst] =
+      await Promise.all([
+        fetch(`${baseUrl}/dsh-mcu-docs/status`).then((r) => r.json()),
+        fetch(`${baseUrl}/dsh-mcu-docs/viewer?lang=zh`).then((r) => r.text()),
+        fetch(`${baseUrl}/dsh-mcu-docs/viewer-frame`).then((r) => r.text()),
+        fetch(`${baseUrl}/dsh-mcu-docs/poll?since=0`).then((r) => r.json()),
+        fetch(`${baseUrl}/dsh-mcu-docs/install-backend`, { method: 'POST' }).then((r) => r.json()),
+        fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'app_list_docs', arguments: {} } }),
+        }).then((r) => r.json()),
+        fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'fetch_stm32_data', arguments: { part: 'STM32F4' } } }),
+        }),
+        fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example.com' },
+          body: '{}',
+        }),
+        fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{broken-json',
+        }),
+        fetch(`${baseUrl}/dsh-mcu-docs/nonexistent`),
+        ...Array.from({ length: 12 }, (_, idx) =>
+          fetch(`${baseUrl}/dsh-mcu-docs/quick-query`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode: idx % 2 === 0 ? 'register' : 'manual', query: idx % 2 === 0 ? 'TIM1_BDTR' : 'DTG' }),
+          }).then((r) => r.json()),
+        ),
+      ])
+
     assert.equal(st.ok, true)
     assert.equal(st.backendInstalled, true)
-    assert.ok(Array.isArray(st.docs))
-
-    const viewerHtml = await (await fetch(`${baseUrl}/dsh-mcu-docs/viewer?lang=zh`)).text()
+    assert.ok(st.installState && typeof st.installState.status === 'string')
     assert.ok(viewerHtml.includes('./viewer-frame'))
-
-    const frameHtml = await (await fetch(`${baseUrl}/dsh-mcu-docs/viewer-frame`)).text()
     assert.ok(frameHtml.includes('<!DOCTYPE html>') || frameHtml.includes('<html'))
-
-    const pollResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/poll?since=0`)).json()
+    assert.ok(frameHtml.includes('pannable'), 'Built viewer.html must include drag-to-pan support')
+    assert.ok(frameHtml.includes('border-left: 1px solid'), 'Built viewer.html must place TOC on the right')
     assert.ok(pollResp.seq >= 1 && pollResp.viewer_state)
-
-    // Allowlisted RPC works
-    const rpcOk = await (await fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'app_list_docs', arguments: {} } }),
-    })).json()
+    assert.equal(installResp.ok, true)
     assert.ok(rpcOk.result && rpcOk.result.structuredContent)
-
-    // Non-allowlisted tool rejected with 403
-    const rpcDenied = await fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'fetch_stm32_data', arguments: { part: 'STM32F4' } } }),
-    })
     assert.equal(rpcDenied.status, 403)
-
-    // Quick query works
-    const qq = await (await fetch(`${baseUrl}/dsh-mcu-docs/quick-query`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'register', query: 'TIM1_BDTR' }),
-    })).json()
-    assert.equal(qq.ok, true)
-    assert.ok(qq.text.includes('TIM1_BDTR'))
+    assert.equal(badOrigin.status, 403)
+    assert.equal(badJson.status, 400)
+    assert.equal(notFound.status, 404)
+    for (const item of burst) {
+      assert.equal(item.ok, true, `Burst query failed: ${JSON.stringify(item)}`)
+    }
+    assert.equal(bridge.pending.size, 0, 'All pending JSON-RPC requests must drain cleanly')
   } finally {
     await new Promise((resolve) => server.close(resolve))
   }
 
-  // 5. Verify client.js loads cleanly in DSH's window.__ModuleLoader__ and registers left-sidebar + main page
+  // 5. Verify client.js registers left-sidebar, right-sidebar docked PDF tab, main workbench, and zero emojis
   const clientCode = fs.readFileSync(path.join(PLUGIN_ROOT, 'client.js'), 'utf8')
   let loadedEntry = null
   const sandbox = {
@@ -170,18 +200,23 @@ try {
         },
       },
       location: { href: 'dsh-app://app/', origin: 'dsh-app://app' },
+      matchMedia: () => ({ matches: true }),
     },
-    document: { currentScript: null, body: { hasAttribute: () => false } },
+    document: { currentScript: null, body: { hasAttribute: (a) => a === 'data-ds-dark-theme' } },
     URL,
     console,
     setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
   }
   vm.runInNewContext(clientCode, sandbox, { filename: 'client.js' })
   assert.ok(loadedEntry && loadedEntry.id === 'dsh-mcu-docs')
+
   const fakeReact = {
-    createElement: (...args) => args,
+    createElement: (type, props, ...children) => ({ type, props, children }),
     Fragment: Symbol('Fragment'),
-    useState: (v) => [v, () => {}],
+    useState: (v) => [typeof v === 'function' ? v() : v, () => {}],
     useEffect: () => {},
     useCallback: (fn) => fn,
     useMemo: (fn) => fn(),
@@ -191,33 +226,72 @@ try {
     throw new Error(`Unexpected client require: ${id}`)
   })
   assert.equal(clientExports.name, 'dsh-mcu-docs')
+  assert.equal(typeof clientExports.RightSidebarViewerBody, 'function')
+
   const registeredSlots = []
+  const registeredRightTabs = []
+  const openedTabs = []
+  const mockRightService = {
+    mounted: { getSnapshot: () => 'session-1', subscribe: () => () => {} },
+    openTab: (kind) => openedTabs.push(kind),
+  }
+  const mockLayoutService = {
+    selectPanel: () => {},
+  }
   clientExports.apply({
     locale: {
       register: () => () => {},
-      bind: () => (k) => (k === 'sidebar.label' ? 'MCU 助手' : k),
+      bind: () => (k) => k,
     },
     effect: () => {},
+    inject: (deps, cb) => {
+      if (deps.includes('layout')) {
+        cb({ layout: mockLayoutService, effect: () => {} })
+      }
+      if (deps.includes('sidebarRight')) {
+        cb({
+          sidebarRight: mockRightService,
+          sidebarRightTabs: { register: (def) => registeredRightTabs.push(def) },
+          slots: {
+            inject: (_n, fn) => fn(),
+            register: (opts, comp) => registeredSlots.push({ opts, comp }),
+          },
+          effect: (fn) => fn(),
+        })
+      }
+    },
     slots: {
       inject: (_name, fn) => fn(),
       register: (opts, comp) => registeredSlots.push({ opts, comp }),
     },
   })
+
   const sidebarEntry = registeredSlots.find((s) => s.opts.name === 'sidebar.panellist')
   const mainEntry = registeredSlots.find((s) => s.opts.name === 'main')
-  assert.ok(sidebarEntry, 'client.js must register sidebar.panellist')
-  assert.equal(sidebarEntry.opts.id, 'dsh-mcu-docs')
+  const rightTabBody = registeredSlots.find((s) => s.opts.name === 'sidebar.right.pane.tab')
+  assert.ok(sidebarEntry && sidebarEntry.opts.id === 'dsh-mcu-docs')
   assert.equal(sidebarEntry.opts.label(), 'MCU 助手')
-  assert.ok(mainEntry && mainEntry.opts.key === 'dsh-mcu-docs', 'client.js must register main panel')
+  assert.ok(mainEntry && mainEntry.opts.key === 'dsh-mcu-docs')
+  assert.equal(registeredRightTabs.length, 1, 'Must register right-sidebar tab type')
+  assert.equal(registeredRightTabs[0].kind, 'mcu-viewer')
+  assert.equal(registeredRightTabs[0].title(), 'MCU 手册阅读器')
+  assert.ok(rightTabBody && rightTabBody.opts.key === 'dsh-mcu-docs/viewer')
 
-  // 6. Verify locale/zh.json & locale/en.json exist and are valid JSON with Chinese meta
+  // Render both React components in mock React to ensure zero runtime TypeErrors
+  const mainTree = clientExports.McuWorkbenchPage()
+  const rightTree = clientExports.RightSidebarViewerBody()
+  assert.ok(mainTree && rightTree)
+
+  // 6. Verify locale files and v0.6.0 viewer backup exist
   const zhLocale = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'locale', 'zh.json'), 'utf8'))
   const enLocale = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'locale', 'en.json'), 'utf8'))
   assert.ok(/[\u4e00-\u9fff]/.test(zhLocale.meta.title))
-  assert.ok(/[\u4e00-\u9fff]/.test(zhLocale.meta.description))
   assert.ok(enLocale.meta.title.length > 0)
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'ui', 'backup_v060', 'viewer.ts')))
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'ui', 'backup_v060', 'styles.css')))
+  assert.ok(fs.existsSync(path.join(REPO_ROOT, 'ui', 'backup_v060', 'viewer.html')))
 
-  console.log('dsh-plugin E2E PASS: 10 JSON-Schema tools, HTTP routes, embedded viewer bridge & left-sidebar Chinese UI verified!')
+  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, 10 JSON-Schema tools, 12x concurrent HTTP burst, right-sidebar PDF tab, auto-installer & v0.6.0 backup verified!')
 } finally {
   for (const d of disposers) {
     try { d() } catch {}

@@ -14,8 +14,8 @@ def _copy_windows(text: str) -> tuple[bool, str]:
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
 
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
     # Explicit 64-bit pointer prototypes prevent pointer truncation / access violations!
     kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
@@ -41,13 +41,14 @@ def _copy_windows(text: str) -> tuple[bool, str]:
     encoded = normalized.encode("utf-16-le") + b"\x00\x00"
 
     opened = False
-    for _ in range(6):
+    for _ in range(15):
         if user32.OpenClipboard(None):
             opened = True
             break
-        time.sleep(0.015)
+        time.sleep(0.02)
     if not opened:
-        return False, "Win32 OpenClipboard failed (clipboard busy)"
+        err_code = ctypes.get_last_error()
+        return False, f"Win32 OpenClipboard failed (err={err_code})"
 
     hmem = None
     try:
@@ -81,8 +82,8 @@ def _copy_windows(text: str) -> tuple[bool, str]:
 def _read_windows() -> str | None:
     """Read UTF-16LE text from Windows clipboard (used in verification tests)."""
     CF_UNICODETEXT = 13
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.OpenClipboard.argtypes = [ctypes.c_void_p]
     user32.OpenClipboard.restype = ctypes.c_int
     user32.GetClipboardData.argtypes = [ctypes.c_uint]
@@ -94,7 +95,13 @@ def _read_windows() -> str | None:
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalUnlock.restype = ctypes.c_int
 
-    if not user32.OpenClipboard(None):
+    opened = False
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            opened = True
+            break
+        time.sleep(0.015)
+    if not opened:
         return None
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)

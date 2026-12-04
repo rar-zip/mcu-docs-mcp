@@ -47,7 +47,7 @@
 | 你常用的软件 | 怎么接入 | 效果说明 |
 | :--- | :--- | :--- |
 | **Antigravity / Claude / Cursor** | 标准 MCP + SEP-1865 MCP Apps | 聊天时直接内嵌/侧栏弹出高清 PDF 高亮阅读器 |
-| **DeepSeek Harness (`dsh`) 桌面端** | 在 `dsh-market` 搜索 **`dsh-mcu-docs`** 一键安装 | **左侧栏原生中文「MCU 助手」整页工作台**（功能总览 + 内嵌高亮 PDF 阅读器 + 手册/芯片管理 + 实时快查）+ 10 个原生硬件工具与中文卡片 |
+| **DeepSeek Harness (`dsh`) 桌面端** | 在 `dsh-market` 搜索 **`dsh-mcu-docs`** 一键安装 | **黑白极简风左侧栏「MCU 助手」工作台 + 右侧栏内嵌 PDF 高亮阅读器**（支持放大拖拽平移、自动后台安装 Python 引擎）+ 10 个原生硬件工具 |
 | **VS Code（嵌入式主战场）** | **原生独立扩展**（`vscode-extension/`）+ `mcu-docs install vscode` | **既给 Copilot/Cline 当 AI 外挂，也可不开 AI 独立用**：右键 C 代码 `TIM1->BDTR` 直达 PDF 高亮页，右键 `.ioc` 直接把隐患标红到 VS Code **问题（Problems）面板**！ |
 | **OpenAI Codex CLI** | 一行命令 `mcu-docs install codex --lang zh` | 无损合并 `~/.codex/config.toml` + 安装 4 套 `SKILL.md` + 根目录 `AGENTS.md` |
 | **独立浏览器阅读器（任意终端/Keil 旁）** | `mcu-docs viewer` | 在本地 `127.0.0.1` 打开完整高亮 PDF 阅读器（支持拖拽导入、`Ctrl+滚轮` 缩放） |
@@ -63,18 +63,15 @@
 
 ---
 
-### 1. DeepSeek Harness (`dsh`) 桌面端（已收录 `dsh-market`，含左侧栏中文工作台）
+### 1. DeepSeek Harness (`dsh`) 桌面端（已收录 `dsh-market`，右侧栏直开阅读器 + 自动装引擎）
 
-仓库内置原生 Cordis 插件包 [`dsh-plugin/`](./dsh-plugin/README.zh-CN.md)（全中文界面 + 左侧栏 **「MCU 助手」** 整页工作台 + 内嵌高亮 PDF 阅读器 + 10 个标准 JSON Schema 硬件工具）：
+仓库内置原生 Cordis 插件包 [`dsh-plugin/`](./dsh-plugin/README.zh-CN.md)（黑白极简纯矢量图标设计、左侧栏 **「MCU 助手」** 整页工作台、**对话右侧栏原生内嵌 PDF 高亮阅读器**、自动后台安装 Python 引擎、10 个标准 JSON Schema 硬件工具）：
 
 ```bash
-# 1. 安装本机 Python 硬件引擎（仅需一次）
-pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
-
-# 2. 在 DeepSeek Harness 的 dsh-market 直接搜索 dsh-mcu-docs 安装，或命令行安装：
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.6.0/dsh-mcu-docs-0.6.0.tgz
+# 在 DeepSeek Harness 的 dsh-market 直接搜索 dsh-mcu-docs 安装，或命令行安装（首次启用会自动后台安装 Python 阅读器引擎）：
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.0/dsh-mcu-docs-0.7.0.tgz
 ```
-安装启用后，直接点击 DeepSeek Harness **左侧栏「MCU 助手」** 即可查看全部用法、管理本地 PDF/芯片数据并打开内嵌高亮阅读器。
+安装启用后，既可在**左侧栏「MCU 助手」**管理手册与芯片库，也可直接在**对话右侧栏**打开高亮 PDF 阅读器对照聊天看原厂手册（支持 `Ctrl+滚轮` 缩放与放大后拖拽平移）。
 <details>
 <summary>或者在已安装 <code>mcu-docs</code> 的终端里通过 MCP 方式写入 <code>cordis.patch.yml</code>（需先执行上面的 pip install）</summary>
 

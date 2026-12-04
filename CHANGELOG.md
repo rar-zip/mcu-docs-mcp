@@ -2,6 +2,20 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.7.0] - 2026-12-04
+
+### Added & Redesigned
+- **DSH Monochrome Minimalist Pure-SVG UI (`dsh-plugin/client.js`)**:
+  - Completely redesigned the DSH left-sidebar **「MCU 助手」** workbench in a crisp black-and-white minimalist aesthetic (adaptive light/dark contrast, guaranteed inverted high-contrast primary buttons, zero emojis — 100% crisp 1.5px vector SVG icons, deduplicated workspace MCU chips).
+- **DSH Native Right-Sidebar Docked PDF Manual Viewer (`dsh-plugin/client.js`)**:
+  - Registers a native right-sidebar tab (`sidebarRightTabs` + `sidebar.right.pane.tab`, kind `mcu-viewer`) with a guide card and 1-click **「右侧栏打开阅读器」** button so you can view highlighted PDF manuals right alongside your chat conversation (Antigravity-style).
+- **Automatic Background Python Engine Installer (`dsh-plugin/src/mcpBridge.js`, `src/httpRoutes.js`, `src/index.js`)**:
+  - Installing/enabling `dsh-mcu-docs` now automatically detects if the local `mcu-docs-mcp` Python engine is missing and silently installs it in the background (via `python -m pip --user` or `uv tool install`, with live progress logs and 1-click retry button — zero manual terminal steps).
+- **Manual Viewer Right-Side TOC + Zoom Drag-to-Pan (`ui/src/viewer.ts`, `ui/src/styles.css`, `viewer.html`)**:
+  - Backed up original `v0.6.0` viewer files cleanly to `ui/backup_v060/`.
+  - Moved the **章节目录 (TOC)** drawer from the left edge to the **right edge** (auto-collapsed on narrow/right-sidebar widths so it never obscures the PDF).
+  - Added smooth **click-and-drag panning** (`grab` / `grabbing`) whenever zoomed in (plus middle-mouse / Space+drag, native scrollbar guard, and 5px click-vs-drag deadzone so line citation clicking still works seamlessly).
+
 ## [0.6.0] - 2026-12-04
 
 ### Fixed (Critical — DeepSeek Harness `dsh-plugin`)

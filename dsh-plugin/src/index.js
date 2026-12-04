@@ -1,9 +1,9 @@
-import { McuMcpBridge } from './mcpBridge.js'
+import { detectBackend, McuMcpBridge } from './mcpBridge.js'
 import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.6.0'
+export const PLUGIN_VERSION = '0.7.0'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -297,7 +297,12 @@ export function apply(ctx, config = {}) {
     }
   }
 
-  // Optional: mount same-origin HTTP routes for the left-sidebar MCU Workbench & embedded PDF Viewer
+  // Auto-install Python reader/engine silently in background on first load if missing
+  if (config.autoInstallBackend !== false && !detectBackend(config).ok) {
+    void bridge.autoInstallBackend()
+  }
+
+  // Optional: mount same-origin HTTP routes for the left-sidebar MCU Workbench & right-sidebar PDF Viewer
   if (ctx && typeof ctx.inject === 'function') {
     ctx.inject(['webServer'], (host) => {
       if (!host.webServer || typeof host.webServer.register !== 'function') return

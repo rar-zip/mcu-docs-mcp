@@ -119,7 +119,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     searching: "Searching manuals...",
     located: "Located",
     noHits: "No hits",
-    clickHint: "Click line (L1..L{n}), Ctrl+Scroll zoom, drag PDF to import, ←/→ & /",
+    clickHint: "Click line (L1..L{n}), Ctrl+Scroll zoom, drag to pan when zoomed, drop PDF to import",
     copiedPrefix: "Copied",
     attachedPrefix: "Attached",
     attachedSuffix: "to next message",
@@ -162,7 +162,7 @@ const I18N: Record<Lang, Record<string, string>> = {
     searching: "正在检索手册...",
     located: "已定位",
     noHits: "未找到匹配项",
-    clickHint: "点击行号引用 · Ctrl+滚轮缩放 · 拖拽 PDF 导入 · ←/→ 翻页",
+    clickHint: "点击行号引用 · Ctrl+滚轮缩放 · 放大后按住拖拽平移 · 拖放 PDF 导入 · ←/→ 翻页",
     copiedPrefix: "已复制",
     attachedPrefix: "已附加",
     attachedSuffix: "到下一轮对话",
@@ -183,7 +183,7 @@ let selectedLine: PageLine | null = null;
 let selectedRegion: SelectedRegion | null = null;
 let boxMode = false;
 let showRuler = true;
-let showSidebar = true;
+let showSidebar = typeof window !== "undefined" ? window.innerWidth >= 820 : false;
 let showImportPanel = false;
 let searchAllDocs = true;
 let zoomPct = 100;
@@ -193,6 +193,31 @@ let toastTimer: number | null = null;
 let dragDepth = 0;
 let pageReqSeq = 0;
 let hdZoomTimer: number | null = null;
+let lastPanEndedAt = 0;
+let spacePanHeld = false;
+
+interface PanSession {
+  vp: HTMLElement;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startScrollLeft: number;
+  startScrollTop: number;
+  moved: boolean;
+}
+let panSession: PanSession | null = null;
+
+function isViewportPannable(vp: HTMLElement | null): boolean {
+  if (!vp) return false;
+  return vp.scrollWidth > vp.clientWidth + 2 || vp.scrollHeight > vp.clientHeight + 2;
+}
+
+function syncViewportPanState(): void {
+  const vp = document.getElementById("viewport") as HTMLElement | null;
+  if (!vp) return;
+  const canPan = (!boxMode || spacePanHeld) && isViewportPannable(vp);
+  vp.classList.toggle("pannable", canPan);
+}
 
 function setTransientToast(msg: string, durationMs = 3200): void {
   if (toastTimer !== null) {
@@ -273,7 +298,7 @@ let currentLang: Lang =
     : "en";
 let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.4.0" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.7.0" }, {});
 
 function t(key: string): string {
   return I18N[currentLang][key] ?? I18N.en[key] ?? key;
@@ -508,6 +533,7 @@ function applyZoomInPlace(nextZoom: number, anchorClientX?: number, anchorClient
   vp.scrollLeft += dx;
   vp.scrollTop += dy;
 
+  syncViewportPanState();
   scheduleHdUpgrade();
 }
 
@@ -909,12 +935,6 @@ function render(): void {
       ${importDrawerHtml}
 
       <div class="workspace">
-        <aside class="sidebar ${showSidebar ? "" : "hidden"}">
-          ${hitsHtml}
-          <div class="sidebar-hdr">${escapeHtml(t("chapters"))}</div>
-          ${tocHtml || `<div style="padding:6px;opacity:.6">${escapeHtml(t("noToc"))}</div>`}
-        </aside>
-
         <div id="viewport" class="viewport">
           <div id="page-card" class="page-card" style="width:${pageWidthPx}px;height:${pageHeightPx}px;">
             <img id="page-img" src="${state.image_data_url}" alt="${escapeHtml(state.doc_id)} Page ${state.page}" draggable="false" />
@@ -927,6 +947,12 @@ function render(): void {
             </svg>
           </div>
         </div>
+
+        <aside class="sidebar ${showSidebar ? "" : "hidden"}">
+          ${hitsHtml}
+          <div class="sidebar-hdr">${escapeHtml(t("chapters"))}</div>
+          ${tocHtml || `<div style="padding:6px;opacity:.6">${escapeHtml(t("noToc"))}</div>`}
+        </aside>
       </div>
 
       <div class="footer-bar">
@@ -1063,6 +1089,7 @@ function render(): void {
 
   root.querySelectorAll<SVGRectElement>(".line-hit-band").forEach((rect) => {
     rect.addEventListener("click", () => {
+      if (performance.now() - lastPanEndedAt < 160) return;
       const lnNo = Number(rect.dataset.line || "0");
       selectedRegion = null;
       selectedLine = state?.lines.find((l) => l.line_no === lnNo) ?? null;
@@ -1070,6 +1097,8 @@ function render(): void {
       render();
     });
   });
+
+  syncViewportPanState();
 
   const overlaySvg = document.getElementById("overlay-svg") as SVGSVGElement | null;
   const draftRect = document.getElementById("draft-region") as SVGRectElement | null;
@@ -1185,6 +1214,76 @@ function render(): void {
   });
 }
 
+// Persistent drag-to-pan controller when zoomed in (bound once on root)
+root.addEventListener("pointerdown", (e: PointerEvent) => {
+  if (!state) return;
+  const targetEl = e.target as HTMLElement | null;
+  const vp = targetEl?.closest("#viewport") as HTMLElement | null;
+  if (!vp) return;
+  // Never hijack clicks on native viewport scrollbars
+  const rect = vp.getBoundingClientRect();
+  if (e.clientX >= rect.left + vp.clientWidth || e.clientY >= rect.top + vp.clientHeight) return;
+  const isMiddle = e.button === 1;
+  const isPrimaryPan = e.button === 0 && (!boxMode || spacePanHeld) && isViewportPannable(vp);
+  if (!isMiddle && !isPrimaryPan) return;
+  if (isMiddle) e.preventDefault();
+  panSession = {
+    vp,
+    pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
+    startScrollLeft: vp.scrollLeft,
+    startScrollTop: vp.scrollTop,
+    moved: false,
+  };
+});
+
+window.addEventListener("pointermove", (e: PointerEvent) => {
+  if (!panSession || e.pointerId !== panSession.pointerId) return;
+  const dx = e.clientX - panSession.startX;
+  const dy = e.clientY - panSession.startY;
+  if (!panSession.moved && Math.hypot(dx, dy) >= 5) {
+    panSession.moved = true;
+    panSession.vp.classList.add("panning");
+    try {
+      panSession.vp.setPointerCapture(panSession.pointerId);
+    } catch {
+      // Ignore pointer capture errors
+    }
+  }
+  if (panSession.moved) {
+    e.preventDefault();
+    panSession.vp.scrollLeft = panSession.startScrollLeft - dx;
+    panSession.vp.scrollTop = panSession.startScrollTop - dy;
+  }
+});
+
+function endPanSession(e?: PointerEvent): void {
+  if (!panSession) return;
+  if (e && e.pointerId !== panSession.pointerId) return;
+  const { vp, pointerId, moved } = panSession;
+  panSession = null;
+  vp.classList.remove("panning");
+  try {
+    if (vp.hasPointerCapture(pointerId)) vp.releasePointerCapture(pointerId);
+  } catch {
+    // Ignore
+  }
+  if (moved) {
+    lastPanEndedAt = performance.now();
+  }
+}
+
+window.addEventListener("pointerup", endPanSession);
+window.addEventListener("pointercancel", endPanSession);
+window.addEventListener("resize", () => syncViewportPanState());
+window.addEventListener("keyup", (e) => {
+  if (e.code === "Space" && spacePanHeld) {
+    spacePanHeld = false;
+    syncViewportPanState();
+  }
+});
+
 // Persistent Ctrl/Cmd + Wheel smooth cursor-anchored zoom listener (bound once on root)
 root.addEventListener(
   "wheel",
@@ -1275,6 +1374,11 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === "Space" && !spacePanHeld) {
+    spacePanHeld = true;
+    syncViewportPanState();
+    return;
+  }
   if (e.key === "/") {
     e.preventDefault();
     const inp = document.getElementById("search-input") as HTMLInputElement | null;

@@ -7,3 +7,4 @@
         language: auto
         timeoutMs: 90000
         injectPrompt: true
+        autoInstallBackend: true

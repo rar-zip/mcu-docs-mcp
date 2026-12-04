@@ -197,32 +197,49 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
 </html>`
 }
 
-function buildMissingBackendHtml(errorText) {
+function buildMissingBackendHtml(errorText, installState) {
   const safeErr = String(errorText || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
+  const isInstalling = installState && installState.status === 'installing'
+  const logs = installState && Array.isArray(installState.logs) ? installState.logs.join('\n') : ''
+  const safeLogs = logs.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <title>需要安装 mcu-docs-mcp 引擎</title>
+  <title>${isInstalling ? '正在自动安装阅读器引擎...' : '需要安装 mcu-docs-mcp 引擎'}</title>
   <style>
-    body { margin: 0; padding: 32px; font-family: system-ui, -apple-system, "Microsoft YaHei UI", sans-serif; background: #14171f; color: #e5e7eb; line-height: 1.65; }
-    .card { max-width: 640px; margin: 24px auto; padding: 24px; border-radius: 12px; border: 1px solid #2d3446; background: #1b202c; }
-    h2 { margin: 0 0 10px; font-size: 18px; color: #93c5fd; }
-    pre { padding: 12px 14px; border-radius: 8px; background: #0f131a; border: 1px solid #2d3446; overflow-x: auto; font-size: 13px; color: #a7f3d0; }
-    .err { margin-top: 12px; font-size: 12px; color: #fca5a5; white-space: pre-wrap; }
+    body { margin: 0; padding: 28px; font-family: system-ui, -apple-system, "Microsoft YaHei UI", sans-serif; background: #0a0a0b; color: #f4f4f5; line-height: 1.65; }
+    .card { max-width: 620px; margin: 20px auto; padding: 22px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.14); background: #111113; }
+    h2 { margin: 0 0 10px; font-size: 16px; font-weight: 600; color: #ffffff; }
+    p { margin: 0 0 12px; font-size: 13px; color: #a1a1aa; }
+    pre { padding: 11px 13px; border-radius: 7px; background: #09090b; border: 1px solid rgba(255,255,255,0.12); overflow-x: auto; font-size: 12px; color: #e4e4e7; white-space: pre-wrap; word-break: break-word; }
+    .btn { display: inline-block; padding: 7px 14px; border-radius: 7px; border: 1px solid #fafafa; background: #fafafa; color: #09090b; font-size: 13px; font-weight: 600; cursor: pointer; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h2>尚未检测到本机 mcu-docs-mcp Python 引擎</h2>
-    <p>手册高亮阅读器依赖本机 Python 引擎渲染 PDF 页面与行级坐标。请在终端运行下面这条命令安装（装完后刷新即可使用）：</p>
-    <pre>${INSTALL_BACKEND_CMD}</pre>
-    <p style="font-size:13px;color:#9ca3af;">提示：你也可以直接在 DSH 对话框里对 AI 说「帮我运行上面的 pip install 命令安装 mcu-docs-mcp」。</p>
-    <div class="err">${safeErr}</div>
+    <h2>${isInstalling ? '正在后台自动安装 Python 阅读器与硬件引擎...' : '尚未检测到本机 mcu-docs-mcp Python 引擎'}</h2>
+    <p>${isInstalling ? '首次启用会自动下载安装，完成后页面将自动刷新显示 PDF 手册阅读器，请稍候。' : '点击下方按钮自动安装，或在终端运行以下命令：'}</p>
+    ${isInstalling ? `<pre>${safeLogs || '正在拉取依赖...'}</pre>` : `<pre>${INSTALL_BACKEND_CMD}</pre><button class="btn" id="auto-btn">一键自动安装引擎</button>`}
+    ${!isInstalling && safeErr ? `<pre style="margin-top:12px;color:#a1a1aa;">${safeErr}</pre>` : ''}
   </div>
+  <script>
+    const btn = document.getElementById("auto-btn");
+    if (btn) {
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        btn.textContent = "正在启动自动安装...";
+        await fetch("./install-backend", { method: "POST" }).catch(() => {});
+        location.reload();
+      });
+    }
+    if (${JSON.stringify(Boolean(isInstalling))}) {
+      setTimeout(() => location.reload(), 3500);
+    }
+  </script>
 </body>
 </html>`
 }
@@ -231,7 +248,7 @@ function buildMissingBackendHtml(errorText) {
  * Mount same-origin HTTP routes under `/dsh-mcu-docs` on DSH's `webServer` service.
  * Returns a disposer function.
  */
-export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0') {
+export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.0') {
   const defaultLang = config.language === 'en' ? 'en' : 'zh'
 
   return webServer.register({
@@ -253,6 +270,7 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0
         // 1. GET /dsh-mcu-docs/status
         if (method === 'GET' && subPath === '/status') {
           const backend = detectBackend(config)
+          const installState = bridge.getInstallStatus()
           if (!backend.ok) {
             return sendJson(res, 200, {
               ok: false,
@@ -260,10 +278,11 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0
               backendInstalled: false,
               backendError: backend.error,
               installCommand: INSTALL_BACKEND_CMD,
+              installState,
               docs: [],
               svds: [],
               pin_files: [],
-              discovered: { ioc_files: [], uvprojx_files: [], pdf_files: [] },
+              discovered: { ioc_files: [], unique_mcus: [], uvprojx_files: [], pdf_files: [] },
             })
           }
           const wsParam = parsed.searchParams.get('workspace') || undefined
@@ -277,6 +296,7 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0
               backendSource: backend.source,
               backendCommand: backend.command,
               installCommand: INSTALL_BACKEND_CMD,
+              installState,
               viewerSeq: bridge.viewerSeq,
               ...payload,
             })
@@ -287,12 +307,19 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0
               backendInstalled: false,
               backendError: err?.message ?? String(err),
               installCommand: INSTALL_BACKEND_CMD,
+              installState,
               docs: [],
               svds: [],
               pin_files: [],
-              discovered: { ioc_files: [], uvprojx_files: [], pdf_files: [] },
+              discovered: { ioc_files: [], unique_mcus: [], uvprojx_files: [], pdf_files: [] },
             })
           }
+        }
+
+        // 1b. POST /dsh-mcu-docs/install-backend (trigger/retry background Python engine auto-install)
+        if (method === 'POST' && subPath === '/install-backend') {
+          void bridge.autoInstallBackend()
+          return sendJson(res, 202, { ok: true, installState: bridge.getInstallStatus() })
         }
 
         // 2. GET /dsh-mcu-docs/viewer
@@ -307,7 +334,7 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.6.0
             const html = await bridge.readViewerHtml()
             return sendHtml(res, 200, html)
           } catch (err) {
-            return sendHtml(res, 200, buildMissingBackendHtml(err?.message ?? String(err)))
+            return sendHtml(res, 200, buildMissingBackendHtml(err?.message ?? String(err), bridge.getInstallStatus()))
           }
         }
 

@@ -305,6 +305,9 @@ def test_app_copy_to_clipboard_tool_roundtrip(tmp_path: Path) -> None:
         sc = r["result"]["structuredContent"]
         assert sc["length"] == len(sample)
         if sys.platform == "win32":
+            if sc["ok"] is False and "err=5" in str(sc.get("backend", "")):
+                import pytest
+                pytest.skip("Windows desktop session is locked/non-interactive (OpenClipboard ERROR_ACCESS_DENIED)")
             assert sc["ok"] is True
             assert sc["backend"] == "win32"
             assert _read_windows() == sample

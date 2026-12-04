@@ -1013,6 +1013,7 @@ class McpDocsServer:
                     elif low.endswith(".pdf") and len(discovered_pdfs) < 12:
                         discovered_pdfs.append(str(full))
 
+        unique_mcus = list(dict.fromkeys(f["mcu"] for f in discovered_ioc if f.get("mcu")))
         return {
             "version": __version__,
             "workspace": str(ws_path) if ws_path else None,
@@ -1023,6 +1024,7 @@ class McpDocsServer:
             "pin_files": [p.name for p in self.registry.pin_files],
             "discovered": {
                 "ioc_files": discovered_ioc,
+                "unique_mcus": unique_mcus,
                 "uvprojx_files": discovered_uv,
                 "pdf_files": discovered_pdfs,
             },

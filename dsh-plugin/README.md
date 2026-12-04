@@ -2,30 +2,18 @@
 
 > [简体中文说明](./README.zh-CN.md)
 
-Native **DeepSeek Harness (`dsh`)** plugin for STM32 / MCU embedded engineers: adds a prominent **MCU Docs (`MCU 助手`)** workbench directly to DSH's left sidebar (with an embedded high-res line-level PDF highlight viewer, library/chip manager, and instant lookup) while registering 10 deterministic hardware tools for the AI agent.
+Native **DeepSeek Harness (`dsh`)** plugin for STM32 / MCU embedded engineers: monochrome pure-SVG **left-sidebar MCU Workbench**, **native right-sidebar docked PDF highlight viewer** (with right-docked TOC, `Ctrl+Wheel` zoom, and drag-to-pan), automatic background Python engine setup, and 10 strict JSON-Schema hardware tools.
 
-## What You Get Out of the Box
+## Highlights
 
-After enabling the plugin, click **MCU Docs / MCU 助手** in the DSH left sidebar:
-
-1. **🧭 Overview & Guide**: Clear breakdown of all 6 hardware workflows with 1-click copyable prompts.
-2. **📖 Manual Viewer**: Embedded high-res PDF manual viewer with cross-doc search, `Ctrl+Wheel` zoom, drag-and-drop PDF import, and live highlight sync whenever the AI searches a manual in chat.
-3. **📂 Library & Chips**: Import local PDF manuals or folders, inspect indexed manuals, auto-detect `.ioc` MCU parts, and fetch official ST CMSIS-SVD + Pin AF XML files.
-4. **⚡ Quick Lookup**: Instant manual, SVD register / hex address, and GPIO AF queries right inside the panel.
+- **Native Right-Sidebar Docked PDF Viewer (`mcu-viewer`)**: Open the PDF viewer right beside your chat session from the right sidebar (`+`) or via the 1-click **Open in Right Sidebar** button. Syncs live whenever the AI cites a manual.
+- **Monochrome Left-Sidebar MCU Workbench (`MCU Docs` / `MCU 助手`)**: Overview & prompts, full-page viewer, PDF/chip library manager (with deduplicated `.ioc` MCU auto-detection), and instant quick lookup.
+- **Automatic Python Engine Setup**: Detects missing local `mcu-docs-mcp` on activation and installs it automatically in the background via `pip --user` or `uv tool install`.
 
 ## Installation
 
-1. Install **`dsh-mcu-docs`** from DSH's `dsh-market` (or via `dsh plugin add dsh-mcu-docs`).
-2. Install the local Python hardware engine once:
+Install **`dsh-mcu-docs`** from `dsh-market` or run:
 
 ```bash
-pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.0/dsh-mcu-docs-0.7.0.tgz
 ```
-
-Click **Refresh** in the **MCU Docs** sidebar panel and you are ready to go.
-
-## Registered Tools (10)
-
-- `mcu_search_manual` · `mcu_open_manual_viewer` · `mcu_index_pdf_manual`
-- `mcu_lookup_register` · `mcu_lookup_pin_af` · `mcu_calc_peripheral_timing`
-- `mcu_decode_fault_registers` · `mcu_diff_project_configs` · `mcu_audit_project` · `mcu_fetch_stm32_data`

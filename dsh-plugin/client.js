@@ -11,132 +11,319 @@
       const { useState, useEffect, useCallback, useMemo } = React
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.6.0'
+      const PLUGIN_VERSION = '0.7.0'
+      const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
+      const RIGHT_TAB_KIND = 'mcu-viewer'
 
       const LOCALES = {
         zh: {
           'sidebar.label': 'MCU 助手',
-          'header.title': 'MCU 芯片手册与硬件审计助手',
-          'header.subtitle': '本地 PDF 行级高亮阅读器 · CMSIS-SVD 寄存器解析 · 硬件时序计算 · CubeMX/Keil 工程审查',
-          'tab.overview': '🧭 功能与用法',
-          'tab.viewer': '📖 手册阅读器',
-          'tab.library': '📂 资料库与芯片',
-          'tab.quick': '⚡ 实时快查',
+          'right.tabTitle': 'MCU 手册阅读器',
+          'right.guideTitle': 'MCU 手册阅读器',
+          'right.guideDesc': '对话右侧同步高亮原厂 PDF 手册（支持放大拖拽平移）',
+          'header.title': 'MCU 芯片手册与硬件审计',
+          'header.subtitle': '原厂 PDF 行级高亮阅读器 · CMSIS-SVD 寄存器解析 · 硬件时序计算 · CubeMX / Keil 审计',
+          'tab.overview': '功能与用法',
+          'tab.viewer': '手册阅读器',
+          'tab.library': '资料库与芯片',
+          'tab.quick': '实时快查',
           'btn.refresh': '刷新状态',
           'btn.copied': '已复制',
-          'btn.copyPrompt': '复制提问示例',
-          'btn.openViewer': '打开阅读器',
-          'btn.openWindow': '新窗口打开',
-          'btn.import': '导入并建索引',
+          'btn.copyPrompt': '复制示例',
+          'btn.openRight': '右侧栏打开阅读器',
+          'btn.openViewer': '整页阅读器',
+          'btn.openWindow': '新窗口',
+          'btn.import': '导入索引',
           'btn.rescan': '重扫工作区',
-          'btn.fetchPart': '拉取官方 SVD & 引脚库',
-          'btn.search': '立即查询',
+          'btn.fetchPart': '拉取官方数据',
+          'btn.search': '查询',
+          'btn.autoInstall': '自动安装引擎',
           'status.ready': 'Python 引擎已就绪',
-          'status.missing': '需安装 Python 引擎',
+          'status.installing': '正在后台自动安装 Python 引擎...',
+          'status.missing': '未安装 Python 引擎',
           'status.loading': '正在检测本地引擎...',
         },
         en: {
           'sidebar.label': 'MCU Docs',
+          'right.tabTitle': 'MCU Manual Viewer',
+          'right.guideTitle': 'MCU Manual Viewer',
+          'right.guideDesc': 'Side-by-side PDF manual viewer synced with AI citations (Ctrl+Wheel & drag-to-pan)',
           'header.title': 'MCU Docs & Hardware Auditor',
-          'header.subtitle': 'Line-level PDF manual viewer · CMSIS-SVD & HardFault decoder · Timing calculators · CubeMX/Keil audit',
-          'tab.overview': '🧭 Overview & Guide',
-          'tab.viewer': '📖 Manual Viewer',
-          'tab.library': '📂 Library & Chips',
-          'tab.quick': '⚡ Quick Lookup',
+          'header.subtitle': 'Line-level PDF manual viewer · CMSIS-SVD & HardFault decoder · Timing calculators · CubeMX / Keil audit',
+          'tab.overview': 'Overview',
+          'tab.viewer': 'Manual Viewer',
+          'tab.library': 'Library & Chips',
+          'tab.quick': 'Quick Lookup',
           'btn.refresh': 'Refresh',
           'btn.copied': 'Copied',
           'btn.copyPrompt': 'Copy Prompt',
-          'btn.openViewer': 'Open Viewer',
-          'btn.openWindow': 'Open in Window',
+          'btn.openRight': 'Open in Right Sidebar',
+          'btn.openViewer': 'Full Viewer',
+          'btn.openWindow': 'New Window',
           'btn.import': 'Import & Index',
-          'btn.rescan': 'Rescan Workspace',
-          'btn.fetchPart': 'Fetch Official SVD & Pins',
+          'btn.rescan': 'Rescan',
+          'btn.fetchPart': 'Fetch Official Data',
           'btn.search': 'Search',
+          'btn.autoInstall': 'Auto-Install Engine',
           'status.ready': 'Python Engine Ready',
+          'status.installing': 'Auto-installing Python engine...',
           'status.missing': 'Python Engine Missing',
           'status.loading': 'Checking local engine...',
         },
       }
 
+      // Crisp 1.5px stroke monochrome SVG icon set (zero emojis)
+      function VectorIcon({ name, size = 15, className }) {
+        const props = {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.65,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+          className,
+          style: { flexShrink: 0, display: 'inline-block', verticalAlign: 'middle' },
+        }
+        switch (name) {
+          case 'chip':
+            return h('svg', props,
+              h('rect', { x: 6, y: 6, width: 12, height: 12, rx: 2 }),
+              h('rect', { x: 9.5, y: 9.5, width: 5, height: 5, rx: 0.6 }),
+              h('path', { d: 'M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4' }),
+            )
+          case 'compass':
+            return h('svg', props,
+              h('circle', { cx: 12, cy: 12, r: 9 }),
+              h('polygon', { points: '15.8 8.2 13.7 13.7 8.2 15.8 10.3 10.3 15.8 8.2' }),
+            )
+          case 'book':
+            return h('svg', props,
+              h('path', { d: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 1 4 18.5z' }),
+              h('path', { d: 'M4 18.5A2.5 2.5 0 0 1 6.5 16H20' }),
+              h('path', { d: 'M8.5 7.5h7M8.5 11h5' }),
+            )
+          case 'folder':
+            return h('svg', props,
+              h('path', { d: 'M3 7a2 2 0 0 1 2-2h4.2l2 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }),
+            )
+          case 'zap':
+            return h('svg', props,
+              h('polygon', { points: '13 2 4 14 11.5 14 11 22 20 10 12.5 10 13 2' }),
+            )
+          case 'calc':
+            return h('svg', props,
+              h('rect', { x: 4, y: 3, width: 16, height: 18, rx: 2 }),
+              h('path', { d: 'M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01' }),
+            )
+          case 'search':
+            return h('svg', props,
+              h('circle', { cx: 11, cy: 11, r: 7 }),
+              h('path', { d: 'm20 20-3.8-3.8' }),
+            )
+          case 'alert':
+            return h('svg', props,
+              h('path', { d: 'M10.3 3.9 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z' }),
+              h('path', { d: 'M12 9v4M12 16.8h.01' }),
+            )
+          case 'shield':
+            return h('svg', props,
+              h('path', { d: 'M12 3 4.5 6.2v5.4c0 4.8 3.2 8.2 7.5 9.4 4.3-1.2 7.5-4.6 7.5-9.4V6.2z' }),
+              h('path', { d: 'm9.2 12.2 1.9 1.9 3.8-4.1' }),
+            )
+          case 'pin':
+            return h('svg', props,
+              h('path', { d: 'M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6z' }),
+              h('path', { d: 'M12 14v7' }),
+            )
+          case 'refresh':
+            return h('svg', props,
+              h('path', { d: 'M20 11a8 8 0 1 0 2 5.3' }),
+              h('path', { d: 'M20 4v7h-7' }),
+            )
+          case 'copy':
+            return h('svg', props,
+              h('rect', { x: 9, y: 9, width: 11, height: 11, rx: 2 }),
+              h('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }),
+            )
+          case 'check':
+            return h('svg', props,
+              h('path', { d: 'm5 12.5 4.5 4.5L19 7.5' }),
+            )
+          case 'panelRight':
+            return h('svg', props,
+              h('rect', { x: 3, y: 4, width: 18, height: 16, rx: 2 }),
+              h('path', { d: 'M14.5 4v16' }),
+            )
+          case 'external':
+            return h('svg', props,
+              h('path', { d: 'M14 4h6v6' }),
+              h('path', { d: 'M10 14 20 4' }),
+              h('path', { d: 'M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6' }),
+            )
+          case 'download':
+            return h('svg', props,
+              h('path', { d: 'M12 3v12' }),
+              h('path', { d: 'm7.5 10.5 4.5 4.5 4.5-4.5' }),
+              h('path', { d: 'M4 19h16' }),
+            )
+          case 'upload':
+            return h('svg', props,
+              h('path', { d: 'M12 15V3' }),
+              h('path', { d: 'm7.5 7.5 4.5-4.5 4.5 4.5' }),
+              h('path', { d: 'M4 19h16' }),
+            )
+          case 'terminal':
+            return h('svg', props,
+              h('path', { d: 'm5 7 5 5-5 5' }),
+              h('path', { d: 'M12 17h7' }),
+            )
+          case 'arrowRight':
+            return h('svg', props,
+              h('path', { d: 'M5 12h14' }),
+              h('path', { d: 'm13 6 6 6-6 6' }),
+            )
+          default:
+            return h('svg', props, h('circle', { cx: 12, cy: 12, r: 8 }))
+        }
+      }
+
+      function McuChipIcon({ size = 18 } = {}) {
+        return h(VectorIcon, { name: 'chip', size })
+      }
+
       const FEATURE_CARDS = [
         {
-          icon: '📖',
+          icon: 'book',
           title: 'PDF 芯片手册行级定位与高亮',
-          tag: 'search_manual / open_manual_viewer',
-          desc: '支持中英文 Reference Manual、Datasheet、Errata 勘误表全库检索，输出精确到 [DocID §章节, P.页码, L.行号] 的可核对引用，并自动同步高亮到本页「手册阅读器」。',
-          prompt: '帮我查一下手册里 TIMx_BDTR 的 DTG 死区配置说明，列出原文页码和行号并打开手册阅读器高亮定位。',
+          tag: 'search_manual · open_manual_viewer',
+          desc: '中英文 Reference Manual、Datasheet、Errata 全库检索，输出精确到 [DocID §章节, P.页码, L.行号] 的引用，并实时同步到右侧栏或整页 PDF 阅读器。',
+          prompt: '帮我查一下手册里 TIMx_BDTR 的 DTG 死区配置说明，列出原文页码和行号并同步打开阅读器高亮定位。',
         },
         {
-          icon: '🧮',
+          icon: 'calc',
           title: '死区 / PWM / UART / CAN / FDCAN 确定性计算',
           tag: 'calc_peripheral_timing',
-          desc: '内置芯片级公式引擎，杜绝 AI 心算出错：支持 TIMx_BDTR.DTG[7:0] 4 段非线性死区、PWM PSC/ARR/CCR、串口 BRR、bxCAN CAN_BTR 与 FDCAN NBTP/DBTP。',
-          prompt: 'STM32 TIM1 时钟 168MHz、CKD=1，请精确计算 500ns 死区对应的 DTG[7:0] 寄存器值，以及 20kHz 35% 占空比的 PWM 参数。',
+          desc: '内置芯片级数学公式求解器，杜绝人工与模型心算偏差：支持 TIMx_BDTR.DTG[7:0] 四段非线性死区、PWM PSC/ARR/CCR、串口 BRR 与 CAN/FDCAN 位时序。',
+          prompt: 'STM32 TIM1 时钟 168MHz、CKD=1，请精确计算 500ns 死区对应的 DTG[7:0] 寄存器值，以及 20kHz 35% 占空比 PWM 参数。',
         },
         {
-          icon: '🔍',
+          icon: 'search',
           title: 'CMSIS-SVD 寄存器与十六进制地址反查',
           tag: 'lookup_register',
-          desc: '按寄存器名（TIM1_BDTR）或 32 位地址（0x40010044）瞬时查出基址、偏移和位域，并能把调试器读出的 32 位十六进制值逐位解码。',
-          prompt: '帮我反查 0x40010044 对应的外设寄存器定义，并把实测寄存器值 0x00008C22 逐位解码。',
+          desc: '按寄存器名（TIM1_BDTR）或 32 位地址（0x40010044）瞬时反查基址、偏移和位域，并逐位解码调试器读出的 32 位十六进制值。',
+          prompt: '帮我反查 0x40010044 对应的外设寄存器定义，并把实测值 0x00008C22 逐位解码。',
         },
         {
-          icon: '🚨',
-          title: 'Cortex-M HardFault 死机一键诊断',
+          icon: 'alert',
+          title: 'Cortex-M HardFault 死机诊断',
           tag: 'decode_fault_registers',
-          desc: '贴入调试器看到的 CFSR / HFSR / BFAR / MMFAR 快照，自动解码具体故障位、结合 SVD 定位触发总线异常的外设地址，并给出排查清单。',
-          prompt: '板子进 HardFault 了，CFSR=0x00008200, HFSR=0x40000000, BFAR=0x40010044，帮我诊断具体死机原因。',
+          desc: '贴入调试器捕获的 CFSR / HFSR / BFAR / MMFAR 寄存器快照，自动解码具体异常标志位，联动 SVD 定位触发故障的外设寄存器。',
+          prompt: '板子进 HardFault 了，CFSR=0x00008200, HFSR=0x40000000, BFAR=0x40010044，帮我诊断具体死机根因。',
         },
         {
-          icon: '🩺',
+          icon: 'shield',
           title: 'CubeMX .ioc & Keil .uvprojx 工程审查与 Diff',
-          tag: 'audit_project / diff_project_configs',
-          desc: '交叉核对时钟树超频（F0..H7/U5）、互补 PWM 无死区直通炸管风险、CAN 采样点偏差、引脚复用冲突、已知硅片勘误以及改前/改后工程变更。',
-          prompt: '请帮我全面审查当前工程里的 CubeMX .ioc 和 Keil .uvprojx 配置，列出所有严重硬件隐患和对应的手册/勘误引用。',
+          tag: 'audit_project · diff_project_configs',
+          desc: '交叉核对 F0..H7/U5 总线超频、互补 PWM 零死区直通炸管风险、CAN 采样点漂移、引脚复用冲突、硅片勘误表及改前/改后工程变更。',
+          prompt: '请帮我全面审查当前工程里的 CubeMX .ioc 和 Keil .uvprojx 配置，列出所有严重硬件隐患和对应的手册勘误引用。',
         },
         {
-          icon: '📌',
-          title: '引脚复用 AF 查询 & ST 官方芯片数据拉取',
-          tag: 'lookup_pin_af / fetch_stm32_data',
-          desc: '核对引脚（PA9）或外设信号（TIM1_CH1N）合法 AF 编号；输入任意 STM32 型号即可一键拉取官方 STM32_open_pin_data XML 与 CMSIS-SVD。',
-          prompt: '帮我查一下 TIM1_CH1N 可以复用到哪些 GPIO 引脚、对应 AF 编号是多少；如果缺 STM32G474 数据先帮我拉取。',
+          icon: 'pin',
+          title: '引脚复用 AF 查询 & 官方芯片库拉取',
+          tag: 'lookup_pin_af · fetch_stm32_data',
+          desc: '核对引脚（PA9）或外设信号（TIM1_CH1N）合法 AF 编号；输入任意 STM32 型号自动拉取官方 STM32_open_pin_data XML 与 CMSIS-SVD。',
+          prompt: '帮我查一下 TIM1_CH1N 可以复用到哪些 GPIO 引脚、对应 AF 编号是多少；如果缺少 STM32G474 数据先帮我拉取。',
         },
       ]
 
+      // Pure Swiss/Linear Monochrome Minimalist stylesheet (zero neon/emoji noise, guaranteed high contrast in both light & dark modes)
       const STYLE_TEXT = `
-.mcud-page {
-  --mcud-line: var(--dsw-alias-border-l1, rgba(127, 127, 127, 0.24));
-  --mcud-bg: var(--dsw-alias-bg-layer-1, transparent);
-  --mcud-bg-2: var(--dsw-alias-bg-layer-2, rgba(127, 127, 127, 0.08));
-  --mcud-fg: var(--dsw-alias-label-primary, currentColor);
-  --mcud-mute: var(--dsw-alias-label-secondary, rgba(127, 127, 127, 0.82));
-  --mcud-accent: var(--dsw-alias-brand-primary, #4d6bfe);
-  --mcud-ok: var(--dsw-alias-state-success-primary, #1f9d55);
-  --mcud-warn: var(--dsw-alias-state-warn-primary, #d97706);
-  --mcud-bad: var(--dsw-alias-state-error-primary, #dc2626);
+.mcud-page,
+.mcud-right-pane {
+  --mcud-canvas: #ffffff;
+  --mcud-surface: #fafafa;
+  --mcud-subtle: #f4f4f5;
+  --mcud-hover: #e4e4e7;
+  --mcud-line: rgba(9, 9, 11, 0.12);
+  --mcud-line-strong: rgba(9, 9, 11, 0.28);
+  --mcud-fg: #09090b;
+  --mcud-mute: #52525b;
+  --mcud-faint: #71717a;
+  --mcud-inv-bg: #09090b;
+  --mcud-inv-fg: #ffffff;
+  --mcud-ok: #16a34a;
+  --mcud-warn: #ca8a04;
+  --mcud-bad: #dc2626;
   box-sizing: border-box;
   width: 100%;
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
+  background: var(--mcud-canvas);
   color: var(--mcud-fg);
   font: inherit;
-  font-size: var(--dsh-content-font-size, 14px);
+  font-size: var(--dsh-content-font-size, 13.5px);
   line-height: 1.55;
   overflow: hidden;
+  -webkit-font-smoothing: antialiased;
 }
-.mcud-page *, .mcud-page *::before, .mcud-page *::after { box-sizing: border-box; }
+body[data-ds-dark-theme] .mcud-page,
+body[data-ds-dark-theme] .mcud-right-pane,
+.mcud-page[data-theme="dark"],
+.mcud-right-pane[data-theme="dark"] {
+  --mcud-canvas: #09090b;
+  --mcud-surface: #111113;
+  --mcud-subtle: #18181b;
+  --mcud-hover: #27272a;
+  --mcud-line: rgba(255, 255, 255, 0.11);
+  --mcud-line-strong: rgba(255, 255, 255, 0.26);
+  --mcud-fg: #fafafa;
+  --mcud-mute: #a1a1aa;
+  --mcud-faint: #71717a;
+  --mcud-inv-bg: #fafafa;
+  --mcud-inv-fg: #09090b;
+  --mcud-ok: #22c55e;
+  --mcud-warn: #eab308;
+  --mcud-bad: #f87171;
+}
+@media (prefers-color-scheme: dark) {
+  body:not([data-ds-light-theme]) .mcud-page:not([data-theme="light"]),
+  body:not([data-ds-light-theme]) .mcud-right-pane:not([data-theme="light"]) {
+    --mcud-canvas: #09090b;
+    --mcud-surface: #111113;
+    --mcud-subtle: #18181b;
+    --mcud-hover: #27272a;
+    --mcud-line: rgba(255, 255, 255, 0.11);
+    --mcud-line-strong: rgba(255, 255, 255, 0.26);
+    --mcud-fg: #fafafa;
+    --mcud-mute: #a1a1aa;
+    --mcud-faint: #71717a;
+    --mcud-inv-bg: #fafafa;
+    --mcud-inv-fg: #09090b;
+    --mcud-ok: #22c55e;
+    --mcud-warn: #eab308;
+    --mcud-bad: #f87171;
+  }
+}
+.mcud-page *, .mcud-page *::before, .mcud-page *::after,
+.mcud-right-pane *, .mcud-right-pane *::before, .mcud-right-pane *::after {
+  box-sizing: border-box;
+}
 .mcud-top {
   flex: none;
-  padding: 18px clamp(14px, 2.8%, 28px) 0;
+  padding: 20px clamp(16px, 3%, 32px) 0;
   border-bottom: 1px solid var(--mcud-line);
+  background: var(--mcud-canvas);
 }
 .mcud-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 14px;
   flex-wrap: wrap;
 }
 .mcud-head-left {
@@ -146,12 +333,12 @@
   min-width: 0;
 }
 .mcud-logo {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  border: 1px solid var(--mcud-line);
-  background: color-mix(in srgb, var(--mcud-accent) 14%, var(--mcud-bg-2));
-  color: var(--mcud-accent);
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--mcud-line-strong);
+  background: var(--mcud-surface);
+  color: var(--mcud-fg);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -159,59 +346,73 @@
 }
 .mcud-head h1 {
   margin: 0;
-  font-size: 1.24em;
-  font-weight: 650;
+  font-size: 1.18em;
+  font-weight: 600;
+  letter-spacing: -0.015em;
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
 .mcud-ver {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.72em;
   font-weight: 500;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: 4px;
   border: 1px solid var(--mcud-line);
   color: var(--mcud-mute);
 }
 .mcud-sub {
   margin: 2px 0 0;
-  font-size: 0.85em;
+  font-size: 0.84em;
   color: var(--mcud-mute);
 }
 .mcud-strip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 16px;
-  margin-top: 12px;
-  font-size: 0.84em;
-  color: var(--mcud-mute);
+  gap: 6px 10px;
+  margin-top: 14px;
+  font-size: 0.82em;
 }
 .mcud-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 9px;
-  border-radius: 999px;
+  padding: 3px 9px;
+  border-radius: 5px;
   border: 1px solid var(--mcud-line);
-  background: var(--mcud-bg-2);
+  background: var(--mcud-surface);
+  color: var(--mcud-mute);
+}
+.mcud-pill strong {
   color: var(--mcud-fg);
+  font-weight: 550;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .mcud-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--mcud-mute);
+  background: var(--mcud-faint);
   flex: none;
 }
 .mcud-dot.ok { background: var(--mcud-ok); }
 .mcud-dot.warn { background: var(--mcud-warn); }
 .mcud-dot.bad { background: var(--mcud-bad); }
+.mcud-dot.pulse {
+  background: var(--mcud-fg);
+  animation: mcud-blink 1.2s ease-in-out infinite;
+}
+@keyframes mcud-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
 .mcud-tabs {
   display: flex;
   gap: 4px;
-  margin-top: 12px;
+  margin-top: 14px;
   overflow-x: auto;
 }
 .mcud-tabs button {
@@ -220,76 +421,128 @@
   background: transparent;
   color: var(--mcud-mute);
   font: inherit;
-  font-size: 0.96em;
-  padding: 9px 14px;
-  border-bottom: 2px solid transparent;
+  font-size: 0.92em;
+  padding: 9px 12px;
+  border-bottom: 1.5px solid transparent;
   margin-bottom: -1px;
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: color 0.14s ease;
 }
 .mcud-tabs button:hover { color: var(--mcud-fg); }
 .mcud-tabs button[aria-selected="true"] {
   color: var(--mcud-fg);
-  border-bottom-color: var(--mcud-accent);
+  border-bottom-color: var(--mcud-fg);
   font-weight: 600;
 }
 .mcud-body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 18px clamp(14px, 2.8%, 28px) 28px;
+  padding: 20px clamp(16px, 3%, 32px) 32px;
 }
 .mcud-body.viewer-mode {
-  padding: 10px clamp(10px, 1.8%, 18px) 14px;
+  padding: 10px 14px 14px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .mcud-alert {
-  border: 1px solid color-mix(in srgb, var(--mcud-warn) 45%, var(--mcud-line));
-  background: color-mix(in srgb, var(--mcud-warn) 10%, transparent);
-  border-radius: 10px;
+  border: 1px solid var(--mcud-line-strong);
+  background: var(--mcud-surface);
+  border-radius: 8px;
   padding: 14px 16px;
   margin-bottom: 16px;
 }
-.mcud-alert h3 { margin: 0 0 6px; font-size: 0.98em; color: var(--mcud-warn); }
-.mcud-alert p { margin: 0 0 8px; font-size: 0.88em; }
+.mcud-alert-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.mcud-alert h3 {
+  margin: 0;
+  font-size: 0.95em;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--mcud-fg);
+}
+.mcud-alert p {
+  margin: 0 0 10px;
+  font-size: 0.85em;
+  color: var(--mcud-mute);
+}
 .mcud-code {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 8px 12px;
-  border-radius: 8px;
+  padding: 8px 11px;
+  border-radius: 6px;
   border: 1px solid var(--mcud-line);
-  background: var(--mcud-bg-2);
+  background: var(--mcud-canvas);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.86em;
+  font-size: 0.84em;
   overflow-x: auto;
 }
 .mcud-hero {
   border: 1px solid var(--mcud-line);
-  border-radius: 12px;
+  border-radius: 8px;
   padding: 16px 18px;
-  background: var(--mcud-bg-2);
+  background: var(--mcud-surface);
   margin-bottom: 16px;
 }
-.mcud-hero h2 { margin: 0 0 6px; font-size: 1.05em; font-weight: 650; }
-.mcud-hero p { margin: 0; font-size: 0.9em; color: var(--mcud-mute); }
+.mcud-hero-kicker {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74em;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mcud-faint);
+  margin-bottom: 4px;
+}
+.mcud-hero h2 {
+  margin: 0 0 6px;
+  font-size: 1.02em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.mcud-hero p {
+  margin: 0;
+  font-size: 0.87em;
+  color: var(--mcud-mute);
+}
 .mcud-steps {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 14px;
 }
 .mcud-step {
   border: 1px solid var(--mcud-line);
-  border-radius: 9px;
-  padding: 10px 12px;
-  background: var(--mcud-bg);
-  font-size: 0.86em;
+  border-radius: 6px;
+  padding: 11px 13px;
+  background: var(--mcud-canvas);
+  font-size: 0.84em;
 }
-.mcud-step strong { display: block; margin-bottom: 3px; color: var(--mcud-fg); }
+.mcud-step-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78em;
+  color: var(--mcud-faint);
+  margin-bottom: 3px;
+}
+.mcud-step strong {
+  display: block;
+  margin-bottom: 4px;
+  font-weight: 600;
+  color: var(--mcud-fg);
+}
 .mcud-step span { color: var(--mcud-mute); }
 .mcud-grid {
   display: grid;
@@ -298,45 +551,65 @@
 }
 .mcud-card {
   border: 1px solid var(--mcud-line);
-  border-radius: 11px;
-  padding: 14px 16px;
-  background: var(--mcud-bg);
+  border-radius: 8px;
+  padding: 15px 16px;
+  background: var(--mcud-surface);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: border-color 0.14s ease;
 }
+.mcud-card:hover { border-color: var(--mcud-line-strong); }
 .mcud-card-h {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+}
+.mcud-card-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid var(--mcud-line);
+  background: var(--mcud-canvas);
+  color: var(--mcud-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
 }
 .mcud-card-h h3 {
   margin: 0;
-  font-size: 0.98em;
-  font-weight: 620;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  font-size: 0.94em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 .mcud-tag {
-  font-family: ui-monospace, Menlo, Consolas, monospace;
-  font-size: 0.75em;
-  color: var(--mcud-mute);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74em;
+  color: var(--mcud-faint);
 }
 .mcud-card p {
   margin: 0;
-  font-size: 0.87em;
+  font-size: 0.85em;
   color: var(--mcud-mute);
   flex: 1;
 }
 .mcud-prompt {
   padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px dashed var(--mcud-line);
-  background: var(--mcud-bg-2);
-  font-size: 0.84em;
+  border-radius: 6px;
+  border: 1px solid var(--mcud-line);
+  background: var(--mcud-canvas);
+  font-size: 0.82em;
   color: var(--mcud-fg);
+}
+.mcud-prompt-lbl {
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8em;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--mcud-faint);
+  margin-bottom: 3px;
 }
 .mcud-row {
   display: flex;
@@ -346,58 +619,80 @@
 }
 .mcud-btn {
   appearance: none;
-  border: 1px solid var(--mcud-line);
-  background: var(--mcud-bg-2);
+  border: 1px solid var(--mcud-line-strong);
+  background: var(--mcud-surface);
   color: var(--mcud-fg);
   font: inherit;
-  font-size: 0.86em;
+  font-size: 0.84em;
   font-weight: 500;
-  padding: 6px 12px;
-  border-radius: 8px;
+  padding: 6px 11px;
+  border-radius: 6px;
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  transition: background 0.12s ease, opacity 0.12s ease, border-color 0.12s ease;
 }
 .mcud-btn:hover:not(:disabled) {
-  border-color: var(--mcud-accent);
-  color: var(--mcud-accent);
+  background: var(--mcud-hover);
+  border-color: var(--mcud-fg);
 }
 .mcud-btn.primary {
-  background: var(--mcud-accent);
-  border-color: var(--mcud-accent);
-  color: #fff;
+  background: var(--mcud-inv-bg);
+  border-color: var(--mcud-inv-bg);
+  color: var(--mcud-inv-fg);
+  font-weight: 600;
 }
-.mcud-btn.primary:hover:not(:disabled) { opacity: 0.9; color: #fff; }
-.mcud-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.mcud-btn.primary:hover:not(:disabled) {
+  opacity: 0.86;
+  background: var(--mcud-inv-bg);
+  color: var(--mcud-inv-fg);
+}
+.mcud-btn.sm {
+  padding: 4px 9px;
+  font-size: 0.8em;
+}
+.mcud-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .mcud-input {
   flex: 1;
   min-width: 220px;
   padding: 7px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--mcud-line);
-  background: var(--mcud-bg);
+  border-radius: 6px;
+  border: 1px solid var(--mcud-line-strong);
+  background: var(--mcud-canvas);
   color: var(--mcud-fg);
   font: inherit;
-  font-size: 0.88em;
+  font-size: 0.86em;
 }
 .mcud-input:focus {
   outline: none;
-  border-color: var(--mcud-accent);
+  border-color: var(--mcud-fg);
 }
 .mcud-sec {
   border: 1px solid var(--mcud-line);
-  border-radius: 11px;
+  border-radius: 8px;
   padding: 16px;
-  background: var(--mcud-bg);
+  background: var(--mcud-surface);
   margin-bottom: 14px;
 }
-.mcud-sec h3 { margin: 0 0 8px; font-size: 1em; font-weight: 620; }
-.mcud-sec .hint { margin: 0 0 12px; font-size: 0.85em; color: var(--mcud-mute); }
+.mcud-sec h3 {
+  margin: 0 0 6px;
+  font-size: 0.96em;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.mcud-sec .hint { margin: 0 0 12px; font-size: 0.84em; color: var(--mcud-mute); }
 .mcud-list {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--mcud-line);
-  border-radius: 9px;
+  border-radius: 6px;
   overflow: hidden;
+  background: var(--mcud-canvas);
 }
 .mcud-item {
   display: flex;
@@ -409,20 +704,25 @@
   flex-wrap: wrap;
 }
 .mcud-item:last-child { border-bottom: 0; }
-.mcud-item-title { font-weight: 600; font-size: 0.92em; }
-.mcud-item-meta { font-size: 0.8em; color: var(--mcud-mute); font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+.mcud-item-title { font-weight: 600; font-size: 0.9em; }
+.mcud-item-meta {
+  font-size: 0.78em;
+  color: var(--mcud-mute);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
 .mcud-msg {
   margin-top: 10px;
   padding: 8px 11px;
-  border-radius: 8px;
-  font-size: 0.85em;
-  background: var(--mcud-bg-2);
-  border: 1px solid var(--mcud-line);
+  border-radius: 6px;
+  font-size: 0.84em;
+  background: var(--mcud-canvas);
+  border: 1px solid var(--mcud-line-strong);
   white-space: pre-wrap;
   word-break: break-word;
 }
-.mcud-msg.ok { border-color: color-mix(in srgb, var(--mcud-ok) 45%, var(--mcud-line)); color: var(--mcud-ok); }
-.mcud-msg.bad { border-color: color-mix(in srgb, var(--mcud-bad) 45%, var(--mcud-line)); color: var(--mcud-bad); }
+.mcud-msg.ok { border-left: 3px solid var(--mcud-ok); }
+.mcud-msg.bad { border-left: 3px solid var(--mcud-bad); }
 .mcud-viewer-bar {
   flex: none;
   display: flex;
@@ -431,7 +731,7 @@
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 8px;
-  font-size: 0.84em;
+  font-size: 0.82em;
   color: var(--mcud-mute);
 }
 .mcud-viewer-frame {
@@ -439,17 +739,75 @@
   width: 100%;
   min-height: 420px;
   border: 1px solid var(--mcud-line);
-  border-radius: 10px;
-  background: #111827;
+  border-radius: 8px;
+  background: var(--mcud-canvas);
+}
+.mcud-right-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--mcud-line);
+  background: var(--mcud-surface);
+  font-size: 0.82em;
+}
+.mcud-right-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--mcud-fg);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcud-right-frame {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--mcud-canvas);
+}
+.mcud-seg {
+  display: inline-flex;
+  border: 1px solid var(--mcud-line-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--mcud-canvas);
+}
+.mcud-seg button {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--mcud-line);
+  background: transparent;
+  color: var(--mcud-mute);
+  font: inherit;
+  font-size: 0.83em;
+  font-weight: 500;
+  padding: 6px 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mcud-seg button:last-child { border-right: 0; }
+.mcud-seg button:hover { color: var(--mcud-fg); }
+.mcud-seg button[aria-pressed="true"] {
+  background: var(--mcud-inv-bg);
+  color: var(--mcud-inv-fg);
+  font-weight: 600;
 }
 .mcud-pre {
   margin: 12px 0 0;
   padding: 12px 14px;
-  border-radius: 9px;
+  border-radius: 6px;
   border: 1px solid var(--mcud-line);
-  background: var(--mcud-bg-2);
-  font-family: ui-monospace, Menlo, Consolas, monospace;
-  font-size: 0.84em;
+  background: var(--mcud-canvas);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.83em;
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 440px;
@@ -509,27 +867,147 @@
         }
       }
 
-      function McuChipIcon({ size = 18 } = {}) {
-        return h(
-          'svg',
-          {
-            width: size,
-            height: size,
-            viewBox: '0 0 24 24',
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 1.75,
-            strokeLinecap: 'round',
-            strokeLinejoin: 'round',
-            'aria-hidden': true,
-          },
-          h('rect', { x: 6, y: 6, width: 12, height: 12, rx: 2 }),
-          h('rect', { x: 9.5, y: 9.5, width: 5, height: 5, rx: 0.8 }),
-          h('path', { d: 'M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4' }),
-        )
+      function detectDarkMode() {
+        if (typeof document === 'undefined') return true
+        if (document.body && document.body.hasAttribute('data-ds-dark-theme')) return true
+        if (document.body && document.body.hasAttribute('data-ds-light-theme')) return false
+        return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)
       }
 
       let activeTranslate = (k) => LOCALES.zh[k] || k
+      const hostServices = { sidebarRight: null, layout: null }
+      const hostServiceListeners = new Set()
+      function notifyHostServices() {
+        for (const fn of hostServiceListeners) {
+          try { fn() } catch {}
+        }
+      }
+      function useHostServices() {
+        const [, setTick] = useState(0)
+        useEffect(() => {
+          const onChange = () => setTick((n) => n + 1)
+          hostServiceListeners.add(onChange)
+          return () => hostServiceListeners.delete(onChange)
+        }, [])
+        return hostServices
+      }
+      function useDarkMode() {
+        const [dark, setDark] = useState(() => detectDarkMode())
+        useEffect(() => {
+          if (typeof MutationObserver === 'undefined' || !document.body) return
+          const obs = new MutationObserver(() => setDark(detectDarkMode()))
+          obs.observe(document.body, { attributes: true, attributeFilter: ['data-ds-dark-theme', 'data-ds-light-theme'] })
+          return () => obs.disconnect()
+        }, [])
+        return dark
+      }
+
+      function openInRightSidebar() {
+        const sr = hostServices.sidebarRight
+        const layout = hostServices.layout
+        if (!sr || typeof sr.openTab !== 'function') return false
+        try {
+          const mounted = sr.mounted && typeof sr.mounted.getSnapshot === 'function' ? sr.mounted.getSnapshot() : null
+          if (mounted) {
+            sr.openTab(RIGHT_TAB_KIND)
+            return true
+          }
+          if (layout && typeof layout.selectPanel === 'function') {
+            let done = false
+            let unsub = null
+            const tryOpen = () => {
+              if (done) return
+              try {
+                const nowMounted = sr.mounted && typeof sr.mounted.getSnapshot === 'function' ? sr.mounted.getSnapshot() : null
+                if (nowMounted) {
+                  done = true
+                  if (typeof unsub === 'function') unsub()
+                  sr.openTab(RIGHT_TAB_KIND)
+                }
+              } catch {}
+            }
+            if (sr.mounted && typeof sr.mounted.subscribe === 'function') {
+              unsub = sr.mounted.subscribe(tryOpen)
+            }
+            layout.selectPanel(null)
+            tryOpen()
+            setTimeout(() => {
+              tryOpen()
+              if (!done && typeof unsub === 'function') unsub()
+              done = true
+            }, 1200)
+            return true
+          }
+        } catch {}
+        return false
+      }
+
+      function openWorkbenchMainPanel() {
+        const layout = hostServices.layout
+        if (layout && typeof layout.selectPanel === 'function') {
+          try {
+            layout.selectPanel('dsh-mcu-docs')
+            return true
+          } catch {}
+        }
+        return false
+      }
+
+      // Right-sidebar docked PDF manual viewer (alongside chat, Antigravity-style)
+      function RightSidebarViewerBody() {
+        const t = activeTranslate
+        const [reloadKey, setReloadKey] = useState(0)
+        const isDark = useDarkMode()
+        const viewerUrl = useMemo(() => {
+          const base = apiUrl('/dsh-mcu-docs/viewer')
+          const sep = base.includes('?') ? '&' : '?'
+          return `${base}${sep}lang=zh&theme=${isDark ? 'dark' : 'light'}&v=${reloadKey}`
+        }, [isDark, reloadKey])
+
+        return h(
+          'div',
+          { className: 'mcud-right-pane', 'data-theme': isDark ? 'dark' : 'light' },
+          h('style', null, STYLE_TEXT),
+          h(
+            'div',
+            { className: 'mcud-right-head' },
+            h(
+              'span',
+              { className: 'mcud-right-title' },
+              h(VectorIcon, { name: 'chip', size: 14 }),
+              t('right.tabTitle'),
+            ),
+            h(
+              'div',
+              { className: 'mcud-row', style: { gap: '5px' } },
+              h(
+                'button',
+                { type: 'button', className: 'mcud-btn sm', onClick: () => setReloadKey((k) => k + 1), title: '刷新阅读器' },
+                h(VectorIcon, { name: 'refresh', size: 12 }),
+                '刷新',
+              ),
+              h(
+                'button',
+                { type: 'button', className: 'mcud-btn sm', onClick: () => openWorkbenchMainPanel(), title: '打开完整 MCU 工作台' },
+                h(VectorIcon, { name: 'compass', size: 12 }),
+                '工作台',
+              ),
+              h(
+                'a',
+                { href: viewerUrl, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm', title: '在新窗口打开' },
+                h(VectorIcon, { name: 'external', size: 12 }),
+              ),
+            ),
+          ),
+          h('iframe', {
+            key: reloadKey,
+            className: 'mcud-right-frame',
+            src: viewerUrl,
+            title: t('right.tabTitle'),
+            allow: 'clipboard-write',
+          }),
+        )
+      }
 
       function McuWorkbenchPage() {
         const t = activeTranslate
@@ -538,6 +1016,7 @@
         const [loading, setLoading] = useState(true)
         const [copiedKey, setCopiedKey] = useState('')
         const [viewerReloadKey, setViewerReloadKey] = useState(0)
+        const [rightNotice, setRightNotice] = useState('')
 
         const [importPath, setImportPath] = useState('')
         const [partInput, setPartInput] = useState('')
@@ -565,14 +1044,38 @@
           loadStatus()
         }, [loadStatus])
 
+        // Auto-poll while Python engine is auto-installing in the background
+        const installStatus = status && status.installState ? status.installState.status : 'idle'
+        useEffect(() => {
+          if (installStatus !== 'installing') return
+          const timer = setInterval(() => {
+            loadStatus()
+          }, 3000)
+          return () => clearInterval(timer)
+        }, [installStatus, loadStatus])
+
         const handleCopy = useCallback(async (key, text) => {
           await copyText(text)
           setCopiedKey(key)
           setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1800)
         }, [])
 
-        const openDocInViewer = useCallback(async (docId, page = 1) => {
-          setTab('viewer')
+        const handleAutoInstall = useCallback(async () => {
+          try {
+            await fetchJson('/dsh-mcu-docs/install-backend', { method: 'POST' })
+            await loadStatus()
+          } catch {}
+        }, [loadStatus])
+
+        const handleOpenRightSidebar = useCallback(() => {
+          const ok = openInRightSidebar()
+          if (!ok) {
+            setRightNotice('请先在左侧选中任意一个对话，然后在对话右侧栏点「+」即可打开 MCU 手册阅读器。')
+            setTimeout(() => setRightNotice(''), 4000)
+          }
+        }, [])
+
+        const openDocInViewer = useCallback(async (docId, page = 1, target = 'tab') => {
           try {
             await fetchJson('/dsh-mcu-docs/focus', {
               method: 'POST',
@@ -580,6 +1083,11 @@
               body: JSON.stringify({ doc_id: docId, page }),
             })
           } catch {}
+          if (target === 'right') {
+            if (!openInRightSidebar()) setTab('viewer')
+          } else {
+            setTab('viewer')
+          }
         }, [])
 
         const handleImport = useCallback(async () => {
@@ -594,7 +1102,7 @@
               body: JSON.stringify({ path: p }),
             })
             if (res.ok) {
-              setLibMsg({ ok: true, text: `导入成功：${p}` })
+              setLibMsg({ ok: true, text: `已导入并建立行级索引：${p}` })
               setImportPath('')
               await loadStatus()
             } else {
@@ -633,7 +1141,7 @@
               body: JSON.stringify({ part }),
             })
             if (res.ok) {
-              setLibMsg({ ok: true, text: `已成功拉取并加载 ${part} 官方芯片数据！` })
+              setLibMsg({ ok: true, text: `已成功拉取并加载 ${part} 官方 SVD 与引脚复用库。` })
               if (!overridePart) setPartInput('')
               await loadStatus()
             } else {
@@ -665,7 +1173,8 @@
           }
         }, [queryMode, queryText])
 
-        const isDark = typeof document !== 'undefined' && document.body && document.body.hasAttribute('data-ds-dark-theme')
+        const isDark = useDarkMode()
+        const services = useHostServices()
         const viewerUrl = useMemo(() => {
           const base = apiUrl('/dsh-mcu-docs/viewer')
           const sep = base.includes('?') ? '&' : '?'
@@ -676,15 +1185,25 @@
         const svds = (status && Array.isArray(status.svds)) ? status.svds : []
         const pinFiles = (status && Array.isArray(status.pin_files)) ? status.pin_files : []
         const iocFiles = (status && status.discovered && Array.isArray(status.discovered.ioc_files)) ? status.discovered.ioc_files : []
+        const uniqueMcus = useMemo(() => {
+          if (status && status.discovered && Array.isArray(status.discovered.unique_mcus) && status.discovered.unique_mcus.length > 0) {
+            return Array.from(new Set(status.discovered.unique_mcus.filter(Boolean)))
+          }
+          return Array.from(new Set(iocFiles.map((f) => f.mcu).filter(Boolean)))
+        }, [status, iocFiles])
+
         const installCmd = (status && status.installCommand) || 'pip install git+https://github.com/rar-zip/mcu-docs-mcp.git'
         const backendOk = Boolean(status && status.backendInstalled)
+        const isInstalling = installStatus === 'installing'
+        const installLogs = (status && status.installState && Array.isArray(status.installState.logs)) ? status.installState.logs : []
+        const hasRightSidebar = Boolean(services.sidebarRight)
 
         return h(
           'div',
-          { className: 'mcud-page' },
+          { className: 'mcud-page', 'data-theme': isDark ? 'dark' : 'light' },
           h('style', null, STYLE_TEXT),
 
-          // Top header & live status strip
+          // Header & minimalist status bar
           h(
             'div',
             { className: 'mcud-top' },
@@ -694,7 +1213,7 @@
               h(
                 'div',
                 { className: 'mcud-head-left' },
-                h('div', { className: 'mcud-logo' }, h(McuChipIcon, { size: 20 })),
+                h('div', { className: 'mcud-logo' }, h(VectorIcon, { name: 'chip', size: 18 })),
                 h(
                   'div',
                   null,
@@ -713,15 +1232,29 @@
                 h(
                   'button',
                   { type: 'button', className: 'mcud-btn', onClick: loadStatus, disabled: loading },
-                  loading ? '检测中...' : t('btn.refresh'),
+                  h(VectorIcon, { name: 'refresh', size: 13 }),
+                  loading ? '检测中' : t('btn.refresh'),
                 ),
                 h(
                   'button',
-                  { type: 'button', className: 'mcud-btn primary', onClick: () => setTab('viewer') },
+                  { type: 'button', className: 'mcud-btn', onClick: () => setTab('viewer') },
+                  h(VectorIcon, { name: 'book', size: 13 }),
                   t('btn.openViewer'),
                 ),
+                hasRightSidebar
+                  ? h(
+                      'button',
+                      { type: 'button', className: 'mcud-btn primary', onClick: handleOpenRightSidebar },
+                      h(VectorIcon, { name: 'panelRight', size: 13 }),
+                      t('btn.openRight'),
+                    )
+                  : null,
               ),
             ),
+
+            rightNotice
+              ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, rightNotice)
+              : null,
 
             h(
               'div',
@@ -729,13 +1262,25 @@
               h(
                 'span',
                 { className: 'mcud-pill' },
-                h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : 'warn'}` }),
-                loading ? t('status.loading') : backendOk ? t('status.ready') : t('status.missing'),
+                h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : isInstalling ? 'pulse' : 'warn'}` }),
+                loading
+                  ? t('status.loading')
+                  : backendOk
+                    ? t('status.ready')
+                    : isInstalling
+                      ? t('status.installing')
+                      : t('status.missing'),
               ),
-              h('span', { className: 'mcud-pill' }, `📚 已索引手册：${docs.length} 本`),
-              h('span', { className: 'mcud-pill' }, `🧩 芯片数据：${svds.length} SVD / ${pinFiles.length} 引脚表`),
-              iocFiles.length > 0
-                ? h('span', { className: 'mcud-pill' }, `🎯 识别工程芯片：${iocFiles.map((f) => f.mcu || f.name).join('、')}`)
+              h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), '手册 ', h('strong', null, String(docs.length))),
+              h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), ' · 引脚 ', h('strong', null, String(pinFiles.length))),
+              uniqueMcus.length > 0
+                ? h(
+                    'span',
+                    { className: 'mcud-pill' },
+                    h(VectorIcon, { name: 'pin', size: 12 }),
+                    '识别芯片 ',
+                    h('strong', null, uniqueMcus.join(', ')),
+                  )
                 : null,
             ),
 
@@ -743,11 +1288,11 @@
               'div',
               { className: 'mcud-tabs', role: 'tablist' },
               [
-                ['overview', t('tab.overview')],
-                ['viewer', t('tab.viewer')],
-                ['library', t('tab.library')],
-                ['quick', t('tab.quick')],
-              ].map(([id, label]) =>
+                ['overview', 'compass', t('tab.overview')],
+                ['viewer', 'book', t('tab.viewer')],
+                ['library', 'folder', t('tab.library')],
+                ['quick', 'zap', t('tab.quick')],
+              ].map(([id, iconName, label]) =>
                 h(
                   'button',
                   {
@@ -757,6 +1302,7 @@
                     'aria-selected': tab === id ? 'true' : 'false',
                     onClick: () => setTab(id),
                   },
+                  h(VectorIcon, { name: iconName, size: 14 }),
                   label,
                 ),
               ),
@@ -768,35 +1314,53 @@
             'div',
             { className: `mcud-body${tab === 'viewer' ? ' viewer-mode' : ''}` },
 
-            // Missing backend banner (shown automatically whenever engine isn't installed yet)
+            // Auto-install / missing backend panel
             !loading && !backendOk && tab !== 'viewer'
               ? h(
                   'div',
                   { className: 'mcud-alert' },
-                  h('h3', null, '⚠️ 尚未检测到本机 mcu-docs-mcp Python 引擎'),
+                  h(
+                    'div',
+                    { className: 'mcud-alert-h' },
+                    h(
+                      'h3',
+                      null,
+                      h(VectorIcon, { name: isInstalling ? 'download' : 'terminal', size: 15 }),
+                      isInstalling ? '正在后台自动安装 Python 阅读器与硬件引擎...' : '本机尚未安装 mcu-docs-mcp Python 引擎',
+                    ),
+                    !isInstalling
+                      ? h(
+                          'button',
+                          { type: 'button', className: 'mcud-btn primary sm', onClick: handleAutoInstall },
+                          h(VectorIcon, { name: 'download', size: 13 }),
+                          t('btn.autoInstall'),
+                        )
+                      : null,
+                  ),
                   h(
                     'p',
                     null,
-                    '插件界面已就绪，但 PDF 渲染与硬件计算需要本机 Python 引擎。复制下面命令运行一次即可（或直接发给 DSH 里的 AI 帮你执行），装完点右上角「刷新状态」立即生效：',
+                    isInstalling
+                      ? '首次启用已自动触发后台安装，完成后页面将自动切换为就绪状态，无需重启 DSH。'
+                      : '点击右上角「自动安装引擎」即可全自动安装；如果网络受限，也可手动在终端运行以下命令：',
                   ),
-                  h(
-                    'div',
-                    { className: 'mcud-code' },
-                    h('code', null, installCmd),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'mcud-btn',
-                        onClick: () => handleCopy('install', installCmd),
-                      },
-                      copiedKey === 'install' ? t('btn.copied') : '复制安装命令',
-                    ),
-                  ),
+                  isInstalling && installLogs.length > 0
+                    ? h('pre', { className: 'mcud-pre', style: { marginTop: 0, maxHeight: '140px' } }, installLogs.join('\n'))
+                    : h(
+                        'div',
+                        { className: 'mcud-code' },
+                        h('code', null, installCmd),
+                        h(
+                          'button',
+                          { type: 'button', className: 'mcud-btn sm', onClick: () => handleCopy('install', installCmd) },
+                          h(VectorIcon, { name: copiedKey === 'install' ? 'check' : 'copy', size: 12 }),
+                          copiedKey === 'install' ? t('btn.copied') : '复制命令',
+                        ),
+                      ),
                 )
               : null,
 
-            // TAB 1: Overview & Full Usage Guide
+            // TAB 1: Overview & Usage
             tab === 'overview'
               ? h(
                   React.Fragment,
@@ -804,11 +1368,12 @@
                   h(
                     'div',
                     { className: 'mcud-hero' },
-                    h('h2', null, '这个插件怎么用？（30 秒上手）'),
+                    h('div', { className: 'mcud-hero-kicker' }, 'WORKFLOW · 3 STEPS'),
+                    h('h2', null, '平时怎么用？三步闭环，无需记任何命令'),
                     h(
                       'p',
                       null,
-                      '你不需要背任何命令或工具名——装好它之后，它就是你聊天窗口背后自带的「本地芯片资料库 + 硬件寄存器计算器 + 工程体检仪」。正常用中文跟 AI 对话，AI 会自动调用这些工具查证，并把命中的 PDF 原文高亮同步到上方「📖 手册阅读器」。',
+                      '装好后，它是你聊天窗口背后自带的「本地芯片手册库 + 寄存器计算器 + 工程体检仪」。正常用中文跟 AI 对话即可——AI 会自动调本地工具查实，并把命中的 PDF 原文高亮同步到右侧栏阅读器。',
                     ),
                     h(
                       'div',
@@ -816,20 +1381,23 @@
                       h(
                         'div',
                         { className: 'mcud-step' },
-                        h('strong', null, '① 导入你的芯片手册'),
-                        h('span', null, '切到「📂 资料库与芯片」填入本地 PDF/文件夹，或直接把 PDF 拖进「📖 手册阅读器」窗口，自动建立中英文行级索引。'),
+                        h('div', { className: 'mcud-step-num' }, '01 / IMPORT'),
+                        h('strong', null, '导入你的芯片手册'),
+                        h('span', null, '在「资料库与芯片」粘贴本地 PDF/文件夹，或直接把 PDF 拖进阅读器，秒建中英文行级索引。'),
                       ),
                       h(
                         'div',
                         { className: 'mcud-step' },
-                        h('strong', null, '② 像平时一样用中文问 AI'),
-                        h('span', null, '问寄存器、算死区/PWM/CAN、丢 HardFault 报错、审 CubeMX .ioc 工程——AI 会自动调本地工具查实，不再靠背书瞎编。'),
+                        h('div', { className: 'mcud-step-num' }, '02 / ASK'),
+                        h('strong', null, '像平时一样用中文问 AI'),
+                        h('span', null, '问寄存器、算死区/PWM/CAN、丢 HardFault 快照、审 CubeMX .ioc 工程，AI 自动调用本地引擎核查。'),
                       ),
                       h(
                         'div',
                         { className: 'mcud-step' },
-                        h('strong', null, '③ 切回阅读器核对高亮原文'),
-                        h('span', null, 'AI 回复会带精确 [DocID §章节, P.页码, L.行号]，切到「📖 手册阅读器」直接看原版高亮行并一键复制引用。'),
+                        h('div', { className: 'mcud-step-num' }, '03 / VERIFY'),
+                        h('strong', null, '右侧栏对照高亮原文'),
+                        h('span', null, '点击「右侧栏打开阅读器」在对话旁并排核对 [DocID §章节, P.页码, L.行号]，支持 Ctrl+滚轮缩放与拖拽平移。'),
                       ),
                     ),
                   ),
@@ -844,11 +1412,17 @@
                         h(
                           'div',
                           { className: 'mcud-card-h' },
-                          h('h3', null, card.icon, ' ', card.title),
+                          h('span', { className: 'mcud-card-ico' }, h(VectorIcon, { name: card.icon, size: 14 })),
+                          h('h3', null, card.title),
                         ),
                         h('div', { className: 'mcud-tag' }, card.tag),
                         h('p', null, card.desc),
-                        h('div', { className: 'mcud-prompt' }, `💬 这样问 AI：「${card.prompt}」`),
+                        h(
+                          'div',
+                          { className: 'mcud-prompt' },
+                          h('span', { className: 'mcud-prompt-lbl' }, 'PROMPT EXAMPLE'),
+                          card.prompt,
+                        ),
                         h(
                           'div',
                           { className: 'mcud-row' },
@@ -856,10 +1430,11 @@
                             'button',
                             {
                               type: 'button',
-                              className: 'mcud-btn',
+                              className: 'mcud-btn sm',
                               onClick: () => handleCopy(`card-${idx}`, card.prompt),
                             },
-                            copiedKey === `card-${idx}` ? '✓ 已复制到剪贴板' : t('btn.copyPrompt'),
+                            h(VectorIcon, { name: copiedKey === `card-${idx}` ? 'check' : 'copy', size: 12 }),
+                            copiedKey === `card-${idx}` ? '已复制' : t('btn.copyPrompt'),
                           ),
                         ),
                       ),
@@ -868,7 +1443,7 @@
                 )
               : null,
 
-            // TAB 2: Embedded High-Res PDF Highlight Manual Viewer
+            // TAB 2: Full-Page Embedded High-Res PDF Highlight Viewer
             tab === 'viewer'
               ? h(
                   React.Fragment,
@@ -876,24 +1451,28 @@
                   h(
                     'div',
                     { className: 'mcud-viewer-bar' },
-                    h('span', null, '支持全库检索、Ctrl+滚轮无级高清缩放、拖放上传 PDF、点击文本行高亮并复制精确引用。AI 在对话中检索手册时此处会自动同步跳转。'),
+                    h('span', null, '章节目录已移至右侧可收起 · 支持 Ctrl+滚轮无级缩放 · 放大后按住拖拽平移 · 拖放导入 PDF'),
                     h(
                       'div',
                       { className: 'mcud-row' },
+                      hasRightSidebar
+                        ? h(
+                            'button',
+                            { type: 'button', className: 'mcud-btn primary sm', onClick: handleOpenRightSidebar },
+                            h(VectorIcon, { name: 'panelRight', size: 12 }),
+                            t('btn.openRight'),
+                          )
+                        : null,
                       h(
                         'button',
-                        { type: 'button', className: 'mcud-btn', onClick: () => setViewerReloadKey((k) => k + 1) },
-                        '刷新阅读器',
+                        { type: 'button', className: 'mcud-btn sm', onClick: () => setViewerReloadKey((k) => k + 1) },
+                        h(VectorIcon, { name: 'refresh', size: 12 }),
+                        '刷新',
                       ),
                       h(
                         'a',
-                        {
-                          href: viewerUrl,
-                          target: '_blank',
-                          rel: 'noopener noreferrer',
-                          className: 'mcud-btn',
-                          style: { textDecoration: 'none' },
-                        },
+                        { href: viewerUrl, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
+                        h(VectorIcon, { name: 'external', size: 12 }),
                         t('btn.openWindow'),
                       ),
                     ),
@@ -902,7 +1481,7 @@
                     key: viewerReloadKey,
                     className: 'mcud-viewer-frame',
                     src: viewerUrl,
-                    title: 'MCU 芯片手册高精度阅读器',
+                    title: 'MCU 手册阅读器',
                     allow: 'clipboard-write',
                   }),
                 )
@@ -916,8 +1495,8 @@
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, '📥 导入本地 PDF 手册（单个文件或整个文件夹）'),
-                    h('p', { className: 'hint' }, '支持任意芯片的中文/英文参考手册、Datasheet、勘误表（STM32 / GD32 / ESP32 / 传感器均适用）。也可直接在「📖 手册阅读器」里拖放上传 PDF。'),
+                    h('h3', null, h(VectorIcon, { name: 'upload', size: 15 }), '导入本地 PDF 手册（单文件或文件夹）'),
+                    h('p', { className: 'hint' }, '支持任意芯片中英文参考手册、Datasheet、勘误表（STM32 / GD32 / CH32V / ESP32 / 传感器）。也可直接把 PDF 拖进阅读器窗口。'),
                     h(
                       'div',
                       { className: 'mcud-row' },
@@ -927,22 +1506,20 @@
                         value: importPath,
                         onChange: (e) => setImportPath(e.target.value),
                         onKeyDown: (e) => { if (e.key === 'Enter') handleImport() },
-                        placeholder: '粘贴本机 PDF 文件或文件夹路径，例如 D:\\datasheets\\RM0090.pdf',
+                        placeholder: '粘贴本机 .pdf 文件或目录路径，例如 D:\\datasheets\\RM0090.pdf',
                       }),
-                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: handleImport, disabled: libBusy || !backendOk }, t('btn.import')),
-                      h('button', { type: 'button', className: 'mcud-btn', onClick: handleRescan, disabled: libBusy || !backendOk }, t('btn.rescan')),
+                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: handleImport, disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'upload', size: 13 }), t('btn.import')),
+                      h('button', { type: 'button', className: 'mcud-btn', onClick: handleRescan, disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'refresh', size: 13 }), t('btn.rescan')),
                     ),
-                    libMsg
-                      ? h('div', { className: `mcud-msg ${libMsg.ok ? 'ok' : 'bad'}` }, libMsg.text)
-                      : null,
+                    libMsg ? h('div', { className: `mcud-msg ${libMsg.ok ? 'ok' : 'bad'}` }, libMsg.text) : null,
                   ),
 
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, `📚 已索引 PDF 手册库（${docs.length} 本）`),
+                    h('h3', null, h(VectorIcon, { name: 'book', size: 15 }), `已索引 PDF 手册库（${docs.length}）`),
                     docs.length === 0
-                      ? h('p', { className: 'hint' }, '当前尚未索引任何 PDF 手册。导入后即可在对话与阅读器中秒级检索定位。')
+                      ? h('p', { className: 'hint' }, '当前尚未索引任何 PDF 手册。导入后即可在对话与右侧阅读器中秒级检索。')
                       : h(
                           'div',
                           { className: 'mcud-list' },
@@ -954,12 +1531,25 @@
                                 'div',
                                 null,
                                 h('div', { className: 'mcud-item-title' }, d.title || d.doc_id),
-                                h('div', { className: 'mcud-item-meta' }, `ID: ${d.doc_id} · 共 ${d.page_count} 页`),
+                                h('div', { className: 'mcud-item-meta' }, `${d.doc_id} · ${d.page_count} 页`),
                               ),
                               h(
-                                'button',
-                                { type: 'button', className: 'mcud-btn', onClick: () => openDocInViewer(d.doc_id, 1) },
-                                '在阅读器中打开',
+                                'div',
+                                { className: 'mcud-row' },
+                                hasRightSidebar
+                                  ? h(
+                                      'button',
+                                      { type: 'button', className: 'mcud-btn primary sm', onClick: () => openDocInViewer(d.doc_id, 1, 'right') },
+                                      h(VectorIcon, { name: 'panelRight', size: 12 }),
+                                      '右侧栏打开',
+                                    )
+                                  : null,
+                                h(
+                                  'button',
+                                  { type: 'button', className: 'mcud-btn sm', onClick: () => openDocInViewer(d.doc_id, 1, 'tab') },
+                                  h(VectorIcon, { name: 'book', size: 12 }),
+                                  '当前页打开',
+                                ),
                               ),
                             ),
                           ),
@@ -969,31 +1559,35 @@
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, '🧩 ST 官方芯片数据（CMSIS-SVD 寄存器 + 引脚复用 XML）'),
-                    h('p', { className: 'hint' }, '输入你的 STM32 芯片型号，自动从 ST 官方开源库下载对应的引脚复用 XML 与 CMSIS-SVD 定义。'),
-                    iocFiles.length > 0
+                    h('h3', null, h(VectorIcon, { name: 'chip', size: 15 }), 'ST 官方芯片数据（CMSIS-SVD + 引脚复用 XML）'),
+                    h('p', { className: 'hint' }, '自动识别当前工作区 .ioc 芯片型号，或手动输入型号拉取 ST 官方开源寄存器与引脚定义。'),
+                    uniqueMcus.length > 0
                       ? h(
                           'div',
                           { style: { marginBottom: '12px' } },
-                          h('div', { className: 'mcud-list' }, iocFiles.map((f) =>
-                            h(
-                              'div',
-                              { key: f.path, className: 'mcud-item' },
-                              h(
+                          h(
+                            'div',
+                            { className: 'mcud-list' },
+                            uniqueMcus.map((mcu) => {
+                              const matchedFiles = iocFiles.filter((f) => f.mcu === mcu).map((f) => f.name)
+                              return h(
                                 'div',
-                                null,
-                                h('div', { className: 'mcud-item-title' }, `发现工程配置：${f.name}${f.mcu ? `（${f.mcu}）` : ''}`),
-                                h('div', { className: 'mcud-item-meta' }, f.path),
-                              ),
-                              f.mcu
-                                ? h(
-                                    'button',
-                                    { type: 'button', className: 'mcud-btn primary', disabled: libBusy || !backendOk, onClick: () => handleFetchPart(f.mcu) },
-                                    `一键拉取 ${f.mcu}`,
-                                  )
-                                : null,
-                            ),
-                          )),
+                                { key: mcu, className: 'mcud-item' },
+                                h(
+                                  'div',
+                                  null,
+                                  h('div', { className: 'mcud-item-title' }, mcu),
+                                  h('div', { className: 'mcud-item-meta' }, `关联工程：${matchedFiles.join(', ')}`),
+                                ),
+                                h(
+                                  'button',
+                                  { type: 'button', className: 'mcud-btn primary sm', disabled: libBusy || !backendOk, onClick: () => handleFetchPart(mcu) },
+                                  h(VectorIcon, { name: 'download', size: 12 }),
+                                  `拉取 ${mcu}`,
+                                ),
+                              )
+                            }),
+                          ),
                         )
                       : null,
                     h(
@@ -1005,9 +1599,9 @@
                         value: partInput,
                         onChange: (e) => setPartInput(e.target.value),
                         onKeyDown: (e) => { if (e.key === 'Enter') handleFetchPart() },
-                        placeholder: '输入 STM32 型号，例如 STM32G474RETx、STM32H743VITx、STM32F103C8Tx',
+                        placeholder: '输入 STM32 型号，例如 STM32F103C8Tx、STM32G474RETx、STM32H743VITx',
                       }),
-                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: () => handleFetchPart(), disabled: libBusy || !backendOk }, t('btn.fetchPart')),
+                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: () => handleFetchPart(), disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'download', size: 13 }), t('btn.fetchPart')),
                     ),
                     h(
                       'p',
@@ -1023,25 +1617,30 @@
               ? h(
                   'div',
                   { className: 'mcud-sec' },
-                  h('h3', null, '⚡ 实时快查（不发聊天消息，直接验引擎与查资料）'),
-                  h('p', { className: 'hint' }, '可直接搜已索引手册关键词、按寄存器名/32位十六进制地址查 SVD，或查 STM32 引脚复用通道。'),
+                  h('h3', null, h(VectorIcon, { name: 'zap', size: 15 }), '实时快查'),
+                  h('p', { className: 'hint' }, '无需发送对话消息，直接在此检索本地手册、按寄存器名/32位十六进制地址查 SVD，或核对 STM32 引脚复用。'),
                   h(
                     'div',
-                    { className: 'mcud-row', style: { marginBottom: '10px' } },
-                    [
-                      ['manual', '📖 搜手册关键词'],
-                      ['register', '🔍 查寄存器 / 0x地址'],
-                      ['pin', '📌 查引脚复用 AF'],
-                    ].map(([m, label]) =>
-                      h(
-                        'button',
-                        {
-                          key: m,
-                          type: 'button',
-                          className: `mcud-btn${queryMode === m ? ' primary' : ''}`,
-                          onClick: () => setQueryMode(m),
-                        },
-                        label,
+                    { className: 'mcud-row', style: { marginBottom: '12px' } },
+                    h(
+                      'div',
+                      { className: 'mcud-seg' },
+                      [
+                        ['manual', 'book', '手册关键词'],
+                        ['register', 'search', '寄存器 / 0x地址'],
+                        ['pin', 'pin', '引脚复用 AF'],
+                      ].map(([m, iconName, label]) =>
+                        h(
+                          'button',
+                          {
+                            key: m,
+                            type: 'button',
+                            'aria-pressed': queryMode === m ? 'true' : 'false',
+                            onClick: () => setQueryMode(m),
+                          },
+                          h(VectorIcon, { name: iconName, size: 13 }),
+                          label,
+                        ),
                       ),
                     ),
                   ),
@@ -1061,9 +1660,14 @@
                             ? '例如：TIM1_BDTR 或 0x40010044'
                             : '例如：PA9 或 TIM1_CH1N',
                     }),
-                    h('button', { type: 'button', className: 'mcud-btn primary', onClick: handleQuickQuery, disabled: queryBusy || !backendOk }, queryBusy ? '查询中...' : t('btn.search')),
+                    h('button', { type: 'button', className: 'mcud-btn primary', onClick: handleQuickQuery, disabled: queryBusy || !backendOk }, h(VectorIcon, { name: 'search', size: 13 }), queryBusy ? '查询中...' : t('btn.search')),
                     queryOut && queryOut.ok && queryMode === 'manual'
-                      ? h('button', { type: 'button', className: 'mcud-btn', onClick: () => setTab('viewer') }, '在阅读器查看高亮页 →')
+                      ? h(
+                          'button',
+                          { type: 'button', className: 'mcud-btn', onClick: () => (hasRightSidebar ? handleOpenRightSidebar() : setTab('viewer')) },
+                          '查看高亮页',
+                          h(VectorIcon, { name: 'arrowRight', size: 13 }),
+                        )
                       : null,
                   ),
                   queryOut
@@ -1077,7 +1681,7 @@
 
       function PluginSettingsView({ view } = {}) {
         if (view === 'summary') {
-          return h('span', null, `MCU 芯片手册与硬件审计助手 · v${PLUGIN_VERSION}`)
+          return h('span', null, `MCU 芯片手册与硬件审计 · v${PLUGIN_VERSION}`)
         }
         return h(McuWorkbenchPage)
       }
@@ -1096,8 +1700,70 @@
           }
         }
 
+        // Soft-bind layout service so buttons can switch between conversation and workbench cleanly
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['layout'], (layoutCtx) => {
+            hostServices.layout = layoutCtx.layout
+            notifyHostServices()
+            layoutCtx.effect(() => () => {
+              if (hostServices.layout === layoutCtx.layout) {
+                hostServices.layout = null
+                notifyHostServices()
+              }
+            }, 'dsh-mcu-docs: layout ref')
+          })
+
+          // Register native DSH Right-Sidebar docked PDF manual viewer tab (`mcu-viewer`)
+          ctx.inject(['sidebarRight', 'sidebarRightTabs'], (rightCtx) => {
+            hostServices.sidebarRight = rightCtx.sidebarRight
+            notifyHostServices()
+            rightCtx.effect(() => () => {
+              if (hostServices.sidebarRight === rightCtx.sidebarRight) {
+                hostServices.sidebarRight = null
+                notifyHostServices()
+              }
+            }, 'dsh-mcu-docs: sidebarRight ref')
+
+            rightCtx.effect(
+              () =>
+                rightCtx.sidebarRightTabs.register({
+                  id: RIGHT_TAB_ID,
+                  kind: RIGHT_TAB_KIND,
+                  priority: 'extension',
+                  keepMounted: true,
+                  title: () => activeTranslate('right.tabTitle'),
+                  guide: [
+                    {
+                      id: RIGHT_TAB_KIND,
+                      order: 45,
+                      title: () => activeTranslate('right.guideTitle'),
+                      description: () => activeTranslate('right.guideDesc'),
+                      icon: McuChipIcon,
+                    },
+                  ],
+                }),
+              'dsh-mcu-docs: right-sidebar tab type',
+            )
+
+            rightCtx.effect(
+              () =>
+                rightCtx.slots.inject('sidebar.right.pane.tab', () =>
+                  rightCtx.slots.register(
+                    {
+                      name: 'sidebar.right.pane.tab',
+                      key: RIGHT_TAB_ID,
+                      locale: NS,
+                    },
+                    RightSidebarViewerBody,
+                  ),
+                ),
+              'dsh-mcu-docs: right-sidebar tab body',
+            )
+          })
+        }
+
         if (ctx.slots && typeof ctx.slots.inject === 'function') {
-          // Prominent left-sidebar entry (Antigravity style)
+          // Left-sidebar workbench entry
           ctx.slots.inject('sidebar.panellist', () =>
             ctx.slots.register(
               {
@@ -1111,7 +1777,7 @@
             ),
           )
 
-          // Full-page Chinese MCU Workbench in DSH main panel
+          // Full-page monochrome MCU Workbench
           ctx.slots.inject('main', () =>
             ctx.slots.register(
               {
@@ -1123,7 +1789,7 @@
             ),
           )
 
-          // Also render inside Settings -> Plugins detail view
+          // Settings -> Plugins detail panel
           ctx.slots.inject('plugins.bundle.config', () =>
             ctx.slots.register(
               {
@@ -1152,6 +1818,7 @@
         apply,
         McuChipIcon,
         McuWorkbenchPage,
+        RightSidebarViewerBody,
       }
     },
   })

@@ -4,7 +4,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-export const INSTALL_BACKEND_CMD = 'pip install git+https://github.com/rar-zip/mcu-docs-mcp.git'
+export const REPO_GIT_URL = 'git+https://github.com/rar-zip/mcu-docs-mcp.git'
+export const INSTALL_BACKEND_CMD = `pip install ${REPO_GIT_URL}`
 
 function commandWorks(cmd, args, env) {
   try {
@@ -57,7 +58,7 @@ export function resolveBackendCommand(config = {}) {
     }
   }
 
-  // 2. Globally/venv installed mcu-docs-mcp binary or python module
+  // 2. Globally/venv/user installed mcu-docs-mcp binary or python module
   if (commandWorks('mcu-docs-mcp', ['--help'], baseEnv)) {
     return { command: 'mcu-docs-mcp', args: extraArgs, env: baseEnv, source: 'cli-binary' }
   }
@@ -104,9 +105,41 @@ export function detectBackend(config = {}) {
 }
 
 /**
+ * Pick an installer command (`python -m pip` or `uv tool install`) for automatic background setup.
+ */
+export function resolveInstallerCommand(config = {}) {
+  const env = { ...process.env, PYTHONUTF8: '1', PIP_DISABLE_PIP_VERSION_CHECK: '1' }
+  const pyCandidates = []
+  if (config.pythonPath) pyCandidates.push(String(config.pythonPath))
+  pyCandidates.push('python', 'python3', 'py')
+
+  for (const py of pyCandidates) {
+    if (commandWorks(py, ['-m', 'pip', '--version'], env)) {
+      return {
+        command: py,
+        args: ['-m', 'pip', 'install', '--user', REPO_GIT_URL],
+        env,
+        method: `${py} -m pip`,
+      }
+    }
+  }
+
+  if (commandWorks('uv', ['--version'], env)) {
+    return {
+      command: 'uv',
+      args: ['tool', 'install', '--upgrade', REPO_GIT_URL],
+      env,
+      method: 'uv tool',
+    }
+  }
+
+  return null
+}
+
+/**
  * Persistent line-delimited JSON-RPC 2.0 stdio bridge to the local mcu-docs-mcp server.
- * Also tracks the latest viewer_state pushed by agent tool calls or sidebar UI clicks
- * so the embedded Manual Viewer inside DSH jumps live to highlighted pages/lines.
+ * Also manages idempotent background auto-installation of the Python engine and tracks
+ * the latest viewer_state pushed by agent tool calls or UI clicks.
  */
 export class McuMcpBridge {
   constructor(config = {}) {
@@ -121,6 +154,137 @@ export class McuMcpBridge {
     this.latestViewerState = null
     this.cachedViewerHtml = null
     this.lastWorkspace = config.workspace ? String(config.workspace) : undefined
+
+    this.installProc = null
+    this.installPromise = null
+    this.installState = {
+      status: 'idle', // 'idle' | 'installing' | 'installed' | 'failed'
+      method: null,
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      logs: [],
+    }
+  }
+
+  getInstallStatus() {
+    return {
+      status: this.installState.status,
+      method: this.installState.method,
+      startedAt: this.installState.startedAt,
+      finishedAt: this.installState.finishedAt,
+      error: this.installState.error,
+      logs: this.installState.logs.slice(-15),
+    }
+  }
+
+  _pushInstallLog(chunk) {
+    const lines = String(chunk || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    for (const line of lines) {
+      this.installState.logs.push(line)
+      if (this.installState.logs.length > 30) {
+        this.installState.logs.shift()
+      }
+    }
+  }
+
+  /**
+   * Idempotent non-blocking background auto-installer for mcu-docs-mcp Python engine.
+   * Safe to invoke on plugin activation or via HTTP POST /dsh-mcu-docs/install-backend.
+   */
+  autoInstallBackend() {
+    if (this.installPromise) {
+      return this.installPromise
+    }
+    if (detectBackend(this.config).ok) {
+      this.installState = {
+        status: 'installed',
+        method: 'already-present',
+        startedAt: this.installState.startedAt || Date.now(),
+        finishedAt: Date.now(),
+        error: null,
+        logs: ['Python 引擎已就绪，无需重复安装。'],
+      }
+      return Promise.resolve(this.getInstallStatus())
+    }
+
+    const installer = resolveInstallerCommand(this.config)
+    if (!installer) {
+      this.installState = {
+        status: 'failed',
+        method: null,
+        startedAt: Date.now(),
+        finishedAt: Date.now(),
+        error: '未在本机 PATH 中检测到 Python (pip) 或 uv。请先安装 Python 3.10+ 或 uv，再点击重试自动安装。',
+        logs: [],
+      }
+      return Promise.resolve(this.getInstallStatus())
+    }
+
+    this.installState = {
+      status: 'installing',
+      method: installer.method,
+      startedAt: Date.now(),
+      finishedAt: null,
+      error: null,
+      logs: [`正在自动安装 Python 阅读器与硬件引擎 (${installer.method})...`],
+    }
+
+    this.installPromise = new Promise((resolve) => {
+      let settled = false
+      const finish = (status, error = null) => {
+        if (settled) return
+        settled = true
+        this.installProc = null
+        this.installPromise = null
+        this.installState.status = status
+        this.installState.finishedAt = Date.now()
+        this.installState.error = error
+        if (status === 'installed') {
+          this.cachedViewerHtml = null
+        }
+        resolve(this.getInstallStatus())
+      }
+
+      try {
+        const child = spawn(installer.command, installer.args, {
+          env: installer.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        })
+        this.installProc = child
+
+        const timeout = setTimeout(() => {
+          try { child.kill() } catch {}
+          finish('failed', '自动安装超时（超过 5 分钟），请检查网络或代理后重试。')
+        }, 300_000)
+
+        child.stdout.setEncoding('utf8')
+        child.stdout.on('data', (d) => this._pushInstallLog(d))
+        child.stderr.setEncoding('utf8')
+        child.stderr.on('data', (d) => this._pushInstallLog(d))
+
+        child.on('error', (err) => {
+          clearTimeout(timeout)
+          finish('failed', err?.message ?? String(err))
+        })
+
+        child.on('exit', (code) => {
+          clearTimeout(timeout)
+          if (code === 0 && detectBackend(this.config).ok) {
+            this._pushInstallLog('mcu-docs-mcp Python 引擎自动安装完成。')
+            finish('installed', null)
+          } else {
+            const tail = this.installState.logs.slice(-4).join('\n')
+            finish('failed', `自动安装失败 (exit=${code})${tail ? `\n${tail}` : ''}`)
+          }
+        })
+      } catch (err) {
+        finish('failed', err?.message ?? String(err))
+      }
+    })
+
+    return this.installPromise
   }
 
   recordViewerState(viewerState) {
@@ -145,6 +309,9 @@ export class McuMcpBridge {
     }
     if (this.proc && !this.proc.killed && this.initialized) {
       return
+    }
+    if (this.installPromise) {
+      await this.installPromise
     }
     if (this.startingPromise) {
       return this.startingPromise
@@ -292,7 +459,16 @@ export class McuMcpBridge {
   async readViewerHtml(workspaceOverride) {
     if (this.cachedViewerHtml) return this.cachedViewerHtml
     await this.ensureStarted(workspaceOverride)
-    const resp = await this._sendRaw('resources/read', { uri: 'ui://mcu-docs-mcp/viewer.html' }, 30_000)
+    let resp = await this._sendRaw('resources/read', { uri: 'ui://mcu-docs/viewer.html' }, 30_000)
+    if (resp.error) {
+      // Fallback: dynamically discover viewer resource URI via resources/list
+      const listed = await this._sendRaw('resources/list', {}, 15_000)
+      const resources = listed && listed.result && Array.isArray(listed.result.resources) ? listed.result.resources : []
+      const match = resources.find((r) => r && typeof r.uri === 'string' && r.uri.endsWith('viewer.html'))
+      if (match) {
+        resp = await this._sendRaw('resources/read', { uri: match.uri }, 30_000)
+      }
+    }
     if (resp.error) {
       throw new Error(resp.error.message || 'Failed to read viewer.html resource')
     }
@@ -312,8 +488,12 @@ export class McuMcpBridge {
       req.reject(new Error('dsh-mcu-docs 插件已卸载'))
       this.pending.delete(id)
     }
+    if (this.installProc && !this.installProc.killed) {
+      try { this.installProc.kill() } catch {}
+    }
+    this.installProc = null
     if (this.proc && !this.proc.killed) {
-      this.proc.kill()
+      try { this.proc.kill() } catch {}
     }
     this.proc = null
     this.initialized = false
