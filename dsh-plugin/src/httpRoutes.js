@@ -248,7 +248,7 @@ function buildMissingBackendHtml(errorText, installState) {
  * Mount same-origin HTTP routes under `/dsh-mcu-docs` on DSH's `webServer` service.
  * Returns a disposer function.
  */
-export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.0') {
+export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.1') {
   const defaultLang = config.language === 'en' ? 'en' : 'zh'
 
   return webServer.register({

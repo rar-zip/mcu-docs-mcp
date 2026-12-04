@@ -1,0 +1,43 @@
+name: Package & Publish VS Code Extension
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build VS Code extension
+        working-directory: vscode-extension
+        run: |
+          npm ci || npm install
+          npm run build
+      - name: Package .vsix
+        working-directory: vscode-extension
+        run: npx --yes @vscode/vsce package --no-dependencies -o ../mcu-docs-vscode.vsix
+      - name: Upload .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vscode-extension-vsix
+          path: mcu-docs-vscode.vsix
+      - name: Publish to VS Code Marketplace (if VSCE_PAT secret is set)
+        if: ${{ secrets.VSCE_PAT != '' }}
+        working-directory: vscode-extension
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx --yes @vscode/vsce publish --packagePath ../mcu-docs-vscode.vsix -p "$VSCE_PAT"
+      - name: Publish to Open VSX (if OVSX_PAT secret is set)
+        if: ${{ secrets.OVSX_PAT != '' }}
+        working-directory: vscode-extension
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: npx --yes ovsx publish ../mcu-docs-vscode.vsix -p "$OVSX_PAT"

@@ -9,8 +9,9 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
   <a href="https://github.com/modelcontextprotocol/ext-apps"><img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-8B5CF6.svg" alt="MCP Apps SEP-1865" /></a>
+  <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-111827.svg" alt="Glama MCP Directory" /></a>
   <a href="./vscode-extension/"><img src="https://img.shields.io/badge/VS%20Code-原生扩展-007ACC.svg" alt="VS Code 扩展" /></a>
-  <a href="./integrations/deepseek-harness/cordis.patch.yml"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20桌面端-4D6BFE.svg" alt="DeepSeek Harness" /></a>
+  <a href="./dsh-plugin/"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20桌面端-4D6BFE.svg" alt="DeepSeek Harness" /></a>
   <a href="./integrations/codex/config.toml"><img src="https://img.shields.io/badge/OpenAI-Codex%20CLI-10A37F.svg" alt="Codex CLI" /></a>
 </p>
 
@@ -69,11 +70,20 @@
 
 ```bash
 # 在 DeepSeek Harness 的 dsh-market 直接搜索 dsh-mcu-docs 安装，或命令行安装（首次启用会自动后台安装 Python 阅读器引擎）：
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.0/dsh-mcu-docs-0.7.0.tgz
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.1/dsh-mcu-docs-0.7.1.tgz
 ```
-安装启用后，既可在**左侧栏「MCU 助手」**管理手册与芯片库，也可直接在**对话右侧栏**打开高亮 PDF 阅读器对照聊天看原厂手册（支持 `Ctrl+滚轮` 缩放与放大后拖拽平移）。
+安装启用后，既可在**左侧栏「MCU 助手」**管理手册与芯片库，也可直接在**对话右侧栏**打开高亮 PDF 阅读器对照聊天看原厂手册（支持 `Ctrl+滚轮` 缩放与放大后拖拽平移）：
+
+<p align="center">
+  <img src="./dsh-plugin/assets/screenshots/02-right-viewer-highlight.png" alt="DeepSeek Harness 左侧对话与右侧栏原生内嵌 RM0090 死区公式黄框高亮阅读器" width="900" />
+</p>
 <details>
-<summary>或者在已安装 <code>mcu-docs</code> 的终端里通过 MCP 方式写入 <code>cordis.patch.yml</code>（需先执行上面的 pip install）</summary>
+<summary>查看更多界面截图（黑白极简暗色 / 浅色工作台）或手工 MCP 配置方式</summary>
+
+<p align="center">
+  <img src="./dsh-plugin/assets/screenshots/01-workbench-dark.png" alt="黑白极简暗色 MCU 工作台" width="440" />
+  <img src="./dsh-plugin/assets/screenshots/04-workbench-light.png" alt="黑白极简浅色 MCU 工作台" width="440" />
+</p>
 
 ```bash
 mcu-docs install dsh --lang zh --workspace /path/to/your/firmware-repo
@@ -82,14 +92,18 @@ mcu-docs install dsh --lang zh --workspace /path/to/your/firmware-repo
 
 </details>
 
-### 2. VS Code（原生独立扩展 + Copilot / Agent Mode）
+### 2. VS Code（原生独立 `.vsix` 扩展 + Copilot / Agent Mode）
 
 ```bash
+# 1) 直接下载安装预打包好的 VS Code 扩展（.vsix）：
+#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.1/mcu-docs-vscode-0.7.1.vsix
+code --install-extension mcu-docs-vscode-0.7.1.vsix
+
+# 2) 安装 Python 硬件引擎并一键生成工作区 .vscode/mcp.json 与 Copilot 防幻觉规范：
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
-# 一键生成工作区 .vscode/mcp.json 与 Copilot 硬件防幻觉规范：
 mcu-docs install vscode --lang zh --workspace /path/to/your/firmware-repo
 ```
-同时仓库内置开箱即用的原生 VS Code 扩展（[`vscode-extension/`](./vscode-extension/README.md)）：支持在 C/C++ 代码里**右键寄存器直跳手册**、**右键 `.ioc` 审计并把告警标红到 Problems 面板**、以及在侧栏直接打开带 `Ctrl+滚轮` 缩放与拖拽导入的 PDF 阅读器。
+同时仓库内置开源原生 VS Code 扩展源码（[`vscode-extension/`](./vscode-extension/README.md)）：支持在 C/C++ 代码里**右键寄存器直跳手册**、**右键 `.ioc` 审计并把告警标红到 Problems 面板**、以及在侧栏直接打开带 `Ctrl+滚轮` 缩放与拖拽导入的 PDF 阅读器。
 
 ### 3. OpenAI Codex CLI
 
@@ -170,7 +184,17 @@ claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zi
 - **内置 STM32 全系列总线规格库**（[silicon_profiles.py](src/mcu_docs_mcp/silicon_profiles.py)）：`STM32F0`、`F1`、`F3`、`F401/411/405/407/429/446`、`F7`、`G0`、`G4`、`L4`、`H7`、`U5`。
 - **PDF 定位与高亮阅读器完全不限品牌**：任何带文字层的矢量 PDF（**STM32 中文/英文参考手册、GD32、沁恒 CH32V、ESP32、NXP、TI、Nordic、MPU6050、ADS1256、W25Q128、TMC2209**）拖进去就能搜、能高亮、能逐行引用。
 
-如果 `mcu-docs-mcp` 帮你秒定了一个 HardFault，或者省下翻 2000 页原厂 PDF 的时间，欢迎点一颗 **Star ⭐** 支持！
+如果 `mcu-docs-mcp` 帮你秒定了一个 HardFault，或者省下翻 2000 页原厂 PDF 的时间，欢迎点一颗 **Star ⭐** 支持，也欢迎到 [Issues](https://github.com/rar-zip/mcu-docs-mcp/issues) 投票告诉我们下一批优先适配哪款芯片（GD32 / CH32V / ESP32 / NXP / TI...）或 IDE！
+
+## Star History
+
+<a href="https://www.star-history.com/#rar-zip/mcu-docs-mcp&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=rar-zip/mcu-docs-mcp&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=rar-zip/mcu-docs-mcp&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=rar-zip/mcu-docs-mcp&type=Date" width="680" />
+  </picture>
+</a>
 
 ## 开源协议
 

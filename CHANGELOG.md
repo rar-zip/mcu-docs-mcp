@@ -2,6 +2,13 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.7.1] - 2026-12-04
+
+### Fixed & Added
+- **Viewer Highlight Jump Race Fix (`ui/src/viewer.ts`)**: Added a brief host-push grace window and post-await `if (state)` guard in `init()` so host-pushed highlighted pages (e.g., DSH right-sidebar / Antigravity / VS Code citation jumps) are never overwritten by the fallback Page-1 load.
+- **`dsh-market` Storefront Screenshots (`dsh-plugin/screenshots.json`)**: Added 4 native 2× Retina screenshots (dark monochrome workbench, right-sidebar docked PDF highlight viewer, indexed library & auto-detected MCU chips, light monochrome workbench) for the DeepSeek Harness plugin marketplace carousel.
+- **Automated Distribution Pipelines**: Added PyPI release workflow (`.github/workflows/publish-pypi.yml`) and VS Code `.vsix` packaging & publish workflow (`.github/workflows/publish-vscode.yml`, plus `.vscodeignore`), and published pre-built `mcu-docs-vscode-0.7.1.vsix` on GitHub Releases.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added & Redesigned

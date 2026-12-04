@@ -9,8 +9,9 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
   <a href="https://github.com/modelcontextprotocol/ext-apps"><img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-8B5CF6.svg" alt="MCP Apps SEP-1865" /></a>
+  <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp"><img src="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp/badge" alt="mcu-docs-mcp MCP server on Glama" /></a>
   <a href="./vscode-extension/"><img src="https://img.shields.io/badge/VS%20Code-Native%20Extension-007ACC.svg" alt="VS Code Extension" /></a>
-  <a href="./integrations/deepseek-harness/cordis.patch.yml"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20Desktop-4D6BFE.svg" alt="DeepSeek Harness" /></a>
+  <a href="./dsh-plugin/"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20Desktop-4D6BFE.svg" alt="DeepSeek Harness" /></a>
   <a href="./integrations/codex/config.toml"><img src="https://img.shields.io/badge/OpenAI-Codex%20CLI-10A37F.svg" alt="Codex CLI" /></a>
 </p>
 
@@ -65,10 +66,18 @@ Ships a native Cordis bundle [`dsh-plugin/`](./dsh-plugin/README.md) with a mono
 
 ```bash
 # Install from dsh-market (search dsh-mcu-docs) or via CLI (auto-installs Python engine on first activation):
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.0/dsh-mcu-docs-0.7.0.tgz
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.1/dsh-mcu-docs-0.7.1.tgz
 ```
+<p align="center">
+  <img src="./dsh-plugin/assets/screenshots/02-right-viewer-highlight.png" alt="DeepSeek Harness chat alongside docked right-sidebar PDF manual viewer highlighting RM0090 TIMx_BDTR dead-time formulas" width="900" />
+</p>
 <details>
-<summary>Or attach via MCP config after <code>pip install</code></summary>
+<summary>More screenshots (Monochrome Dark &amp; Light Workbench) or manual MCP attach</summary>
+
+<p align="center">
+  <img src="./dsh-plugin/assets/screenshots/01-workbench-dark.png" alt="Monochrome minimalist MCU Workbench (Dark)" width="440" />
+  <img src="./dsh-plugin/assets/screenshots/04-workbench-light.png" alt="Monochrome minimalist MCU Workbench (Light)" width="440" />
+</p>
 
 ```bash
 mcu-docs install dsh --workspace /path/to/your/firmware-repo
@@ -77,13 +86,18 @@ mcu-docs install dsh --workspace /path/to/your/firmware-repo
 
 </details>
 
-### 2. VS Code (Native Extension + Copilot / Agent Mode)
+### 2. VS Code (Native `.vsix` Extension + Copilot / Agent Mode)
 
 ```bash
+# 1) Install the pre-built VS Code extension (.vsix) directly from GitHub Releases:
+#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.1/mcu-docs-vscode-0.7.1.vsix
+code --install-extension mcu-docs-vscode-0.7.1.vsix
+
+# 2) Install the Python hardware engine & wire workspace .vscode/mcp.json:
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
 mcu-docs install vscode --workspace /path/to/your/firmware-repo
 ```
-Also includes the bundled standalone **VS Code Extension** ([`vscode-extension/`](./vscode-extension/README.md)) with C/C++ right-click register lookup, `.ioc` Problems Panel diagnostics, and built-in interactive PDF Manual Viewer.
+Also includes source for the standalone **VS Code Extension** ([`vscode-extension/`](./vscode-extension/README.md)) with C/C++ right-click register lookup, `.ioc` Problems Panel diagnostics, and built-in interactive PDF Manual Viewer.
 
 ### 3. OpenAI Codex CLI
 
@@ -176,6 +190,22 @@ flowchart LR
 - **Built-in STM32 Bus Profiles** (`silicon_profiles.py`): `STM32F0`, `F1`, `F3`, `F401/411/405/407/429/446`, `F7`, `G0`, `G4`, `L4`, `H7`, `U5`.
 - **Vendor-Agnostic PDF Viewer**: Works with **any** vector PDF manual — **STM32, GD32, WCH CH32V, ESP32, NXP, TI, Nordic**, plus external ICs & sensors (**MPU6050, ADS1256, W25Q128, TMC2209**).
 
-If `mcu-docs-mcp` saved you from a fried MOSFET, a stuck I2C bus, or an hour of `Ctrl+F` in a 2,000-page PDF, please consider giving it a **Star ⭐**!
+If `mcu-docs-mcp` saved you from a fried MOSFET, a stuck I2C bus, or an hour of `Ctrl+F` in a 2,000-page PDF, please consider giving it a **Star ⭐** — and tell us which MCU family (GD32, CH32V, ESP32, NXP, TI...) or IDE you want next in [Issues](https://github.com/rar-zip/mcu-docs-mcp/issues)!
+
+<p align="center">
+  <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp">
+    <img width="380" height="200" src="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp/badge" alt="mcu-docs-mcp MCP server" />
+  </a>
+</p>
+
+## Star History
+
+<a href="https://www.star-history.com/#rar-zip/mcu-docs-mcp&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=rar-zip/mcu-docs-mcp&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=rar-zip/mcu-docs-mcp&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=rar-zip/mcu-docs-mcp&type=Date" width="680" />
+  </picture>
+</a>
 
 [MIT License](./LICENSE)

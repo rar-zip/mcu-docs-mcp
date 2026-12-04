@@ -15,5 +15,5 @@ Native **DeepSeek Harness (`dsh`)** plugin for STM32 / MCU embedded engineers: m
 Install **`dsh-mcu-docs`** from `dsh-market` or run:
 
 ```bash
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.0/dsh-mcu-docs-0.7.0.tgz
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.1/dsh-mcu-docs-0.7.1.tgz
 ```

@@ -298,7 +298,7 @@ let currentLang: Lang =
     : "en";
 let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.7.0" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.7.1" }, {});
 
 function t(key: string): string {
   return I18N[currentLang][key] ?? I18N.en[key] ?? key;
@@ -1426,11 +1426,18 @@ async function init(): Promise<void> {
     currentLang = ctx.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
   }
 
+  // Give host-pushed tool results (e.g. DSH right-sidebar / VS Code / Antigravity
+  // highlighted citation jump) a brief grace window before falling back to page 1.
+  if (!state) {
+    await new Promise((resolve) => window.setTimeout(resolve, 180));
+  }
+
   if (!state) {
     try {
       const docsRes = await app.callServerTool({ name: "app_list_docs", arguments: {} });
+      if (state) return;
       const data = docsRes.structuredContent as { docs?: DocSummary[] } | undefined;
-      if (data?.docs && data.docs.length > 0) {
+      if (data?.docs && data.docs.length > 0 && !state) {
         const preferred =
           currentLang === "zh"
             ? data.docs.find((d) => d.doc_id.toUpperCase().includes("ZH")) ?? data.docs[0]
