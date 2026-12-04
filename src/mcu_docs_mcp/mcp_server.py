@@ -24,6 +24,7 @@ from .clipboard import copy_to_os_clipboard
 from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
+from .manual_catalog import search_manual_catalog
 from .pin_af import PinDatabase
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
 from .svd_index import SvdDatabase
@@ -541,6 +542,47 @@ class McpDocsServer:
                 },
                 "_meta": app_only_meta,
             },
+            {
+                "name": "app_manual_catalog",
+                "title": "Search Mainstream MCU Manual Catalog (App Only)",
+                "description": "Internal UI tool searching the curated catalog of STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic & sensor manuals plus official download portals.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string"},
+                        "vendor": {"type": "string"},
+                    },
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_load_starter_pack",
+                "title": "Load Built-In Starter Manuals (App Only)",
+                "description": "Internal UI tool loading built-in STM32G4 (RM0440 TIMx_BDTR) & STM32F407 (RM0090 ZH / ES0182) starter manuals so first-time users can test highlighted viewing immediately.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "lang": lang_prop,
+                    },
+                },
+                "_meta": app_only_meta,
+            },
+            {
+                "name": "app_import_url",
+                "title": "Download & Index Direct PDF Manual URL (App Only)",
+                "description": "Internal UI tool downloading a direct-link PDF manual (e.g. ESP32 TRM, RP2040/RP2350, W25Q128, DRV8323, or custom URL) into the local library and indexing it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string"},
+                        "filename": {"type": "string"},
+                        "doc_id": {"type": "string"},
+                        "lang": lang_prop,
+                    },
+                    "required": ["url"],
+                },
+                "_meta": app_only_meta,
+            },
         ]
 
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -553,7 +595,7 @@ class McpDocsServer:
                 "content": [{"type": "text", "text": f"Missing required parameter {exc} for tool '{name}'."}],
                 "isError": True,
             }
-        except (ValueError, TypeError, FileNotFoundError, OSError) as exc:
+        except (ValueError, TypeError, FileNotFoundError, OSError, RuntimeError) as exc:
             return {
                 "content": [{"type": "text", "text": f"Tool '{name}' error: {exc}"}],
                 "isError": True,
@@ -974,6 +1016,63 @@ class McpDocsServer:
             return {
                 "content": [{"type": "text", "text": json.dumps(status_payload, ensure_ascii=False)}],
                 "structuredContent": status_payload,
+            }
+
+        if name == "app_manual_catalog":
+            cat = search_manual_catalog(query=str(args.get("query") or ""), vendor=str(args.get("vendor") or ""))
+            return {
+                "content": [{"type": "text", "text": json.dumps(cat, ensure_ascii=False)}],
+                "structuredContent": cat,
+            }
+
+        if name == "app_load_starter_pack":
+            res = self.registry.load_starter_pack()
+            docs = self._doc_summaries()
+            preferred_doc = next((d["doc_id"] for d in docs if "RM0440" in d["doc_id"].upper()), docs[0]["doc_id"] if docs else None)
+            viewer = None
+            if preferred_doc:
+                target_page = 2 if "RM0440" in preferred_doc.upper() else 1
+                hl = [11] if "RM0440" in preferred_doc.upper() else []
+                viewer = self._build_viewer_state(
+                    doc_id=preferred_doc,
+                    page=target_page,
+                    highlight_lines=hl,
+                    banner_title=(
+                        "已加载内置开箱体验手册（STM32G4 RM0440 + STM32F407 中文节选）"
+                        if zh
+                        else "Loaded built-in starter manuals (STM32G4 RM0440 + STM32F407 ZH)"
+                    ),
+                    banner_subtitle="26.4.18 TIM1/TIM8/TIM20 break and dead-time register (TIMx_BDTR)",
+                    lang=eff_lang,
+                    include_toc=True,
+                )
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                "structuredContent": {"starter_result": res, "docs": docs, "viewer_state": viewer},
+            }
+
+        if name == "app_import_url":
+            res = self.registry.import_url(
+                url=str(args["url"]),
+                filename=args.get("filename"),
+                doc_id=args.get("doc_id"),
+            )
+            docs = self._doc_summaries()
+            viewer = self._build_viewer_state(
+                doc_id=res["doc_id"],
+                page=1,
+                banner_title=(
+                    f"已在线下载并索引 {res['doc_id']}（{res.get('page_count', '?')} 页）"
+                    if zh
+                    else f"Downloaded & indexed {res['doc_id']} ({res.get('page_count', '?')} pages)"
+                ),
+                banner_subtitle=res["url"],
+                lang=eff_lang,
+                include_toc=True,
+            )
+            return {
+                "content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
+                "structuredContent": {"import_result": res, "docs": docs, "viewer_state": viewer},
             }
 
         return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}

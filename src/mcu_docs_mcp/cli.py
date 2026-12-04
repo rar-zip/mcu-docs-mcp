@@ -190,6 +190,14 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_inst.add_argument("--uvx", action="store_true", help="Configure uvx command instead of local Python")
     p_inst.add_argument("--dry-run", action="store_true", help="Preview generated config without writing files")
 
+    p_cat = sub.add_parser("catalog", help="Search built-in mainstream MCU & sensor official manual directory")
+    p_cat.add_argument("query", nargs="?", default="", help="Optional chip/manual filter (e.g. RM0440, G474, GD32, ESP32, RP2040)")
+    p_cat.add_argument("--vendor", default="", help="Filter by vendor (ST, Espressif, GigaDevice, WCH, NXP, TI, Nordic, Raspberry Pi)")
+    p_cat.add_argument("--json", action="store_true", help="Output JSON")
+
+    p_upd = sub.add_parser("update", help="Check GitHub Releases for newer mcu-docs-mcp and upgrade automatically")
+    p_upd.add_argument("--check", action="store_true", help="Only check for newer version without upgrading")
+
     # Allow passing --lang zh|en either before OR after subcommands (e.g. `mcu-docs install dsh --lang zh`)
     for sp in (p_search, p_fault, p_diff, p_audit, p_view, p_inst):
         sp.add_argument("--lang", choices=["auto", "zh", "en"], default=argparse.SUPPRESS, help="Output language (zh/en/auto)")
@@ -259,6 +267,48 @@ def _main_impl(argv: list[str] | None = None) -> int:
         else:
             print(format_diff_markdown(ioc_d, uv_d, lang=args.lang))
         return 0
+
+    if args.cmd == "catalog":
+        from .manual_catalog import search_manual_catalog
+
+        cat = search_manual_catalog(query=args.query, vendor=args.vendor)
+        if args.json:
+            print(json.dumps(cat, indent=2, ensure_ascii=False))
+        else:
+            print(f"Found {cat['total']} manuals:")
+            for item in cat["items"]:
+                tag = "[1-click URL import]" if item.get("direct_import") else "[official web]"
+                print(f"  - {item['id']} ({item['vendor']} {item['family']}) {tag}")
+                print(f"    {item['title_zh']}")
+                print(f"    {item['official_url']}")
+        return 0
+
+    if args.cmd == "update":
+        import subprocess
+        import urllib.request
+        from . import __version__
+
+        req = urllib.request.Request(
+            "https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": f"mcu-docs-mcp/{__version__}"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                rel = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            sys.stderr.write(f"Failed to check GitHub Releases: {exc}\n")
+            return 1
+
+        latest = str(rel.get("tag_name") or "").lstrip("vV")
+        print(f"Current version: v{__version__} | Latest release: v{latest or '?'}")
+        if args.check:
+            return 0
+        if latest == __version__:
+            print("Already up to date!")
+            return 0
+        print("Upgrading mcu-docs-mcp from GitHub...")
+        proc = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "git+https://github.com/rar-zip/mcu-docs-mcp.git"])
+        return proc.returncode
 
     if args.cmd == "install":
         eff_lang = resolve_lang(args.lang)

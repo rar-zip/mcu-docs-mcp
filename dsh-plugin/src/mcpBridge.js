@@ -6,6 +6,19 @@ import { fileURLToPath } from 'node:url'
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const REPO_GIT_URL = 'git+https://github.com/rar-zip/mcu-docs-mcp.git'
 export const INSTALL_BACKEND_CMD = `pip install ${REPO_GIT_URL}`
+const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest'
+const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
+
+export function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split(/[-+]/)[0].split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = String(b || '').replace(/^v/i, '').split(/[-+]/)[0].split('.').map((x) => parseInt(x, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length, 3); i++) {
+    const va = pa[i] || 0
+    const vb = pb[i] || 0
+    if (va !== vb) return va > vb ? 1 : -1
+  }
+  return 0
+}
 
 function commandWorks(cmd, args, env) {
   try {
@@ -165,6 +178,244 @@ export class McuMcpBridge {
       error: null,
       logs: [],
     }
+
+    this.updateCache = null
+    this.updateCheckPromise = null
+    this.updateProc = null
+    this.updatePromise = null
+    this.updateState = {
+      status: 'idle', // 'idle' | 'updating' | 'updated' | 'failed'
+      startedAt: null,
+      finishedAt: null,
+      error: null,
+      pluginUpdated: false,
+      needsRestart: false,
+      logs: [],
+    }
+  }
+
+  getUpdateStatus() {
+    return {
+      status: this.updateState.status,
+      startedAt: this.updateState.startedAt,
+      finishedAt: this.updateState.finishedAt,
+      error: this.updateState.error,
+      pluginUpdated: this.updateState.pluginUpdated,
+      needsRestart: this.updateState.needsRestart,
+      logs: this.updateState.logs.slice(-20),
+    }
+  }
+
+  _pushUpdateLog(chunk) {
+    const lines = String(chunk || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    for (const line of lines) {
+      this.updateState.logs.push(line)
+      if (this.updateState.logs.length > 40) {
+        this.updateState.logs.shift()
+      }
+    }
+  }
+
+  getCachedUpdateInfo(currentPluginVersion) {
+    if (!this.updateCache) {
+      return {
+        checked: false,
+        currentVersion: currentPluginVersion,
+        latestVersion: null,
+        hasUpdate: false,
+        releaseUrl: 'https://github.com/rar-zip/mcu-docs-mcp/releases',
+        dshTgzUrl: null,
+        updateCommand: null,
+        checkedAt: null,
+        error: null,
+      }
+    }
+    const latest = this.updateCache.latestVersion
+    return {
+      ...this.updateCache,
+      currentVersion: currentPluginVersion,
+      hasUpdate: Boolean(latest && compareSemver(latest, currentPluginVersion) > 0),
+    }
+  }
+
+  async checkForUpdates(currentPluginVersion, { force = false } = {}) {
+    if (!force && this.updateCache && (Date.now() - this.updateCache.checkedAt) < UPDATE_CHECK_TTL_MS) {
+      return this.getCachedUpdateInfo(currentPluginVersion)
+    }
+    if (this.updateCheckPromise) {
+      return this.updateCheckPromise
+    }
+    this.updateCheckPromise = (async () => {
+      try {
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 5000)
+        const resp = await fetch(GITHUB_LATEST_RELEASE_API, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `dsh-mcu-docs/${currentPluginVersion}`,
+          },
+          signal: ctrl.signal,
+        }).finally(() => clearTimeout(timer))
+
+        if (!resp.ok) {
+          throw new Error(`GitHub API HTTP ${resp.status}`)
+        }
+        const rel = await resp.json()
+        const tagName = String(rel.tag_name || '').trim()
+        const latestVersion = tagName.replace(/^v/i, '')
+        const assets = Array.isArray(rel.assets) ? rel.assets : []
+        const tgzAsset = assets.find((a) => a && typeof a.name === 'string' && a.name.startsWith('dsh-mcu-docs-') && a.name.endsWith('.tgz'))
+        const dshTgzUrl = tgzAsset?.browser_download_url
+          || (latestVersion ? `https://github.com/rar-zip/mcu-docs-mcp/releases/download/v${latestVersion}/dsh-mcu-docs-${latestVersion}.tgz` : null)
+
+        this.updateCache = {
+          checked: true,
+          latestVersion,
+          tagName,
+          releaseName: String(rel.name || tagName),
+          releaseUrl: String(rel.html_url || 'https://github.com/rar-zip/mcu-docs-mcp/releases'),
+          dshTgzUrl,
+          updateCommand: dshTgzUrl ? `dsh plugin add ${dshTgzUrl}` : null,
+          publishedAt: rel.published_at || null,
+          checkedAt: Date.now(),
+          error: null,
+        }
+      } catch (err) {
+        const prev = this.updateCache
+        this.updateCache = {
+          checked: true,
+          latestVersion: prev?.latestVersion || null,
+          tagName: prev?.tagName || null,
+          releaseName: prev?.releaseName || null,
+          releaseUrl: prev?.releaseUrl || 'https://github.com/rar-zip/mcu-docs-mcp/releases',
+          dshTgzUrl: prev?.dshTgzUrl || null,
+          updateCommand: prev?.updateCommand || null,
+          publishedAt: prev?.publishedAt || null,
+          checkedAt: Date.now(),
+          error: err?.message ?? String(err),
+        }
+      } finally {
+        this.updateCheckPromise = null
+      }
+      return this.getCachedUpdateInfo(currentPluginVersion)
+    })()
+    return this.updateCheckPromise
+  }
+
+  _runSpawnStep(cmd, args, env, timeoutMs = 240_000) {
+    return new Promise((resolve) => {
+      let settled = false
+      const done = (ok, code, errMsg = null) => {
+        if (settled) return
+        settled = true
+        this.updateProc = null
+        resolve({ ok, code, error: errMsg })
+      }
+      try {
+        const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+        this.updateProc = child
+        const timer = setTimeout(() => {
+          try { child.kill() } catch {}
+          done(false, -1, '命令执行超时')
+        }, timeoutMs)
+        child.stdout.on('data', (c) => this._pushUpdateLog(c))
+        child.stderr.on('data', (c) => this._pushUpdateLog(c))
+        child.on('error', (e) => {
+          clearTimeout(timer)
+          done(false, -1, e?.message ?? String(e))
+        })
+        child.on('exit', (code) => {
+          clearTimeout(timer)
+          done(code === 0, code ?? -1, code === 0 ? null : `退出码 ${code}`)
+        })
+      } catch (e) {
+        done(false, -1, e?.message ?? String(e))
+      }
+    })
+  }
+
+  /**
+   * Idempotent background 1-click updater: upgrades Python mcu-docs-mcp engine +
+   * restarts local stdio child + upgrades DSH plugin tarball via `dsh plugin add` if CLI available.
+   */
+  runSelfUpdate(currentPluginVersion) {
+    if (this.updatePromise) {
+      return this.updatePromise
+    }
+
+    this.updateState = {
+      status: 'updating',
+      startedAt: Date.now(),
+      finishedAt: null,
+      error: null,
+      pluginUpdated: false,
+      needsRestart: false,
+      logs: ['正在检查最新版本信息...'],
+    }
+
+    this.updatePromise = (async () => {
+      try {
+        const info = await this.checkForUpdates(currentPluginVersion, { force: true })
+        if (info.latestVersion) {
+          this._pushUpdateLog(`当前插件版本 v${currentPluginVersion}，最新线上版本 v${info.latestVersion}`)
+        }
+
+        const installer = resolveInstallerCommand(this.config)
+        if (!installer) {
+          throw new Error('未检测到本机 Python (pip) 或 uv，无法自动升级 Python 引擎。')
+        }
+
+        const upArgs = installer.method.includes('pip')
+          ? ['-m', 'pip', 'install', '--upgrade', '--user', REPO_GIT_URL]
+          : ['tool', 'install', '--upgrade', '--force', REPO_GIT_URL]
+
+        this._pushUpdateLog(`1/2 正在升级本地 Python 硬件引擎 (${installer.method})...`)
+        const pyRes = await this._runSpawnStep(installer.command, upArgs, installer.env, 300_000)
+        if (!pyRes.ok) {
+          throw new Error(`Python 引擎升级失败：${pyRes.error || '请检查网络连接'}`)
+        }
+        this._pushUpdateLog('Python 硬件引擎已升级完成，正在重启后台服务...')
+
+        // Restart local Python MCP process so new version takes effect right away
+        if (this.proc && !this.proc.killed) {
+          try { this.proc.kill() } catch {}
+        }
+        this.proc = null
+        this.initialized = false
+        this.cachedViewerHtml = null
+
+        let pluginUpdated = false
+        if (info.dshTgzUrl && commandWorks('dsh', ['--version'], installer.env)) {
+          this._pushUpdateLog(`2/2 正在更新 DSH 插件包 (${info.tagName || 'latest'})...`)
+          const dshRes = await this._runSpawnStep('dsh', ['plugin', 'add', info.dshTgzUrl], installer.env, 120_000)
+          if (dshRes.ok) {
+            pluginUpdated = true
+            this._pushUpdateLog('DSH 插件包已更新完成，请重载或重启 DeepSeek Harness 以启用新版界面。')
+          } else {
+            this._pushUpdateLog(`DSH 插件 CLI 更新未完成（${dshRes.error}），可在 dsh-market 点击更新或手动运行：${info.updateCommand}`)
+          }
+        } else if (info.hasUpdate && info.updateCommand) {
+          this._pushUpdateLog(`2/2 Python 引擎已最新；DSH 界面插件请在 dsh-market 点击更新或执行：${info.updateCommand}`)
+        } else {
+          this._pushUpdateLog('2/2 全部组件已是最新版本！')
+        }
+
+        this.updateState.status = 'updated'
+        this.updateState.pluginUpdated = pluginUpdated
+        this.updateState.needsRestart = pluginUpdated || Boolean(info.hasUpdate)
+        this.updateState.finishedAt = Date.now()
+      } catch (err) {
+        this.updateState.status = 'failed'
+        this.updateState.error = err?.message ?? String(err)
+        this.updateState.finishedAt = Date.now()
+        this._pushUpdateLog(`升级失败：${this.updateState.error}`)
+      } finally {
+        this.updatePromise = null
+      }
+      return this.getUpdateStatus()
+    })()
+
+    return this.updatePromise
   }
 
   getInstallStatus() {
@@ -492,6 +743,10 @@ export class McuMcpBridge {
       try { this.installProc.kill() } catch {}
     }
     this.installProc = null
+    if (this.updateProc && !this.updateProc.killed) {
+      try { this.updateProc.kill() } catch {}
+    }
+    this.updateProc = null
     if (this.proc && !this.proc.killed) {
       try { this.proc.kill() } catch {}
     }

@@ -298,7 +298,7 @@ let currentLang: Lang =
     : "en";
 let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.7.1" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.7.5" }, {});
 
 function t(key: string): string {
   return I18N[currentLang][key] ?? I18N.en[key] ?? key;
@@ -688,6 +688,59 @@ async function importLocalPath(rawPath: string): Promise<void> {
   }
 }
 
+async function loadStarterPack(): Promise<void> {
+  const seq = ++pageReqSeq;
+  try {
+    statusToast = currentLang === "zh" ? "正在加载内置开箱示例手册（RM0440 / RM0090）..." : "Loading built-in starter manuals...";
+    render();
+    const res = await app.callServerTool({
+      name: "app_load_starter_pack",
+      arguments: { lang: currentLang },
+    });
+    if (seq !== pageReqSeq) return;
+    const sc = res.structuredContent as { viewer_state?: ViewerState; docs?: DocSummary[] } | undefined;
+    statusToast = "";
+    if (sc?.viewer_state) {
+      applyPayload(sc);
+    } else if (sc?.docs && state) {
+      state.docs = sc.docs;
+      render();
+    }
+  } catch (err) {
+    if (seq !== pageReqSeq) return;
+    statusToast = `${err instanceof Error ? err.message : String(err)}`;
+    render();
+  }
+}
+
+async function importPdfUrl(rawUrl: string): Promise<void> {
+  const cleaned = rawUrl.trim();
+  if (!cleaned) return;
+  const seq = ++pageReqSeq;
+  try {
+    statusToast = currentLang === "zh" ? "正在在线下载并建立行级索引（大手册需 10~30 秒）..." : "Downloading & indexing PDF URL...";
+    render();
+    const res = await app.callServerTool({
+      name: "app_import_url",
+      arguments: { url: cleaned, lang: currentLang },
+    });
+    if (seq !== pageReqSeq) return;
+    if (res.isError) {
+      const msg = res.content?.[0]?.type === "text" ? res.content[0].text : "URL import failed";
+      throw new Error(msg);
+    }
+    const sc = res.structuredContent as { viewer_state?: ViewerState; import_result?: { doc_id?: string } } | undefined;
+    if (sc?.import_result?.doc_id) invalidateClientDocCache(sc.import_result.doc_id);
+    statusToast = "";
+    if (sc?.viewer_state) applyPayload(sc);
+    else render();
+  } catch (err) {
+    if (seq !== pageReqSeq) return;
+    statusToast = `${err instanceof Error ? err.message : String(err)}`;
+    render();
+  }
+}
+
 async function rescanWorkspace(): Promise<void> {
   try {
     statusToast = t("rescanning");
@@ -867,6 +920,19 @@ function render(): void {
             <button type="submit" class="btn">${escapeHtml(t("importPathBtn"))}</button>
           </form>
           <button id="btn-rescan" class="btn">${escapeHtml(t("rescanBtn"))}</button>
+          <button id="btn-starter" class="btn">${currentLang === "zh" ? "加载示例手册" : "Starter Pack"}</button>
+        </div>
+        <div class="import-row" style="margin-top:6px">
+          <form id="import-url-form" class="import-path-wrap" style="flex:1">
+            <input id="import-url-input" type="url" placeholder="${currentLang === "zh" ? "粘贴官方 PDF 直链一键在线导入（如 ESP32 / RP2040 / W25Q128）" : "Paste direct PDF URL to download & index (e.g. ESP32 / RP2040)"}" />
+            <button type="submit" class="btn">${currentLang === "zh" ? "URL 导入" : "Import URL"}</button>
+          </form>
+          <a class="btn" href="https://www.st.com/content/st_com/en/search.html#q=RM0440-t=resources-page=1" target="_blank" rel="noopener noreferrer">ST 官网</a>
+          <a class="btn" href="https://www.stmcu.com.cn/Search?keyword=RM0090" target="_blank" rel="noopener noreferrer">ST 中文</a>
+          <a class="btn" href="https://so.szlcsc.com/" target="_blank" rel="noopener noreferrer">立创查手册</a>
+          <a class="btn" href="https://www.espressif.com/zh-hans/support/documents/technical-documents" target="_blank" rel="noopener noreferrer">ESP32</a>
+          <a class="btn" href="https://www.gigadevice.com.cn/zh-hans/product/mcu" target="_blank" rel="noopener noreferrer">GD32</a>
+          <a class="btn" href="https://www.wch.cn/downloads/category/67.html" target="_blank" rel="noopener noreferrer">CH32V</a>
         </div>
         <div class="library-strip">
           <span class="library-label">${escapeHtml(t("libraryHdr"))} (${docs.length}):</span>
@@ -1052,6 +1118,18 @@ function render(): void {
 
   document.getElementById("btn-rescan")?.addEventListener("click", () => {
     void rescanWorkspace();
+  });
+
+  document.getElementById("btn-starter")?.addEventListener("click", () => {
+    void loadStarterPack();
+  });
+
+  document.getElementById("import-url-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("import-url-input") as HTMLInputElement | null;
+    if (inp && inp.value.trim()) {
+      void importPdfUrl(inp.value);
+    }
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-open-doc]").forEach((btn) => {

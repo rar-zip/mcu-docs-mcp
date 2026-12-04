@@ -5,6 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { apply, compileParameters } from '../src/index.js'
+import { compareSemver } from '../src/mcpBridge.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
@@ -75,7 +76,11 @@ assert.equal('required' in sampleSchema.properties.query, false)
 assert.equal(sampleSchema.properties.limit.type, 'number')
 
 // 2. Mount plugin and verify all 10 tools + JSON Schema + Chinese presentCall cards + systemPrompt
-const { bridge, tools } = apply(mockCtx, { language: 'zh', timeoutMs: 30_000 })
+const { bridge, tools } = apply(mockCtx, {
+  language: 'zh',
+  timeoutMs: 30_000,
+  workspace: path.join(REPO_ROOT, 'examples', 'stm32f407_motor_drive'),
+})
 try {
   assert.equal(tools.length, 10)
   assert.equal(registered.size, 10)
@@ -170,6 +175,19 @@ try {
     assert.equal(st.ok, true)
     assert.equal(st.backendInstalled, true)
     assert.ok(st.installState && typeof st.installState.status === 'string')
+    assert.ok(st.updateInfo && typeof st.updateInfo.hasUpdate === 'boolean')
+    assert.ok(st.updateState && typeof st.updateState.status === 'string')
+
+    // v0.7.5 catalog + starter pack + semver comparison checks
+    assert.equal(compareSemver('0.8.0', '0.7.5'), 1)
+    assert.equal(compareSemver('v0.7.5', '0.7.5'), 0)
+    assert.equal(compareSemver('0.7.1', '0.7.5'), -1)
+    const catResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/catalog?q=RM0440`)).json()
+    assert.equal(catResp.ok, true)
+    assert.ok(catResp.catalog && catResp.catalog.items.some((x) => x.id === 'RM0440'))
+    const starterResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST' })).json()
+    assert.equal(starterResp.ok, true)
+    assert.ok(starterResp.result && starterResp.result.viewer_state)
     assert.ok(viewerHtml.includes('./viewer-frame'))
     assert.ok(frameHtml.includes('<!DOCTYPE html>') || frameHtml.includes('<html'))
     assert.ok(frameHtml.includes('pannable'), 'Built viewer.html must include drag-to-pan support')
@@ -290,8 +308,10 @@ try {
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'ui', 'backup_v060', 'viewer.ts')))
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'ui', 'backup_v060', 'styles.css')))
   assert.ok(fs.existsSync(path.join(REPO_ROOT, 'ui', 'backup_v060', 'viewer.html')))
+  const dshReadme = fs.readFileSync(path.join(PLUGIN_ROOT, 'README.md'), 'utf8')
+  assert.ok(dshReadme.slice(0, 260).includes('MCU 芯片手册与硬件审计助手'), 'dsh-plugin/README.md must lead with Chinese documentation')
 
-  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, 10 JSON-Schema tools, 12x concurrent HTTP burst, right-sidebar PDF tab, auto-installer & v0.6.0 backup verified!')
+  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, Chinese README, catalog/starter, auto-updater, 10 JSON-Schema tools, 12x concurrent HTTP burst & right-sidebar PDF tab verified!')
 } finally {
   for (const d of disposers) {
     try { d() } catch {}

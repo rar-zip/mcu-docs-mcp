@@ -2,6 +2,16 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.7.5] - 2026-12-05
+
+### Added & Improved
+- **Chinese-First Bilingual DSH Plugin Storefront (`dsh-plugin/README.md`)**: Rewrote `dsh-plugin/README.md` with Simplified Chinese first (30-second quickstart, right-sidebar viewer, built-in manuals & auto-update) followed by English overview so the DeepSeek Harness plugin details page renders natively in Chinese.
+- **Built-In Starter Manuals & Mainstream MCU Manual Catalog (`manual_catalog.py`, `static/starter_manuals/`, `workspace_state.py`, `dsh-plugin/client.js`, `ui/src/viewer.ts`)**:
+  - Shipped lightweight built-in starter manuals (`RM0440_STM32G4_Starter.pdf` featuring `§26.4.18 TIMx_BDTR`, `RM0090_STM32F407_ZH_Starter.pdf`, and `ES0182_STM32F407_Errata_Starter.pdf`) bundled inside the Python package and automatically seeded once on virgin startup so first-time users immediately have manuals ready to test and highlight.
+  - Added a searchable **Mainstream MCU & Sensor Manual Directory** covering STM32 (F1/F4/G4/H7/L4/G0/F7/U5), GigaDevice GD32, WCH CH32V, Espressif ESP32 (direct Chinese TRM PDFs), Raspberry Pi RP2040/RP2350, NXP, TI, Nordic, and popular sensors/drivers (MPU6050/ICM-42688-P, DRV8323/TMC2209, W25Q128JV), plus official vendor search portals (ST, ST China, LCSC/立创商城, AllDatasheet) and 1-click direct PDF URL download & indexing (`app_import_url` / `/dsh-mcu-docs/import-url` / `mcu-docs catalog`).
+- **Auto Version Check & 1-Click Self-Update (`dsh-plugin/src/mcpBridge.js`, `httpRoutes.js`, `client.js`, `cli.py`)**:
+  - Automatically checks GitHub Releases for newer versions (6-hour cache, non-blocking) and shows a monochrome new-version notification bar with a **1-click Update (`一键更新`)** button that upgrades the Python engine + restarts the bridge + upgrades the DSH plugin package with live logs, plus `mcu-docs update` CLI support.
+
 ## [0.7.1] - 2026-12-04
 
 ### Fixed & Added

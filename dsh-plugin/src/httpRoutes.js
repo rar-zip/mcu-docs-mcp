@@ -13,6 +13,9 @@ const ALLOWED_RPC_TOOLS = new Set([
   'app_delete_doc',
   'app_copy_to_clipboard',
   'app_workspace_status',
+  'app_manual_catalog',
+  'app_load_starter_pack',
+  'app_import_url',
 ])
 
 function isAllowedOrigin(origin) {
@@ -248,7 +251,7 @@ function buildMissingBackendHtml(errorText, installState) {
  * Mount same-origin HTTP routes under `/dsh-mcu-docs` on DSH's `webServer` service.
  * Returns a disposer function.
  */
-export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.1') {
+export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.5') {
   const defaultLang = config.language === 'en' ? 'en' : 'zh'
 
   return webServer.register({
@@ -271,6 +274,12 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.1
         if (method === 'GET' && subPath === '/status') {
           const backend = detectBackend(config)
           const installState = bridge.getInstallStatus()
+          const updateState = bridge.getUpdateStatus()
+          // Non-blocking background update check (returns cached info immediately)
+          const updateInfo = bridge.getCachedUpdateInfo(version)
+          if (!updateInfo.checked) {
+            bridge.checkForUpdates(version).catch(() => {})
+          }
           if (!backend.ok) {
             return sendJson(res, 200, {
               ok: false,
@@ -279,6 +288,8 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.1
               backendError: backend.error,
               installCommand: INSTALL_BACKEND_CMD,
               installState,
+              updateInfo,
+              updateState,
               docs: [],
               svds: [],
               pin_files: [],
@@ -297,6 +308,8 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.1
               backendCommand: backend.command,
               installCommand: INSTALL_BACKEND_CMD,
               installState,
+              updateInfo,
+              updateState,
               viewerSeq: bridge.viewerSeq,
               ...payload,
             })
@@ -308,12 +321,76 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.7.1
               backendError: err?.message ?? String(err),
               installCommand: INSTALL_BACKEND_CMD,
               installState,
+              updateInfo,
+              updateState,
               docs: [],
               svds: [],
               pin_files: [],
               discovered: { ioc_files: [], unique_mcus: [], uvprojx_files: [], pdf_files: [] },
             })
           }
+        }
+
+        // 1b. GET /dsh-mcu-docs/update-check (?force=1)
+        if (method === 'GET' && subPath === '/update-check') {
+          const force = parsed.searchParams.get('force') === '1'
+          const updateInfo = await bridge.checkForUpdates(version, { force })
+          return sendJson(res, 200, {
+            ok: true,
+            updateInfo,
+            updateState: bridge.getUpdateStatus(),
+          })
+        }
+
+        // 1c. POST /dsh-mcu-docs/self-update (trigger 1-click background engine + plugin upgrade)
+        if (method === 'POST' && subPath === '/self-update') {
+          bridge.runSelfUpdate(version).catch(() => {})
+          return sendJson(res, 200, {
+            ok: true,
+            updateState: bridge.getUpdateStatus(),
+          })
+        }
+
+        // 1d. GET /dsh-mcu-docs/catalog (?q=&vendor=)
+        if (method === 'GET' && subPath === '/catalog') {
+          const q = parsed.searchParams.get('q') || ''
+          const vendor = parsed.searchParams.get('vendor') || ''
+          const out = await bridge.callToolRaw('app_manual_catalog', { query: q, vendor })
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            catalog: out.structuredContent || { items: [], portals: [], vendors: [] },
+          })
+        }
+
+        // 1e. POST /dsh-mcu-docs/load-starter (load built-in RM0440 + RM0090 ZH starter pack)
+        if (method === 'POST' && subPath === '/load-starter') {
+          const out = await bridge.callToolRaw('app_load_starter_pack', { lang: defaultLang })
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            result: out.structuredContent || null,
+            viewerSeq: bridge.viewerSeq,
+          })
+        }
+
+        // 1f. POST /dsh-mcu-docs/import-url (download & index direct-link PDF URL)
+        if (method === 'POST' && subPath === '/import-url') {
+          const body = await readJsonBody(req)
+          const targetUrl = String(body.url || '').trim()
+          if (!targetUrl) {
+            return sendJson(res, 400, { ok: false, error: '请输入 PDF 直链地址（http:// 或 https://）。' })
+          }
+          const out = await bridge.callToolRaw('app_import_url', {
+            url: targetUrl,
+            filename: body.filename || undefined,
+            doc_id: body.doc_id || undefined,
+            lang: defaultLang,
+          })
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            text: out.text,
+            result: out.structuredContent || null,
+            viewerSeq: bridge.viewerSeq,
+          })
         }
 
         // 1b. POST /dsh-mcu-docs/install-backend (trigger/retry background Python engine auto-install)

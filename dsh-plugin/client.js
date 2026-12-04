@@ -11,7 +11,7 @@
       const { useState, useEffect, useCallback, useMemo } = React
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.7.1'
+      const PLUGIN_VERSION = '0.7.5'
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 
@@ -723,6 +723,75 @@ body[data-ds-dark-theme] .mcud-right-pane,
 }
 .mcud-msg.ok { border-left: 3px solid var(--mcud-ok); }
 .mcud-msg.bad { border-left: 3px solid var(--mcud-bad); }
+.mcud-update-bar {
+  margin-top: 12px;
+  padding: 10px 13px;
+  border-radius: 7px;
+  border: 1px solid var(--mcud-line-strong);
+  background: var(--mcud-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mcud-update-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.85em;
+}
+.mcud-chip-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+.mcud-chip-btn {
+  appearance: none;
+  border: 1px solid var(--mcud-line);
+  background: var(--mcud-canvas);
+  color: var(--mcud-mute);
+  font: inherit;
+  font-size: 0.78em;
+  padding: 3px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.mcud-chip-btn:hover { border-color: var(--mcud-fg); color: var(--mcud-fg); }
+.mcud-chip-btn[aria-pressed="true"] {
+  background: var(--mcud-inv-bg);
+  border-color: var(--mcud-inv-bg);
+  color: var(--mcud-inv-fg);
+  font-weight: 600;
+}
+.mcud-badge {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.72em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--mcud-line-strong);
+  color: var(--mcud-mute);
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.mcud-portal-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.mcud-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.mcud-sec-head h3 { margin: 0; }
 .mcud-viewer-bar {
   flex: none;
   display: flex;
@@ -1019,9 +1088,19 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const [rightNotice, setRightNotice] = useState('')
 
         const [importPath, setImportPath] = useState('')
+        const [importUrlInput, setImportUrlInput] = useState('')
         const [partInput, setPartInput] = useState('')
         const [libBusy, setLibBusy] = useState(false)
         const [libMsg, setLibMsg] = useState(null)
+
+        const [catalogQuery, setCatalogQuery] = useState('')
+        const [catalogVendor, setCatalogVendor] = useState('all')
+        const [catalogData, setCatalogData] = useState(null)
+        const [catalogLoading, setCatalogLoading] = useState(false)
+        const [downloadingId, setDownloadingId] = useState('')
+
+        const [checkingUpdate, setCheckingUpdate] = useState(false)
+        const [updateNotice, setUpdateNotice] = useState('')
 
         const [queryMode, setQueryMode] = useState('manual')
         const [queryText, setQueryText] = useState('')
@@ -1044,15 +1123,116 @@ body[data-ds-dark-theme] .mcud-right-pane,
           loadStatus()
         }, [loadStatus])
 
-        // Auto-poll while Python engine is auto-installing in the background
+        // Auto-poll while Python engine is auto-installing or self-updating in the background
         const installStatus = status && status.installState ? status.installState.status : 'idle'
+        const updateStatus = status && status.updateState ? status.updateState.status : 'idle'
         useEffect(() => {
-          if (installStatus !== 'installing') return
+          if (installStatus !== 'installing' && updateStatus !== 'updating') return
           const timer = setInterval(() => {
             loadStatus()
-          }, 3000)
+          }, 2800)
           return () => clearInterval(timer)
-        }, [installStatus, loadStatus])
+        }, [installStatus, updateStatus, loadStatus])
+
+        const loadCatalog = useCallback(async (q = '', vendor = 'all') => {
+          setCatalogLoading(true)
+          try {
+            const params = new URLSearchParams()
+            if (q.trim()) params.set('q', q.trim())
+            if (vendor && vendor !== 'all') params.set('vendor', vendor)
+            const res = await fetchJson(`/dsh-mcu-docs/catalog?${params.toString()}`)
+            if (res && res.catalog) setCatalogData(res.catalog)
+          } catch {} finally {
+            setCatalogLoading(false)
+          }
+        }, [])
+
+        useEffect(() => {
+          if (tab === 'library' && status && status.backendInstalled) {
+            loadCatalog(catalogQuery, catalogVendor)
+          }
+        }, [tab, status && status.backendInstalled, catalogQuery, catalogVendor, loadCatalog])
+
+        const handleCheckUpdate = useCallback(async () => {
+          setCheckingUpdate(true)
+          setUpdateNotice('')
+          try {
+            const res = await fetchJson('/dsh-mcu-docs/update-check?force=1')
+            if (res && res.updateInfo) {
+              setStatus((prev) => (prev ? { ...prev, updateInfo: res.updateInfo, updateState: res.updateState || prev.updateState } : prev))
+              if (res.updateInfo.hasUpdate) {
+                setUpdateNotice(`检测到新版本 v${res.updateInfo.latestVersion}，可点击「一键更新」直接升级。`)
+              } else if (res.updateInfo.error) {
+                setUpdateNotice(`版本检测失败（${res.updateInfo.error}），请稍后重试。`)
+              } else {
+                setUpdateNotice(`当前 v${PLUGIN_VERSION} 已是最新版本。`)
+                setTimeout(() => setUpdateNotice(''), 3500)
+              }
+            }
+          } catch (err) {
+            setUpdateNotice(`检查更新失败：${String(err)}`)
+          } finally {
+            setCheckingUpdate(false)
+          }
+        }, [])
+
+        const handleSelfUpdate = useCallback(async () => {
+          setUpdateNotice('')
+          try {
+            await fetchJson('/dsh-mcu-docs/self-update', { method: 'POST' })
+            await loadStatus()
+          } catch (err) {
+            setUpdateNotice(`启动更新失败：${String(err)}`)
+          }
+        }, [loadStatus])
+
+        const handleLoadStarter = useCallback(async () => {
+          setLibBusy(true)
+          setLibMsg(null)
+          try {
+            const res = await fetchJson('/dsh-mcu-docs/load-starter', { method: 'POST' })
+            if (res.ok) {
+              setLibMsg({ ok: true, text: '已加载内置开箱示例手册（RM0440 STM32G4 §26.4.18 + RM0090 中文节选 + ES0182），已同步高亮到阅读器！' })
+              await loadStatus()
+              if (openInRightSidebar()) {
+                // Right sidebar opened directly onto RM0440 highlight
+              }
+            } else {
+              setLibMsg({ ok: false, text: res.error || '加载示例手册失败' })
+            }
+          } catch (err) {
+            setLibMsg({ ok: false, text: String(err) })
+          } finally {
+            setLibBusy(false)
+          }
+        }, [loadStatus])
+
+        const handleImportUrl = useCallback(async (urlOverride, itemId = '', suggestedName = '') => {
+          const targetUrl = String(urlOverride ?? importUrlInput).trim()
+          if (!targetUrl) return
+          setLibBusy(true)
+          setDownloadingId(itemId || 'custom')
+          setLibMsg({ ok: true, text: `正在后台下载并建立行级索引：${suggestedName || targetUrl}（大体积手册可能需要 10~30 秒）...` })
+          try {
+            const res = await fetchJson('/dsh-mcu-docs/import-url', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: targetUrl, filename: suggestedName || undefined }),
+            })
+            if (res.ok) {
+              setLibMsg({ ok: true, text: `下载并索引完成！可在上方「已索引 PDF 手册库」中直接打开。` })
+              if (!urlOverride) setImportUrlInput('')
+              await loadStatus()
+            } else {
+              setLibMsg({ ok: false, text: res.error || res.text || '在线下载失败，请点击「官网下载」后拖入阅读器。' })
+            }
+          } catch (err) {
+            setLibMsg({ ok: false, text: String(err) })
+          } finally {
+            setLibBusy(false)
+            setDownloadingId('')
+          }
+        }, [importUrlInput, loadStatus])
 
         const handleCopy = useCallback(async (key, text) => {
           await copyText(text)
@@ -1195,7 +1375,12 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const installCmd = (status && status.installCommand) || 'pip install git+https://github.com/rar-zip/mcu-docs-mcp.git'
         const backendOk = Boolean(status && status.backendInstalled)
         const isInstalling = installStatus === 'installing'
+        const isUpdating = updateStatus === 'updating'
         const installLogs = (status && status.installState && Array.isArray(status.installState.logs)) ? status.installState.logs : []
+        const updateInfo = (status && status.updateInfo) || null
+        const updateState = (status && status.updateState) || null
+        const updateLogs = (updateState && Array.isArray(updateState.logs)) ? updateState.logs : []
+        const hasNewVersion = Boolean(updateInfo && updateInfo.hasUpdate)
         const hasRightSidebar = Boolean(services.sidebarRight)
 
         return h(
@@ -1231,6 +1416,12 @@ body[data-ds-dark-theme] .mcud-right-pane,
                 { className: 'mcud-row' },
                 h(
                   'button',
+                  { type: 'button', className: 'mcud-btn', onClick: handleCheckUpdate, disabled: checkingUpdate || isUpdating },
+                  h(VectorIcon, { name: 'download', size: 13 }),
+                  checkingUpdate ? '检测中' : hasNewVersion ? `新版本 v${updateInfo.latestVersion}` : '检查更新',
+                ),
+                h(
+                  'button',
                   { type: 'button', className: 'mcud-btn', onClick: loadStatus, disabled: loading },
                   h(VectorIcon, { name: 'refresh', size: 13 }),
                   loading ? '检测中' : t('btn.refresh'),
@@ -1254,6 +1445,62 @@ body[data-ds-dark-theme] .mcud-right-pane,
 
             rightNotice
               ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, rightNotice)
+              : null,
+
+            updateNotice && !hasNewVersion && !isUpdating
+              ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, updateNotice)
+              : null,
+
+            (hasNewVersion || isUpdating || (updateState && (updateState.status === 'updated' || updateState.status === 'failed')))
+              ? h(
+                  'div',
+                  { className: 'mcud-update-bar' },
+                  h(
+                    'div',
+                    { className: 'mcud-update-head' },
+                    h(
+                      'span',
+                      { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } },
+                      h(VectorIcon, { name: isUpdating ? 'refresh' : 'download', size: 14 }),
+                      isUpdating
+                        ? '正在后台升级本地 Python 硬件引擎与 DSH 插件...'
+                        : updateState && updateState.status === 'updated'
+                          ? (updateState.needsRestart ? '更新完成！重载或重启 DeepSeek Harness 即可启用新版界面。' : '全部组件已是最新版本。')
+                          : updateState && updateState.status === 'failed'
+                            ? `自动更新失败：${updateState.error || '请检查网络'}`
+                            : `发现新版本 v${updateInfo.latestVersion}（当前 v${PLUGIN_VERSION}）`,
+                    ),
+                    h(
+                      'div',
+                      { className: 'mcud-row', style: { gap: '6px' } },
+                      updateInfo && updateInfo.releaseUrl
+                        ? h(
+                            'a',
+                            { href: updateInfo.releaseUrl, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
+                            h(VectorIcon, { name: 'external', size: 12 }),
+                            '更新日志',
+                          )
+                        : null,
+                      updateInfo && updateInfo.updateCommand
+                        ? h(
+                            'button',
+                            { type: 'button', className: 'mcud-btn sm', onClick: () => handleCopy('update-cmd', updateInfo.updateCommand) },
+                            h(VectorIcon, { name: copiedKey === 'update-cmd' ? 'check' : 'copy', size: 12 }),
+                            copiedKey === 'update-cmd' ? '已复制' : '复制插件更新命令',
+                          )
+                        : null,
+                      h(
+                        'button',
+                        { type: 'button', className: 'mcud-btn primary sm', onClick: handleSelfUpdate, disabled: isUpdating },
+                        h(VectorIcon, { name: 'download', size: 12 }),
+                        isUpdating ? '升级中...' : '一键更新',
+                      ),
+                    ),
+                  ),
+                  updateLogs.length > 0
+                    ? h('pre', { className: 'mcud-pre', style: { marginTop: 0, maxHeight: '115px' } }, updateLogs.join('\n'))
+                    : null,
+                )
               : null,
 
             h(
@@ -1381,9 +1628,9 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       h(
                         'div',
                         { className: 'mcud-step' },
-                        h('div', { className: 'mcud-step-num' }, '01 / IMPORT'),
-                        h('strong', null, '导入你的芯片手册'),
-                        h('span', null, '在「资料库与芯片」粘贴本地 PDF/文件夹，或直接把 PDF 拖进阅读器，秒建中英文行级索引。'),
+                        h('div', { className: 'mcud-step-num' }, '01 / MANUALS'),
+                        h('strong', null, '开箱即用 · 随时扩展芯片手册'),
+                        h('span', null, '首次启用已内置 STM32G4 (RM0440) 与 F407 示例手册；在「资料库与芯片」可查主流芯片官方下载或一键在线导入，也可直接拖入任意 PDF。'),
                       ),
                       h(
                         'div',
@@ -1517,9 +1764,29 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, h(VectorIcon, { name: 'book', size: 15 }), `已索引 PDF 手册库（${docs.length}）`),
+                    h(
+                      'div',
+                      { className: 'mcud-sec-head' },
+                      h('h3', null, h(VectorIcon, { name: 'book', size: 15 }), `已索引 PDF 手册库（${docs.length}）`),
+                      h(
+                        'button',
+                        { type: 'button', className: 'mcud-btn sm', onClick: handleLoadStarter, disabled: libBusy || !backendOk },
+                        h(VectorIcon, { name: 'book', size: 12 }),
+                        '加载开箱示例手册 (RM0440/RM0090)',
+                      ),
+                    ),
                     docs.length === 0
-                      ? h('p', { className: 'hint' }, '当前尚未索引任何 PDF 手册。导入后即可在对话与右侧阅读器中秒级检索。')
+                      ? h(
+                          'div',
+                          { className: 'mcud-row', style: { marginTop: '8px' } },
+                          h('p', { className: 'hint', style: { margin: 0 } }, '当前尚未索引任何 PDF 手册。可一键加载内置体验手册，或在下方「主流芯片手册中心」下载/在线导入。'),
+                          h(
+                            'button',
+                            { type: 'button', className: 'mcud-btn primary sm', onClick: handleLoadStarter, disabled: libBusy || !backendOk },
+                            h(VectorIcon, { name: 'book', size: 12 }),
+                            '一键加载开箱示例',
+                          ),
+                        )
                       : h(
                           'div',
                           { className: 'mcud-list' },
@@ -1554,6 +1821,149 @@ body[data-ds-dark-theme] .mcud-right-pane,
                             ),
                           ),
                         ),
+                  ),
+
+                  h(
+                    'div',
+                    { className: 'mcud-sec' },
+                    h('h3', null, h(VectorIcon, { name: 'search', size: 15 }), '主流芯片手册查找与官网下载中心'),
+                    h('p', { className: 'hint' }, '涵盖 STM32 / 兆易 GD32 / 沁恒 CH32V / 乐鑫 ESP32 / RP2040 / NXP / TI / Nordic 与常见传感器。标有「一键在线导入」的可直接后台下载建索引；其余点「官网下载」保存后拖入阅读器即可。'),
+                    h(
+                      'div',
+                      { className: 'mcud-row' },
+                      h('input', {
+                        type: 'text',
+                        className: 'mcud-input',
+                        value: catalogQuery,
+                        onChange: (e) => setCatalogQuery(e.target.value),
+                        placeholder: '搜芯片或手册编号：RM0440 / G474 / F103 / GD32 / CH32V / ESP32-S3 / RP2040 / DRV8323',
+                      }),
+                    ),
+                    h(
+                      'div',
+                      { className: 'mcud-chip-bar' },
+                      [
+                        ['all', '全部'],
+                        ['ST', 'STM32'],
+                        ['Espressif', 'ESP32 (直链)'],
+                        ['Raspberry Pi', 'RP2040/2350 (直链)'],
+                        ['GigaDevice', '兆易 GD32'],
+                        ['WCH', '沁恒 CH32V'],
+                        ['NXP', 'NXP'],
+                        ['TI', 'TI'],
+                        ['Nordic', 'Nordic'],
+                      ].map(([val, label]) =>
+                        h(
+                          'button',
+                          {
+                            key: val,
+                            type: 'button',
+                            className: 'mcud-chip-btn',
+                            'aria-pressed': catalogVendor === val ? 'true' : 'false',
+                            onClick: () => setCatalogVendor(val),
+                          },
+                          label,
+                        ),
+                      ),
+                    ),
+                    catalogLoading && !catalogData
+                      ? h('p', { className: 'hint' }, '正在加载主流芯片手册目录...')
+                      : catalogData && Array.isArray(catalogData.items) && catalogData.items.length > 0
+                        ? h(
+                            'div',
+                            { className: 'mcud-list', style: { maxHeight: '320px', overflowY: 'auto' } },
+                            catalogData.items.map((item) =>
+                              h(
+                                'div',
+                                { key: item.id, className: 'mcud-item' },
+                                h(
+                                  'div',
+                                  { style: { flex: '1', minWidth: '220px' } },
+                                  h(
+                                    'div',
+                                    { className: 'mcud-item-title' },
+                                    item.id,
+                                    h('span', { className: 'mcud-badge' }, `${item.vendor} · ${item.family}`),
+                                    item.starter_included ? h('span', { className: 'mcud-badge' }, '已含体验节选') : null,
+                                  ),
+                                  h('div', { className: 'mcud-item-meta', style: { fontFamily: 'inherit', marginTop: '2px' } }, item.title_zh),
+                                ),
+                                h(
+                                  'div',
+                                  { className: 'mcud-row', style: { gap: '6px' } },
+                                  item.direct_import
+                                    ? h(
+                                        'button',
+                                        {
+                                          type: 'button',
+                                          className: 'mcud-btn primary sm',
+                                          disabled: libBusy || !backendOk,
+                                          onClick: () => handleImportUrl(item.official_url, item.id, `${item.id}.pdf`),
+                                        },
+                                        h(VectorIcon, { name: 'download', size: 12 }),
+                                        downloadingId === item.id ? '导入中...' : '一键在线导入',
+                                      )
+                                    : null,
+                                  item.cn_url
+                                    ? h(
+                                        'a',
+                                        { href: item.cn_url, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
+                                        h(VectorIcon, { name: 'external', size: 12 }),
+                                        'ST 中文网',
+                                      )
+                                    : null,
+                                  h(
+                                    'a',
+                                    { href: item.official_url, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
+                                    h(VectorIcon, { name: 'external', size: 12 }),
+                                    '官网下载',
+                                  ),
+                                ),
+                              ),
+                            ),
+                          )
+                        : h('p', { className: 'hint' }, '目录中未直接命中该型号，请点击下方官方/立创商城快捷入口检索 PDF：'),
+
+                    catalogData && Array.isArray(catalogData.portals)
+                      ? h(
+                          'div',
+                          { className: 'mcud-portal-row' },
+                          catalogData.portals.map((p) =>
+                            h(
+                              'a',
+                              {
+                                key: p.id,
+                                href: p.resolved_url || p.url,
+                                target: '_blank',
+                                rel: 'noopener noreferrer',
+                                className: 'mcud-btn sm',
+                                title: p.name_zh,
+                              },
+                              h(VectorIcon, { name: 'external', size: 11 }),
+                              p.vendor,
+                            ),
+                          ),
+                        )
+                      : null,
+
+                    h(
+                      'div',
+                      { className: 'mcud-row', style: { marginTop: '12px' } },
+                      h('input', {
+                        type: 'text',
+                        className: 'mcud-input',
+                        value: importUrlInput,
+                        onChange: (e) => setImportUrlInput(e.target.value),
+                        onKeyDown: (e) => { if (e.key === 'Enter') handleImportUrl() },
+                        placeholder: '或粘贴任意官方 PDF 直链地址（https://.../manual.pdf）一键下载并建索引',
+                      }),
+                      h(
+                        'button',
+                        { type: 'button', className: 'mcud-btn', onClick: () => handleImportUrl(), disabled: libBusy || !backendOk || !importUrlInput.trim() },
+                        h(VectorIcon, { name: 'download', size: 13 }),
+                        downloadingId === 'custom' ? '下载中...' : 'URL 在线导入',
+                      ),
+                    ),
                   ),
 
                   h(

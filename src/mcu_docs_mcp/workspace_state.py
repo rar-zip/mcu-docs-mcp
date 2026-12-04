@@ -11,6 +11,7 @@ import tempfile
 import time
 import uuid
 
+from .manual_catalog import download_pdf_from_url, seed_starter_manuals
 from .pdf_index import ManualIndex
 from .pin_af import PinDatabase
 from .svd_index import SvdDatabase
@@ -263,6 +264,34 @@ class WorkspaceRegistry:
             "total_docs": len(self.index.list_document_summaries()),
         }
 
+    def import_url(
+        self,
+        url: str,
+        filename: str | None = None,
+        doc_id: str | None = None,
+        title: str | None = None,
+    ) -> dict:
+        self.ensure_bootstrapped()
+        saved_path = download_pdf_from_url(url, self.manuals_dir, filename=filename)
+        meta = self.index.index_pdf(saved_path, doc_id=doc_id, title=title)
+        return {
+            "status": "indexed",
+            "url": url,
+            "path": str(saved_path),
+            "doc_id": meta["doc_id"],
+            "title": meta.get("title") or meta["doc_id"],
+            "page_count": meta.get("page_count"),
+        }
+
+    def load_starter_pack(self) -> dict:
+        self.ensure_bootstrapped()
+        seeded = seed_starter_manuals(self.index, self.data_dir, force=True)
+        return {
+            "status": "loaded",
+            "seeded": seeded,
+            "total_docs": len(self.index.list_document_summaries()),
+        }
+
     def remove_document(self, doc_id: str, delete_managed_file: bool = False) -> bool:
         doc = self.index.get_document(doc_id)
         if doc is None:
@@ -369,6 +398,11 @@ class WorkspaceRegistry:
                 self.index.index_pdf(pdf_path)
             except Exception:
                 pass
+
+        # For pip/uvx-installed users outside the git repo, auto-seed built-in starter manuals once
+        # so first-time users immediately have RM0440 (STM32G4) + RM0090 ZH + ES0182 ready to browse.
+        if not self.index.list_documents():
+            seed_starter_manuals(self.index, self.data_dir, force=False)
 
         self.svd_files = sorted(set(svd_files))
         self.pin_files = sorted(set(pin_files))
