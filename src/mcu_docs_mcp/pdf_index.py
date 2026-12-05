@@ -316,6 +316,8 @@ class ManualIndex:
         force: bool = False,
     ) -> dict:
         path = Path(pdf_path).resolve()
+        if path.is_dir():
+            raise IsADirectoryError(f"Expected a PDF file, got a directory (use index_directory instead): {path}")
         if not path.exists():
             raise FileNotFoundError(f"PDF not found: {path}")
 

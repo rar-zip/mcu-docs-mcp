@@ -33,7 +33,7 @@
 
 - 在 `dsh-market` 搜索 **`dsh-mcu-docs`** 一键安装，或命令行安装：
   ```bash
-  dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.6/dsh-mcu-docs-0.7.6.tgz
+  dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.7/dsh-mcu-docs-0.7.7.tgz
   ```
 - 后续版本可在左侧栏 **「MCU 助手」** 顶部直接点击 **「检查更新 / 一键更新」** 完成升级。
 

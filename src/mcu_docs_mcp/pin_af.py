@@ -91,8 +91,13 @@ class PinDatabase:
         p = Path(path)
         if p.is_dir():
             raise IsADirectoryError(f"Expected STM32 Pin XML file, got directory: {p}")
-        tree = ET.parse(str(p))
-        root = tree.getroot()
+        if not p.is_file():
+            raise FileNotFoundError(f"STM32 Pin XML file not found: {p}")
+        try:
+            tree = ET.parse(str(p))
+            root = tree.getroot()
+        except ET.ParseError as err:
+            raise ValueError(f"Corrupted or invalid STM32 Pin XML file '{p}': {err}") from err
         mcu_name = root.attrib.get("RefName", p.stem)
         family = root.attrib.get("Family", "")
         package = root.attrib.get("Package", "")
@@ -172,6 +177,7 @@ class PinDatabase:
 
     def lookup(self, query: str, limit: int = 20) -> dict:
         """Look up by pin name (e.g. 'PA9', 'PA13 (JTMS-SWDIO)') or signal/peripheral (e.g. 'TIM1_CH2', 'USART1')."""
+        limit = max(1, int(limit)) if isinstance(limit, int) and not isinstance(limit, bool) else 20
         q = query.strip().upper()
         exact_pin = self._find_pin(q)
         if exact_pin is not None:

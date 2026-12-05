@@ -30,17 +30,22 @@ def _parse_int_loose(val: str | None) -> int | None:
     return int(nums[-1]) if nums else None
 
 
+def _safe_dict(container: dict, key: str) -> dict:
+    val = container.get(key)
+    return val if isinstance(val, dict) else {}
+
+
 def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
     """Compute semantic diff between two parsed .ioc structures."""
     if not isinstance(before, dict) or not isinstance(after, dict):
         raise ValueError("diff_ioc requires both 'before' and 'after' to be parsed .ioc dicts.")
     eff_lang = resolve_lang(lang)
     pin_changes: list[dict] = []
-    b_pins = before.get("pins", {})
-    a_pins = after.get("pins", {})
+    b_pins = _safe_dict(before, "pins")
+    a_pins = _safe_dict(after, "pins")
     for pin in sorted(set(b_pins) | set(a_pins)):
-        bp = b_pins.get(pin, {})
-        ap = a_pins.get(pin, {})
+        bp = b_pins.get(pin) if isinstance(b_pins.get(pin), dict) else {}
+        ap = a_pins.get(pin) if isinstance(a_pins.get(pin), dict) else {}
         b_sig = bp.get("signal", "(unassigned)")
         a_sig = ap.get("signal", "(unassigned)")
         b_lbl = bp.get("label", "")
@@ -61,8 +66,8 @@ def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
             )
 
     clock_changes: list[dict] = []
-    b_clk = before.get("clocks", {})
-    a_clk = after.get("clocks", {})
+    b_clk = _safe_dict(before, "clocks")
+    a_clk = _safe_dict(after, "clocks")
     for key in sorted(set(b_clk) | set(a_clk)):
         if key.endswith("_hz"):
             continue
@@ -72,11 +77,11 @@ def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
             clock_changes.append({"domain": key, "before": bv, "after": av})
 
     periph_changes: list[dict] = []
-    b_per = before.get("peripherals", {})
-    a_per = after.get("peripherals", {})
+    b_per = _safe_dict(before, "peripherals")
+    a_per = _safe_dict(after, "peripherals")
     for periph in sorted(set(b_per) | set(a_per)):
-        bp = b_per.get(periph, {})
-        ap = a_per.get(periph, {})
+        bp = b_per.get(periph) if isinstance(b_per.get(periph), dict) else {}
+        ap = a_per.get(periph) if isinstance(a_per.get(periph), dict) else {}
         for param in sorted(set(bp) | set(ap)):
             bv = bp.get(param)
             av = ap.get(param)
@@ -91,8 +96,8 @@ def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
                 )
 
     dma_changes: list[dict] = []
-    b_dma = before.get("dma", {})
-    a_dma = after.get("dma", {})
+    b_dma = _safe_dict(before, "dma")
+    a_dma = _safe_dict(after, "dma")
     for dkey in sorted(set(b_dma) | set(a_dma)):
         if b_dma.get(dkey) != a_dma.get(dkey):
             dma_changes.append({"dma_key": dkey, "before": b_dma.get(dkey), "after": a_dma.get(dkey)})
@@ -233,8 +238,10 @@ def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None, lang:
     if after_ioc is not None and not isinstance(after_ioc, dict):
         raise ValueError("diff_uvprojx 'after_ioc' must be a parsed .ioc dict or None.")
     eff_lang = resolve_lang(lang)
-    b_targets = {t["target_name"]: t for t in before.get("targets", [])}
-    a_targets = {t["target_name"]: t for t in after.get("targets", [])}
+    raw_bt = before.get("targets")
+    raw_at = after.get("targets")
+    b_targets = {str(t.get("target_name", "")): t for t in (raw_bt if isinstance(raw_bt, list) else []) if isinstance(t, dict)}
+    a_targets = {str(t.get("target_name", "")): t for t in (raw_at if isinstance(raw_at, list) else []) if isinstance(t, dict)}
 
     target_diffs: list[dict] = []
     warnings: list[dict] = []

@@ -11,7 +11,7 @@
       const { useState, useEffect, useCallback, useMemo } = React
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.7.6'
+      const PLUGIN_VERSION = '0.7.7'
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 

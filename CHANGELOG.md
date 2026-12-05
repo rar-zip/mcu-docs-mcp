@@ -2,6 +2,22 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.7.7] - 2026-12-05
+
+### Post-v0.7.6 Brutal Fuzzing Fixes (30+ Adversarial Edge Cases Eliminated)
+- **Calculators Hardening (`calculators.py`)**:
+  - Fixed `ZeroDivisionError` in `calc_uart_baud` when low `pclk_mhz` rounds `USART_BRR` to `0x0000`.
+  - Fixed `OverflowError` / `AssertionError` / silent `NaN` propagation across `calc_tim_deadtime`, `calc_tim_pwm`, `calc_uart_baud`, `eval_can_bittiming`, `calc_can_bittiming`, and `calc_fdcan_bittiming` via `_require_finite_number`, strict `0 < sample_point_pct < 100`, `1 <= counter_bits <= 32`, and `bool` rejection.
+  - Enforced strict 32-bit unsigned bounds (`0x00000000..0xFFFFFFFF`) in `decode_cortex_m_fault` so negative or >32-bit values raise `ValueError` instead of producing `"0x-0000001"`.
+- **SVD & Pin XML Parser Hardening (`svd_index.py`, `pin_af.py`)**:
+  - Fixed raw `int()` crash on non-numeric `<lsb>`/`<msb>` tags, handled reversed `<bitRange>`, clamped negative `bitOffset`/zero `bitWidth`, and eliminated OOM allocation on huge `<dimIndex>` ranges (e.g. `0-5000000`).
+  - Wrapped `ET.ParseError` in clean `ValueError` in both `SvdDatabase.from_file` and `PinDatabase.from_xml`, enforced unsigned bounds in `decode_register_value`, and clamped `PinDatabase.lookup(limit)`.
+- **Security & Path/Diff Hardening (`parsing.py`, `semantic_diff.py`, `pdf_index.py`, `manual_catalog.py`)**:
+  - Blocked Windows Alternate Data Streams (`file.c:stream`), drive-relative paths (`C:win.ini`), and trailing-dot segment obfuscation (`Windows.`) in `resolve_safe_path`.
+  - Hardened `diff_ioc` and `diff_uvprojx` against malformed `None`/non-dict inner fields (`pins`, `clocks`, `dma`, `targets`).
+  - Added explicit `IsADirectoryError` guard in `ManualIndex.index_pdf` and loopback/link-local SSRF guard (`127.0.0.1`/`localhost`/`::1`/`169.254.x.x`) in `download_pdf_from_url`.
+  - Solidified all adversarial regression cases in `tests/test_v077_fuzz_fixes.py`.
+
 ## [0.7.6] - 2026-12-05
 
 ### Hardening & Defect Elimination (BUG-01, 02, 03, 05, 08, 09, 10, 11, 12, 13 + Registry Persistence)

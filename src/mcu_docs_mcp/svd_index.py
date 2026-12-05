@@ -32,16 +32,20 @@ def _parse_bit_range(field_elem: ET.Element) -> tuple[int, int]:
     if bit_range:
         m = re.match(r"\[(\d+):(\d+)\]", bit_range)
         if m:
-            msb, lsb = int(m.group(1)), int(m.group(2))
+            a, b = int(m.group(1)), int(m.group(2))
+            lsb, msb = min(a, b), max(a, b)
             return lsb, max(1, msb - lsb + 1)
     lsb_txt = _clean_text(field_elem, "lsb")
     msb_txt = _clean_text(field_elem, "msb")
     if lsb_txt and msb_txt:
-        lsb, msb = int(lsb_txt), int(msb_txt)
-        return lsb, max(1, msb - lsb + 1)
-    offset = _parse_int(_clean_text(field_elem, "bitOffset"), 0)
-    width = _parse_int(_clean_text(field_elem, "bitWidth"), 1)
-    return offset, max(1, width)
+        lsb_v = parse_mcu_int(lsb_txt, default=None)
+        msb_v = parse_mcu_int(msb_txt, default=None)
+        if lsb_v is not None and msb_v is not None:
+            lsb, msb = min(max(0, lsb_v), max(0, msb_v)), max(max(0, lsb_v), max(0, msb_v))
+            return lsb, max(1, msb - lsb + 1)
+    offset = max(0, _parse_int(_clean_text(field_elem, "bitOffset"), 0))
+    width = max(1, _parse_int(_clean_text(field_elem, "bitWidth"), 1))
+    return offset, width
 
 
 def _expand_dim_indices(dim: int, dim_index: str) -> list[str]:
@@ -55,14 +59,13 @@ def _expand_dim_indices(dim: int, dim_index: str) -> list[str]:
         m = re.match(r"^(\d+)-(\d+)$", dim_index.strip())
         if m:
             start, end = int(m.group(1)), int(m.group(2))
-            seq = [str(i) for i in range(start, end + 1)]
-            if len(seq) == dim:
-                return seq
+            if end >= start and (end - start + 1) == dim:
+                return [str(i) for i in range(start, end + 1)]
         m_alpha = re.match(r"^([A-Za-z])-([A-Za-z])$", dim_index.strip())
         if m_alpha:
-            seq = [chr(c) for c in range(ord(m_alpha.group(1)), ord(m_alpha.group(2)) + 1)]
-            if len(seq) == dim:
-                return seq
+            start_c, end_c = ord(m_alpha.group(1)), ord(m_alpha.group(2))
+            if end_c >= start_c and (end_c - start_c + 1) == dim:
+                return [chr(c) for c in range(start_c, end_c + 1)]
     return [str(i) for i in range(dim)]
 
 
@@ -178,8 +181,13 @@ class SvdDatabase:
         p = Path(path)
         if p.is_dir():
             raise IsADirectoryError(f"Expected CMSIS-SVD XML file, got directory: {p}")
-        tree = ET.parse(str(p))
-        root = tree.getroot()
+        if not p.is_file():
+            raise FileNotFoundError(f"CMSIS-SVD file not found: {p}")
+        try:
+            tree = ET.parse(str(p))
+            root = tree.getroot()
+        except ET.ParseError as err:
+            raise ValueError(f"Corrupted or invalid CMSIS-SVD XML file '{p}': {err}") from err
         device_name = _clean_text(root, "name", p.stem)
         default_size = _parse_int(_clean_text(root, "size"), 32)
         default_reset = _parse_int(_clean_text(root, "resetValue"), 0)
@@ -491,9 +499,10 @@ class SvdDatabase:
         if r_obj is None:
             raise KeyError(f"Register '{register}' not found on peripheral '{peripheral}'")
 
-        val = raw_value if isinstance(raw_value, int) else parse_mcu_int(str(raw_value), default=None, prefer_hex=True, strict=True)
-        if val is None:
-            raise ValueError(f"Invalid register value: {raw_value!r}")
+        val = raw_value if (isinstance(raw_value, int) and not isinstance(raw_value, bool)) else parse_mcu_int(str(raw_value), default=None, prefer_hex=True, strict=True)
+        max_val = (1 << max(32, r_obj.size)) - 1
+        if val is None or not (0 <= val <= max_val):
+            raise ValueError(f"Register value must be in 0..0x{max_val:X} (got {raw_value!r})")
         decoded_fields = []
         for f in r_obj.fields:
             field_val = (val & f.mask) >> f.lsb

@@ -207,7 +207,16 @@ def resolve_safe_path(
 
     # Check Windows drive letter or POSIX absolute path
     is_win_abs = bool(re.match(r"^[A-Za-z]:/", norm)) or bool(re.match(r"^[A-Za-z]:$", norm))
+    is_win_drive_rel = bool(re.match(r"^[A-Za-z]:[^/]", norm))
     is_posix_abs = norm.startswith("/")
+
+    if is_win_drive_rel:
+        return None, "WINDOWS_DRIVE_RELATIVE_PATH_REJECTED"
+
+    # Reject Windows Alternate Data Streams (e.g. "main.c:evil_stream") or stray colons outside leading drive prefix
+    colon_check = norm[2:] if is_win_abs else norm
+    if ":" in colon_check:
+        return None, "WINDOWS_ADS_OR_COLON_IN_PATH"
 
     low_norm = norm.lower()
     for sub in _SENSITIVE_SUBSTRINGS:
@@ -216,7 +225,8 @@ def resolve_safe_path(
 
     parts = [p for p in norm.split("/") if p and p != "."]
     for seg in parts:
-        if seg.lower() in _SENSITIVE_SEGMENTS:
+        seg_clean = seg.lower().rstrip(". ")
+        if seg_clean in _SENSITIVE_SEGMENTS:
             return None, "PATH_TRAVERSAL_SENSITIVE_TARGET"
 
     if is_win_abs or is_posix_abs:

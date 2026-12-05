@@ -12,6 +12,15 @@ if TYPE_CHECKING:
     from .svd_index import SvdDatabase
 
 
+def _require_finite_number(val: float | int, name: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {val!r}")
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"{name} must be finite (got {val!r})")
+    return f
+
+
 def _dtg_value_in_dts(dtg: int) -> tuple[int, int, str]:
     """Return (ticks_of_tdts, range_index, formula_str) for STM32 TIMx_BDTR.DTG[7:0]."""
     if not (0 <= dtg <= 0xFF):
@@ -34,11 +43,13 @@ def _dtg_value_in_dts(dtg: int) -> tuple[int, int, str]:
 
 def calc_tim_deadtime(tim_clk_mhz: float, target_ns: float, ckd_div: int = 1) -> dict:
     """Calculate exact STM32 TIMx_BDTR.DTG[7:0] encoding across all 4 nonlinear ranges."""
+    tim_clk_mhz = _require_finite_number(tim_clk_mhz, "tim_clk_mhz")
+    target_ns = _require_finite_number(target_ns, "target_ns")
     if tim_clk_mhz <= 0:
         raise ValueError("tim_clk_mhz must be positive")
     if target_ns < 0:
         raise ValueError("target_ns must be non-negative")
-    if ckd_div not in (1, 2, 4):
+    if isinstance(ckd_div, bool) or ckd_div not in (1, 2, 4):
         raise ValueError("ckd_div (TIMx_CR1.CKD) must be 1, 2, or 4")
 
     t_dts_ns = (ckd_div * 1000.0) / tim_clk_mhz
@@ -92,6 +103,11 @@ def calc_tim_pwm(
     counter_bits: int = 16,
 ) -> dict:
     """Compute optimal PSC, ARR, and CCR for a target PWM frequency and duty cycle (16/32-bit safe)."""
+    tim_clk_mhz = _require_finite_number(tim_clk_mhz, "tim_clk_mhz")
+    target_freq_hz = _require_finite_number(target_freq_hz, "target_freq_hz")
+    duty_percent = _require_finite_number(duty_percent, "duty_percent")
+    if isinstance(counter_bits, bool) or not isinstance(counter_bits, int) or not (1 <= counter_bits <= 32):
+        raise ValueError(f"counter_bits must be an integer between 1 and 32 (got {counter_bits!r})")
     if tim_clk_mhz <= 0 or target_freq_hz <= 0:
         raise ValueError("tim_clk_mhz and target_freq_hz must be positive")
     if not (0.0 <= duty_percent <= 100.0):
@@ -166,19 +182,29 @@ def calc_tim_pwm(
 
 def calc_uart_baud(pclk_mhz: float, baudrate: int, oversampling: int = 16) -> dict:
     """Compute STM32 USART_BRR register value, 16-bit validity bounds, and actual baudrate error."""
-    if pclk_mhz <= 0 or baudrate <= 0:
+    pclk_mhz = _require_finite_number(pclk_mhz, "pclk_mhz")
+    baudrate_f = _require_finite_number(baudrate, "baudrate")
+    if pclk_mhz <= 0 or baudrate_f <= 0:
         raise ValueError("pclk_mhz and baudrate must be positive")
-    if oversampling not in (8, 16):
+    if isinstance(oversampling, bool) or oversampling not in (8, 16):
         raise ValueError("oversampling must be 8 or 16")
 
     pclk_hz = pclk_mhz * 1_000_000.0
-    usartdiv = pclk_hz / (oversampling * baudrate)
+    usartdiv = pclk_hz / (oversampling * baudrate_f)
+    if not math.isfinite(usartdiv):
+        raise ValueError("Computed USARTDIV overflowed; check pclk_mhz and baudrate")
     mantissa = int(usartdiv)
     frac_steps = oversampling
     fraction = round((usartdiv - mantissa) * frac_steps)
     if fraction >= frac_steps:
         mantissa += 1
         fraction = 0
+
+    if mantissa == 0 and fraction == 0:
+        raise ValueError(
+            f"pclk_mhz ({pclk_mhz:g} MHz) is too low for baudrate {baudrate} bps at oversampling={oversampling} "
+            "(USART_BRR rounds to 0x0000, causing hardware divide-by-zero)."
+        )
 
     if oversampling == 16:
         brr = (mantissa << 4) | (fraction & 0xF)
@@ -244,6 +270,7 @@ def eval_can_bittiming(
 
     Supports both classical STM32 bxCAN (CAN_BTR) and CAN FD (FDCAN NBTP).
     """
+    pclk_mhz = _require_finite_number(pclk_mhz, "pclk_mhz")
     if pclk_mhz <= 0:
         raise ValueError("pclk_mhz must be positive")
 
@@ -317,9 +344,14 @@ def calc_can_bittiming(
     sjw: int = 1,
 ) -> dict:
     """Find optimal bxCAN BRP, TS1 (1..16), TS2 (sjw..8) enforcing ISO 11898 SJW <= TS2."""
+    pclk_mhz = _require_finite_number(pclk_mhz, "pclk_mhz")
+    bitrate_kbps = _require_finite_number(bitrate_kbps, "bitrate_kbps")
+    sample_point_pct = _require_finite_number(sample_point_pct, "sample_point_pct")
     if pclk_mhz <= 0 or bitrate_kbps <= 0:
         raise ValueError("pclk_mhz and bitrate_kbps must be positive")
-    if not (1 <= sjw <= 4):
+    if not (0.0 < sample_point_pct < 100.0):
+        raise ValueError("sample_point_pct must be strictly between 0 and 100")
+    if isinstance(sjw, bool) or not (1 <= sjw <= 4):
         raise ValueError("sjw must be between 1 and 4 for STM32 bxCAN")
 
     pclk_khz = pclk_mhz * 1000.0
@@ -342,7 +374,10 @@ def calc_can_bittiming(
                     best_score = score
                     best_cfg = (brp, ts1, ts2, tq, actual_kbps, err_pct, sp)
 
-    assert best_cfg is not None
+    if best_cfg is None:
+        raise ValueError(
+            f"Unable to solve FDCAN bit timing for clk={clk_khz / 1000.0:g} MHz, target={target_kbps:g} kbps"
+        )
     brp, ts1, ts2, tq, actual_kbps, err_pct, sp = best_cfg
     can_btr = ((sjw - 1) << 24) | ((ts2 - 1) << 20) | ((ts1 - 1) << 16) | (brp - 1)
     status = "OK" if err_pct <= 0.5 else ("WARN" if err_pct <= 1.5 else "CRITICAL")
@@ -403,7 +438,10 @@ def _solve_fdcan_phase(
             if best_score is None or score < best_score:
                 best_score = score
                 best_cfg = (brp, ts1, ts2, tq, actual_kbps, err_pct, sp)
-    assert best_cfg is not None
+    if best_cfg is None:
+        raise ValueError(
+            f"Unable to solve FDCAN bit timing for clk={clk_khz / 1000.0:g} MHz, target={target_kbps:g} kbps"
+        )
     brp, ts1, ts2, tq, actual_kbps, err_pct, sp = best_cfg
     sjw = min(4, ts2)
     return {
@@ -426,8 +464,15 @@ def calc_fdcan_bittiming(
     data_sp_pct: float = 75.0,
 ) -> dict:
     """Compute STM32G4/H7/U5 FDCAN Nominal (NBTP) and Data (DBTP) bit-timing registers."""
+    fdcan_clk_mhz = _require_finite_number(fdcan_clk_mhz, "fdcan_clk_mhz")
+    nominal_kbps = _require_finite_number(nominal_kbps, "nominal_kbps")
+    data_kbps = _require_finite_number(data_kbps, "data_kbps")
+    nominal_sp_pct = _require_finite_number(nominal_sp_pct, "nominal_sp_pct")
+    data_sp_pct = _require_finite_number(data_sp_pct, "data_sp_pct")
     if fdcan_clk_mhz <= 0 or nominal_kbps <= 0 or data_kbps <= 0:
         raise ValueError("fdcan_clk_mhz, nominal_kbps, and data_kbps must be positive")
+    if not (0.0 < nominal_sp_pct < 100.0) or not (0.0 < data_sp_pct < 100.0):
+        raise ValueError("nominal_sp_pct and data_sp_pct must be strictly between 0 and 100")
     clk_khz = fdcan_clk_mhz * 1000.0
     nom = _solve_fdcan_phase(clk_khz, nominal_kbps, nominal_sp_pct, 512, 256, 128, 10, 80)
     dat = _solve_fdcan_phase(clk_khz, data_kbps, data_sp_pct, 32, 32, 16, 6, 40)
@@ -466,7 +511,10 @@ def calc_fdcan_bittiming(
 def _parse_hex_or_int(val: int | str | None) -> int | None:
     if val is None or (isinstance(val, str) and not val.strip()):
         return None
-    return parse_mcu_int(val, default=None, prefer_hex=True, strict=True)
+    parsed = parse_mcu_int(val, default=None, prefer_hex=True, strict=True)
+    if parsed is not None and not (0 <= parsed <= 0xFFFFFFFF):
+        raise ValueError(f"32-bit Cortex-M register value must be between 0x00000000 and 0xFFFFFFFF (got {val!r})")
+    return parsed
 
 
 _CFSR_BITS: list[tuple[int, str, str, str, str]] = [

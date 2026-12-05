@@ -563,6 +563,11 @@ def download_pdf_from_url(
     if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
         raise ValueError("URL must start with http:// or https://")
 
+    from urllib.parse import urlparse
+    host = (urlparse(clean_url).hostname or "").strip().lower()
+    if not host or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.startswith("169.254."):
+        raise ValueError(f"Refusing to download from loopback/link-local address: {host!r}")
+
     dest_dir.mkdir(parents=True, exist_ok=True)
     safe_name = _sanitize_pdf_filename(clean_url, filename)
     out_path = dest_dir / safe_name
@@ -571,7 +576,7 @@ def download_pdf_from_url(
     req = urllib.request.Request(
         clean_url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 mcu-docs-mcp/0.7.6",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 mcu-docs-mcp/0.7.7",
             "Accept": "application/pdf,application/octet-stream,*/*;q=0.8",
         },
     )
