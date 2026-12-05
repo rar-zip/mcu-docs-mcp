@@ -406,11 +406,13 @@ class McpDocsServer:
             {
                 "name": "fetch_stm32_data",
                 "title": "Fetch Official STM32 Pin XML & SVD",
-                "description": "Download and load official STM32_open_pin_data XML and CMSIS-SVD files for any STM32 part number (e.g. STM32G474RETx, STM32H743VITx).",
+                "description": "Download (or load local) official STM32_open_pin_data XML and CMSIS-SVD files for any STM32 part number (e.g. STM32F103C8Tx, STM32G474RETx, STM32H743VITx).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "part": {"type": "string", "description": "STM32 part number or prefix (e.g. 'STM32F407VGTx', 'STM32G474')."},
+                        "part": {"type": "string", "description": "STM32 part number or prefix (e.g. 'STM32F103C8Tx', 'STM32G474')."},
+                        "pin_xml_path": {"type": "string", "description": "Optional local CubeMX pin XML file path (skips network fetch)."},
+                        "svd_path": {"type": "string", "description": "Optional local CMSIS-SVD file path (skips network fetch)."},
                     },
                     "required": ["part"],
                 },
@@ -595,7 +597,7 @@ class McpDocsServer:
                 "content": [{"type": "text", "text": f"Missing required parameter {exc} for tool '{name}'."}],
                 "isError": True,
             }
-        except (ValueError, TypeError, FileNotFoundError, OSError, RuntimeError) as exc:
+        except (ValueError, TypeError, FileNotFoundError, IsADirectoryError, OSError, RuntimeError) as exc:
             return {
                 "content": [{"type": "text", "text": f"Tool '{name}' error: {exc}"}],
                 "isError": True,
@@ -717,7 +719,12 @@ class McpDocsServer:
 
         if name == "lookup_register":
             if self.registry.svd_db is None:
-                return {"content": [{"type": "text", "text": "No CMSIS-SVD file loaded in workspace."}], "isError": True}
+                msg = (
+                    "工作区尚未加载 CMSIS-SVD 文件。请先调用 `fetch_stm32_data(part=\"STM32F103C8Tx\")` 拉取官方 SVD，或传入本地 `svd_path`。"
+                    if zh
+                    else "No CMSIS-SVD file loaded in workspace. Call `fetch_stm32_data(part='STM32F103C8Tx')` or pass a local `svd_path` first."
+                )
+                return {"content": [{"type": "text", "text": msg}], "isError": True}
             query = str(args["query"])
             periph = args.get("peripheral")
             decode_hex = args.get("decode_hex")
@@ -752,7 +759,12 @@ class McpDocsServer:
 
         if name == "lookup_pin_af":
             if self.registry.pin_db is None:
-                return {"content": [{"type": "text", "text": "No STM32 Pin XML database loaded."}], "isError": True}
+                msg = (
+                    "工作区尚未加载 STM32 引脚复用 XML 数据库。请先调用 `fetch_stm32_data(part=\"STM32F103C8Tx\")` 拉取，或传入本地 `pin_xml_path`。"
+                    if zh
+                    else "No STM32 Pin XML database loaded. Call `fetch_stm32_data(part='STM32F103C8Tx')` or pass a local `pin_xml_path` first."
+                )
+                return {"content": [{"type": "text", "text": msg}], "isError": True}
             res = self.registry.pin_db.lookup(str(args["query"]))
             return {"content": [{"type": "text", "text": json.dumps(res, indent=2)}], "structuredContent": res}
 
@@ -830,17 +842,19 @@ class McpDocsServer:
             viewer = None
             cite = report.get("primary_citation")
             if cite is not None:
+                cited_finding = next(
+                    (f for f in report["findings"] if f.get("citation") is not None),
+                    report["findings"][0] if report["findings"] else None,
+                )
+                f_title = cited_finding["title"] if cited_finding else cite.get("citation", "Audit")
+                f_sev = cited_finding["severity"] if cited_finding else "WARN"
                 viewer = self._build_viewer_state(
                     doc_id=cite["doc_id"],
                     page=cite["page"],
                     highlight_lines=list(range(cite["line_no"], cite["line_end"] + 1)),
-                    banner_title=(
-                        f"审计命中: {report['findings'][0]['title']}"
-                        if zh
-                        else f"Audit Finding: {report['findings'][0]['title']}"
-                    ),
+                    banner_title=(f"审计命中: {f_title}" if zh else f"Audit Finding: {f_title}"),
                     banner_subtitle=cite["citation"],
-                    banner_severity=report["findings"][0]["severity"],
+                    banner_severity=f_sev,
                     lang=eff_lang,
                 )
             hdr = (
@@ -858,13 +872,34 @@ class McpDocsServer:
             return {"content": [{"type": "text", "text": "\n".join(lines_txt)}], "structuredContent": payload}
 
         if name == "fetch_stm32_data":
-            res = fetch_stm32_open_data(str(args["part"]), self.registry.data_dir)
+            res = fetch_stm32_open_data(
+                str(args["part"]),
+                self.registry.data_dir,
+                pin_xml_path=args.get("pin_xml_path"),
+                svd_path=args.get("svd_path"),
+            )
+            res["svd_loaded"] = False
+            res["pin_db_loaded"] = False
             if res.get("svd_file"):
-                self.registry.register_svd(res["svd_file"])
+                try:
+                    svd_db = self.registry.register_svd(res["svd_file"])
+                    res["svd_loaded"] = True
+                    res["svd_peripherals"] = len(svd_db.peripherals)
+                    if svd_db.warnings:
+                        res["svd_warnings"] = svd_db.warnings[:10]
+                except Exception as exc:
+                    res["errors"].append(f"SVD parse failed: {exc}")
             if res.get("pin_xml"):
-                self.registry.register_pin_xml(res["pin_xml"])
+                try:
+                    pin_db = self.registry.register_pin_xml(res["pin_xml"])
+                    res["pin_db_loaded"] = True
+                    res["pin_count"] = len(pin_db.pins)
+                    if pin_db.warnings:
+                        res["pin_warnings"] = pin_db.warnings[:10]
+                except Exception as exc:
+                    res["errors"].append(f"Pin XML parse failed: {exc}")
             return {
-                "content": [{"type": "text", "text": json.dumps(res, indent=2)}],
+                "content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}],
                 "structuredContent": res,
             }
 

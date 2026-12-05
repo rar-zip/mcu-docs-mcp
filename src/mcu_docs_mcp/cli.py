@@ -437,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return _main_impl(argv)
-    except (ValueError, KeyError, FileNotFoundError) as err:
+    except (ValueError, KeyError, FileNotFoundError, IsADirectoryError) as err:
         if is_debug:
             import traceback
 

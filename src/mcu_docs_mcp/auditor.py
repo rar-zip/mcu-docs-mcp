@@ -90,8 +90,92 @@ def audit_project(
     pins = ioc.get("pins", {})
     periphs = ioc.get("peripherals", {})
     dma = ioc.get("dma", {})
+    ioc_diagnostics = ioc.get("diagnostics", [])
     mcu_name = ioc.get("mcu", {}).get("user_name") or ioc.get("mcu", {}).get("name")
     profile = resolve_silicon_profile(mcu_name)
+
+    # 0. Surface structured parser diagnostics & path-traversal alerts (BUG-05 / BUG-12 / BUG-13)
+    for diag in ioc_diagnostics:
+        d_code = str(diag.get("code", "IOC_DIAGNOSTIC"))
+        d_sev = str(diag.get("severity", "INFO"))
+        if d_sev not in {"CRITICAL", "HIGH", "WARN", "INFO"}:
+            d_sev = "WARN"
+        if d_code == "IOC_INVALID_CLOCK_VALUE":
+            key_name = diag.get("key", "RCC")
+            raw_v = diag.get("raw", "")
+            findings.append(
+                {
+                    "severity": "WARN",
+                    "code": d_code,
+                    "title": (
+                        f"无效时钟配置已拒绝: {key_name}={raw_v!r}"
+                        if zh
+                        else f"Invalid clock value rejected: {key_name}={raw_v!r}"
+                    ),
+                    "detail": (
+                        f"无法将该时钟值作为正频率参与超频校验（原因：{diag.get('reason')}），请核对 CubeMX .ioc 中的 {key_name}。"
+                        if zh
+                        else diag.get("detail", f"Clock value {key_name}={raw_v!r} is invalid ({diag.get('reason')}).")
+                    ),
+                    "citation": None,
+                }
+            )
+        elif d_code == "IOC_INCOMPLETE_CONFIG":
+            findings.append(
+                {
+                    "severity": "WARN",
+                    "code": d_code,
+                    "title": (
+                        "输入不足：.ioc 缺少有效时钟与外设配置，无法完成完整硬件核查"
+                        if zh
+                        else "Incomplete .ioc input: no valid RCC clocks or peripherals found"
+                    ),
+                    "detail": (
+                        "当前 .ioc 未包含可校验的 RCC 时钟树或外设参数（切勿将 0 条硬件告警误解为审计通过），请提供完整的 CubeMX .ioc 文件。"
+                        if zh
+                        else diag.get("detail", "No RCC clocks or peripherals present in .ioc; hardware safety could not be verified.")
+                    ),
+                    "citation": None,
+                }
+            )
+        elif d_code == "IOC_CLOCK_NORMALIZED":
+            findings.append(
+                {
+                    "severity": "INFO",
+                    "code": d_code,
+                    "title": (
+                        f"非标准时钟格式已自动归一化: {diag.get('key')}={diag.get('raw')!r} -> {diag.get('normalized_hz'):g} Hz"
+                        if zh
+                        else f"Normalized non-canonical clock format: {diag.get('key')}={diag.get('raw')!r} -> {diag.get('normalized_hz'):g} Hz"
+                    ),
+                    "detail": (
+                        "已按标准频率单位/千分位换算后继续执行超频审计，建议在 .ioc 中保持纯数字 Hz 格式。"
+                        if zh
+                        else diag.get("detail", "Clock frequency normalized to Hz for silicon limit auditing.")
+                    ),
+                    "citation": None,
+                }
+            )
+
+    if uv and uv.get("unsafe_paths"):
+        unsafe_list = ", ".join(uv["unsafe_paths"][:5])
+        findings.append(
+            {
+                "severity": "HIGH",
+                "code": "UV_UNSAFE_PATH_TRAVERSAL",
+                "title": (
+                    f"Keil 工程包含疑似越界路径引用（{len(uv['unsafe_paths'])} 项）"
+                    if zh
+                    else f"Keil project references {len(uv['unsafe_paths'])} unsafe/traversal path(s)"
+                ),
+                "detail": (
+                    f"已拦截越界路径，拒绝越出工程目录读取：{unsafe_list}"
+                    if zh
+                    else f"Blocked path traversal reference(s) outside project tree: {unsafe_list}"
+                ),
+                "citation": None,
+            }
+        )
 
     # 1. Clock domain limit checks (family-aware silicon limits)
     sysclk = clocks.get("sysclk_mhz")
@@ -552,5 +636,6 @@ def audit_project(
         "finding_count": len(findings),
         "critical_count": sum(1 for f in findings if f["severity"] == "CRITICAL"),
         "findings": findings,
+        "diagnostics": ioc_diagnostics,
         "primary_citation": primary_citation,
     }

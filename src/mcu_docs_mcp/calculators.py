@@ -6,6 +6,7 @@ import math
 from typing import TYPE_CHECKING
 
 from .i18n import resolve_lang
+from .parsing import parse_mcu_int
 
 if TYPE_CHECKING:
     from .svd_index import SvdDatabase
@@ -463,16 +464,9 @@ def calc_fdcan_bittiming(
 
 
 def _parse_hex_or_int(val: int | str | None) -> int | None:
-    if val is None or val == "":
+    if val is None or (isinstance(val, str) and not val.strip()):
         return None
-    if isinstance(val, int):
-        return val
-    s = str(val).strip().lower()
-    if s.startswith("0x"):
-        return int(s, 16)
-    if s.startswith("0b"):
-        return int(s, 2)
-    return int(s, 0)
+    return parse_mcu_int(val, default=None, prefer_hex=True, strict=True)
 
 
 _CFSR_BITS: list[tuple[int, str, str, str, str]] = [

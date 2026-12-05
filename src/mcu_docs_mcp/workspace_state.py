@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import os
 from pathlib import Path
 import re
@@ -98,6 +99,7 @@ class WorkspaceRegistry:
 
         self.index = ManualIndex(self.data_dir / "manual_index.sqlite")
         self.manuals_dir = self.data_dir / "manuals"
+        self.state_file = self.data_dir / "registry_state.json"
         self.svd_files: list[Path] = []
         self.pin_files: list[Path] = []
         self._svd_cache: dict[Path, SvdDatabase] = {}
@@ -306,22 +308,49 @@ class WorkspaceRegistry:
                 pass
         return removed
 
+    def _save_registry_state(self) -> None:
+        try:
+            payload = {
+                "svd_files": [str(p) for p in self.svd_files if p.is_file()],
+                "pin_files": [str(p) for p in self.pin_files if p.is_file()],
+            }
+            self.state_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _load_registry_state(self) -> tuple[list[Path], list[Path]]:
+        if not self.state_file.is_file():
+            return [], []
+        try:
+            data = json.loads(self.state_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return [], []
+            svds = [Path(s).resolve() for s in data.get("svd_files", []) if isinstance(s, str) and Path(s).is_file()]
+            pins = [Path(p).resolve() for p in data.get("pin_files", []) if isinstance(p, str) and Path(p).is_file()]
+            return svds, pins
+        except (OSError, json.JSONDecodeError):
+            return [], []
+
     def register_svd(self, svd_path: str | Path) -> SvdDatabase:
         p = Path(svd_path).resolve()
-        if p not in self.svd_files:
-            self.svd_files.insert(0, p)
         db = SvdDatabase.from_file(p)
+        if p in self.svd_files:
+            self.svd_files.remove(p)
+        self.svd_files.insert(0, p)
         self._svd_cache[p] = db
         self.svd_db = db
+        self._save_registry_state()
         return db
 
     def register_pin_xml(self, xml_path: str | Path) -> PinDatabase:
         p = Path(xml_path).resolve()
-        if p not in self.pin_files:
-            self.pin_files.insert(0, p)
         db = PinDatabase.from_xml(p)
+        if p in self.pin_files:
+            self.pin_files.remove(p)
+        self.pin_files.insert(0, p)
         self._pin_cache[p] = db
         self.pin_db = db
+        self._save_registry_state()
         return db
 
     def get_svd_for_mcu(self, mcu_name: str | None = None) -> SvdDatabase | None:
@@ -404,8 +433,19 @@ class WorkspaceRegistry:
         if not self.index.list_documents():
             seed_starter_manuals(self.index, self.data_dir, force=False)
 
-        self.svd_files = sorted(set(svd_files))
-        self.pin_files = sorted(set(pin_files))
+        # Restore previously registered SVD & Pin XML paths persisted in registry_state.json
+        persisted_svds, persisted_pins = self._load_registry_state()
+        ordered_svds: list[Path] = []
+        for p in [*persisted_svds, *sorted(set(svd_files))]:
+            if p not in ordered_svds:
+                ordered_svds.append(p)
+        ordered_pins: list[Path] = []
+        for p in [*persisted_pins, *sorted(set(pin_files))]:
+            if p not in ordered_pins:
+                ordered_pins.append(p)
+
+        self.svd_files = ordered_svds
+        self.pin_files = ordered_pins
 
         for svd_path in self.svd_files:
             try:

@@ -32,6 +32,8 @@ def _parse_int_loose(val: str | None) -> int | None:
 
 def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
     """Compute semantic diff between two parsed .ioc structures."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        raise ValueError("diff_ioc requires both 'before' and 'after' to be parsed .ioc dicts.")
     eff_lang = resolve_lang(lang)
     pin_changes: list[dict] = []
     b_pins = before.get("pins", {})
@@ -226,6 +228,10 @@ def diff_ioc(before: dict, after: dict, lang: str | None = None) -> dict:
 
 def diff_uvprojx(before: dict, after: dict, after_ioc: dict | None = None, lang: str | None = None) -> dict:
     """Compute semantic diff between two parsed Keil .uvprojx files."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        raise ValueError("diff_uvprojx requires both 'before' and 'after' to be parsed .uvprojx dicts.")
+    if after_ioc is not None and not isinstance(after_ioc, dict):
+        raise ValueError("diff_uvprojx 'after_ioc' must be a parsed .ioc dict or None.")
     eff_lang = resolve_lang(lang)
     b_targets = {t["target_name"]: t for t in before.get("targets", [])}
     a_targets = {t["target_name"]: t for t in after.get("targets", [])}

@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import re
 
+from .parsing import parse_freq_hz, read_text_safe
+
 
 def _unescape_ioc(text: str) -> str:
     return (
@@ -27,14 +29,16 @@ def _parse_float(value: str | None) -> float | None:
 def parse_ioc_file(path: str | Path) -> dict:
     """Parse an STM32CubeMX .ioc file into normalized, deterministic JSON."""
     ioc_path = Path(path)
+    if ioc_path.is_dir():
+        raise IsADirectoryError(f"Expected a CubeMX .ioc file, but got a directory: {ioc_path}")
+    text, _enc = read_text_safe(ioc_path)
     raw_props: dict[str, str] = {}
-    with ioc_path.open("r", encoding="utf-8", errors="replace") as fh:
-        for raw_line in fh:
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            raw_props[_unescape_ioc(key.strip())] = _unescape_ioc(val.strip())
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        raw_props[_unescape_ioc(key.strip())] = _unescape_ioc(val.strip())
 
     mcu = {
         "name": raw_props.get("Mcu.Name", ""),
@@ -94,13 +98,42 @@ def parse_ioc_file(path: str | Path) -> dict:
         "apb2_div": ("RCC.APB2CLKDivider", "RCC.D2PPRE2"),
     }
     clocks: dict[str, float | str] = {}
+    diagnostics: list[dict] = []
     for out_key, ioc_keys in clock_keys.items():
-        raw_val = next((raw_props[ik] for ik in ioc_keys if ik in raw_props), None)
-        if raw_val is not None:
+        matched_key = next((ik for ik in ioc_keys if ik in raw_props), None)
+        if matched_key is None:
+            continue
+        raw_val = raw_props[matched_key]
+        if out_key.endswith("_hz"):
+            hz_val, diag_code = parse_freq_hz(raw_val)
+            if hz_val is not None:
+                clocks[out_key] = hz_val
+                clocks[out_key[:-3] + "_mhz"] = round(hz_val / 1_000_000.0, 4)
+                if diag_code == "NORMALIZED_FORMAT":
+                    diagnostics.append(
+                        {
+                            "code": "IOC_CLOCK_NORMALIZED",
+                            "severity": "INFO",
+                            "key": matched_key,
+                            "raw": raw_val,
+                            "normalized_hz": hz_val,
+                            "detail": f"Normalized non-canonical clock value {matched_key}={raw_val!r} to {hz_val:g} Hz.",
+                        }
+                    )
+            else:
+                diagnostics.append(
+                    {
+                        "code": "IOC_INVALID_CLOCK_VALUE",
+                        "severity": "WARN",
+                        "key": matched_key,
+                        "raw": raw_val,
+                        "reason": diag_code or "INVALID_NUMERIC",
+                        "detail": f"Rejected invalid clock value {matched_key}={raw_val!r} ({diag_code}); excluded from clock checks.",
+                    }
+                )
+        else:
             num = _parse_float(raw_val)
             clocks[out_key] = num if num is not None else raw_val
-            if out_key.endswith("_hz") and num is not None:
-                clocks[out_key[:-3] + "_mhz"] = round(num / 1_000_000.0, 4)
 
     # Extract DMA requests
     dma_requests: dict[str, dict] = {}
@@ -141,6 +174,16 @@ def parse_ioc_file(path: str | Path) -> dict:
             continue
         peripherals.setdefault(prefix, {})[rest] = v
 
+    has_valid_clocks = any(k.endswith("_hz") and isinstance(v, (int, float)) for k, v in clocks.items())
+    if not has_valid_clocks and not peripherals:
+        diagnostics.append(
+            {
+                "code": "IOC_INCOMPLETE_CONFIG",
+                "severity": "WARN",
+                "detail": "CubeMX .ioc contains no valid RCC clock frequencies or peripheral configurations; clock/peripheral audit checks cannot verify hardware safety.",
+            }
+        )
+
     return {
         "source_file": str(ioc_path),
         "mcu": mcu,
@@ -149,4 +192,5 @@ def parse_ioc_file(path: str | Path) -> dict:
         "peripherals": dict(sorted(peripherals.items())),
         "dma": dict(sorted(dma_requests.items())),
         "nvic": dict(sorted(nvic.items())),
+        "diagnostics": diagnostics,
     }

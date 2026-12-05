@@ -66,7 +66,7 @@ Ships a native Cordis bundle [`dsh-plugin/`](./dsh-plugin/README.md) with a mono
 
 ```bash
 # Install from dsh-market (search dsh-mcu-docs) or via CLI (auto-installs Python engine on first activation):
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.5/dsh-mcu-docs-0.7.5.tgz
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.6/dsh-mcu-docs-0.7.6.tgz
 ```
 <p align="center">
   <img src="./dsh-plugin/assets/screenshots/02-right-viewer-highlight.png" alt="DeepSeek Harness chat alongside docked right-sidebar PDF manual viewer highlighting RM0090 TIMx_BDTR dead-time formulas" width="900" />
@@ -90,8 +90,8 @@ mcu-docs install dsh --workspace /path/to/your/firmware-repo
 
 ```bash
 # 1) Install the pre-built VS Code extension (.vsix) directly from GitHub Releases:
-#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.5/mcu-docs-vscode-0.7.5.vsix
-code --install-extension mcu-docs-vscode-0.7.5.vsix
+#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.6/mcu-docs-vscode-0.7.6.vsix
+code --install-extension mcu-docs-vscode-0.7.6.vsix
 
 # 2) Install the Python hardware engine & wire workspace .vscode/mcp.json:
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git

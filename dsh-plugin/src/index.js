@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.7.5'
+export const PLUGIN_VERSION = '0.7.6'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -207,7 +207,9 @@ const TOOL_SPECS = [
     description:
       '自动从官方仓库下载并加载指定 STM32 型号（如 STM32G474RETx、STM32H743VITx）的 STM32_open_pin_data XML 与 CMSIS-SVD 文件。',
     parameters: {
-      part: { type: 'string', required: true, description: 'STM32 型号或系列前缀（如 STM32F407VGTx、STM32G474RETx）。' },
+      part: { type: 'string', required: true, description: 'STM32 型号或系列前缀（如 STM32F103C8Tx、STM32G474RETx）。' },
+      pin_xml_path: { type: 'string', description: '可选：本地 CubeMX Pin XML 文件路径（跳过联网下载）。' },
+      svd_path: { type: 'string', description: '可选：本地 CMSIS-SVD 文件路径（跳过联网下载）。' },
     },
   },
 ]

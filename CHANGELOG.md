@@ -2,6 +2,18 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.7.6] - 2026-12-05
+
+### Hardening & Defect Elimination (BUG-01, 02, 03, 05, 08, 09, 10, 11, 12, 13 + Registry Persistence)
+- **Unified Primitive Parser (`parsing.py`)**: Centralized `parse_mcu_int` (leading-zero hex `'00000010' -> 0x10`, 8-digit debugger register hex `'40000000' -> 0x40000000`, `#10xx` binary), `parse_freq_hz` (`72MHz` / `8,000,000` / `500kHz` normalization + negative/zero/NaN rejection), `resolve_safe_path` (path-traversal guard), and `read_text_safe` (directory guard + UTF-8/GB18030 + 1 MB size cap).
+- **BUG-01 & BUG-08 (`svd_index.py`)**: Real 867 KB `STM32F103xx.svd` (`SPI3.I2SPR.resetValue=00000010`) now parses cleanly (`53` peripherals); registers/clusters missing `addressOffset` are skipped with `db.warnings` instead of silently overlapping at offset 0; `<dim>` expansion capped at `4096` to prevent fuzz DoS.
+- **BUG-02 (`fetcher.py` + `static/stm32_pin_xml_index.json`)**: Bundled 2,282-file official ST Pin XML static index + ST Flash density bracket expansion (`(8-B)`, `(C-E)`, `T6 -> Tx`) so `fetch_stm32_open_data("STM32F103C8Tx")` resolves `STM32F103C(8-B)Tx.xml` (44 pins) via direct raw download with **zero GitHub API quota**; added local `pin_xml_path`/`svd_path` offline overrides, `GITHUB_TOKEN`/`GH_TOKEN` auth, and single 403 backoff retry.
+- **BUG-03 (`calculators.py`)**: `decode_cortex_m_fault("00008200", "40000000")` now decodes unprefixed debugger hex snapshots cleanly without crashing.
+- **BUG-05 & BUG-13 (`ioc_parser.py`, `auditor.py`)**: Normalized `72MHz` / `8,000,000` clocks, rejected negative/zero clocks (`IOC_INVALID_CLOCK_VALUE`), and surfaced incomplete `.ioc` inputs (`IOC_INCOMPLETE_CONFIG`) as structured audit findings instead of silent `0 findings`.
+- **BUG-09 (`pin_af.py`)**: Added `<PinOut>` nested wrapper fallback with `db.warnings` and explicit `ValueError` when a pin XML contains 0 `<Pin>` elements.
+- **BUG-10, BUG-11, BUG-12 (`ioc_parser.py`, `uvprojx_parser.py`, `semantic_diff.py`, `auditor.py`)**: Explicit `IsADirectoryError` when a directory is passed as a file; strict `dict` contract validation in `diff_ioc`/`diff_uvprojx`; Keil `<FilePath>`/`<IncludePath>` traversal detection (`unsafe_paths` + `UV_UNSAFE_PATH_TRAVERSAL` finding).
+- **Registry Persistence (`workspace_state.py`, `mcp_server.py`)**: Persisted registered SVD & Pin XML paths to `data_dir/registry_state.json` across server restarts, added actionable missing-DB guidance, and structured error handling in `fetch_stm32_data`.
+
 ## [0.7.5] - 2026-12-05
 
 ### Added & Improved

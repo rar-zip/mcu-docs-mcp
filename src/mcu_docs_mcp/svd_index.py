@@ -7,18 +7,14 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from .parsing import parse_mcu_int
+
+MAX_SVD_DIM = 4096
+
 
 def _parse_int(value: str | None, default: int = 0) -> int:
-    if not value:
-        return default
-    text = value.strip().lower()
-    if text.startswith("0x"):
-        return int(text, 16)
-    if text.startswith("0b"):
-        return int(text, 2)
-    if text.startswith("#"):
-        return int(text[1:].replace("x", "0"), 2)
-    return int(text, 0)
+    parsed = parse_mcu_int(value, default=default)
+    return default if parsed is None else parsed
 
 
 def _clean_text(elem: ET.Element | None, tag: str, default: str = "") -> str:
@@ -149,9 +145,15 @@ class SvdPeripheral:
 class SvdDatabase:
     """In-memory CMSIS-SVD register and bitfield database with O(1) symbol & address indexes."""
 
-    def __init__(self, device_name: str, peripherals: dict[str, SvdPeripheral]) -> None:
+    def __init__(
+        self,
+        device_name: str,
+        peripherals: dict[str, SvdPeripheral],
+        warnings: list[str] | None = None,
+    ) -> None:
         self.device_name = device_name
         self.peripherals = peripherals
+        self.warnings: list[str] = list(warnings or [])
         self._by_full_name: dict[str, SvdRegister] = {}
         self._by_reg_name: dict[str, list[SvdRegister]] = {}
         self._by_addr: dict[int, SvdRegister] = {}
@@ -173,13 +175,17 @@ class SvdDatabase:
 
     @classmethod
     def from_file(cls, path: str | Path) -> "SvdDatabase":
-        tree = ET.parse(str(path))
+        p = Path(path)
+        if p.is_dir():
+            raise IsADirectoryError(f"Expected CMSIS-SVD XML file, got directory: {p}")
+        tree = ET.parse(str(p))
         root = tree.getroot()
-        device_name = _clean_text(root, "name", Path(path).stem)
+        device_name = _clean_text(root, "name", p.stem)
         default_size = _parse_int(_clean_text(root, "size"), 32)
         default_reset = _parse_int(_clean_text(root, "resetValue"), 0)
         default_access = _clean_text(root, "access", "read-write")
 
+        warnings: list[str] = []
         peripherals: dict[str, SvdPeripheral] = {}
         pending: list[ET.Element] = list(root.findall("./peripherals/peripheral"))
 
@@ -196,7 +202,7 @@ class SvdDatabase:
                     next_pending.append(p_elem)
                     continue
                 peripherals[name] = cls._parse_peripheral(
-                    p_elem, peripherals, default_size, default_reset, default_access
+                    p_elem, peripherals, default_size, default_reset, default_access, warnings
                 )
                 progressed = True
             if not progressed:
@@ -204,12 +210,12 @@ class SvdDatabase:
                     name = _clean_text(p_elem, "name")
                     if name:
                         peripherals[name] = cls._parse_peripheral(
-                            p_elem, peripherals, default_size, default_reset, default_access
+                            p_elem, peripherals, default_size, default_reset, default_access, warnings
                         )
                 break
             pending = next_pending
 
-        return cls(device_name=device_name, peripherals=peripherals)
+        return cls(device_name=device_name, peripherals=peripherals, warnings=warnings)
 
     @staticmethod
     def _parse_peripheral(
@@ -218,6 +224,7 @@ class SvdDatabase:
         default_size: int,
         default_reset: int,
         default_access: str,
+        warnings: list[str] | None = None,
     ) -> SvdPeripheral:
         name = _clean_text(p_elem, "name")
         base_address = _parse_int(_clean_text(p_elem, "baseAddress"), 0)
@@ -255,9 +262,26 @@ class SvdDatabase:
                     raw_name = _clean_text(child, "name")
                     if not raw_name:
                         continue
-                    r_offset = offset_base + _parse_int(_clean_text(child, "addressOffset"), 0)
+                    offset_raw = _clean_text(child, "addressOffset")
+                    parsed_offset = parse_mcu_int(offset_raw, default=None)
+                    if parsed_offset is None:
+                        if warnings is not None:
+                            warnings.append(
+                                f"Skipped register '{name}.{prefix}{raw_name}': missing or invalid addressOffset ({offset_raw!r})."
+                            )
+                        continue
+                    r_offset = offset_base + parsed_offset
                     r_size = _parse_int(_clean_text(child, "size"), p_size)
-                    r_reset = _parse_int(_clean_text(child, "resetValue"), p_reset)
+                    reset_raw = _clean_text(child, "resetValue")
+                    parsed_reset = parse_mcu_int(reset_raw, default=None) if reset_raw else p_reset
+                    if reset_raw and parsed_reset is None:
+                        if warnings is not None:
+                            warnings.append(
+                                f"Register '{name}.{prefix}{raw_name}' has invalid resetValue ({reset_raw!r}); using default 0x{p_reset:X}."
+                            )
+                        r_reset = p_reset
+                    else:
+                        r_reset = p_reset if parsed_reset is None else parsed_reset
                     r_access = _clean_text(child, "access", p_access)
                     r_desc = _clean_text(child, "description")
 
@@ -274,10 +298,9 @@ class SvdDatabase:
                             ev_val_str = _clean_text(ev, "value")
                             ev_name = _clean_text(ev, "name") or _clean_text(ev, "description")
                             if ev_val_str and ev_name:
-                                try:
-                                    enums[_parse_int(ev_val_str)] = ev_name
-                                except ValueError:
-                                    pass
+                                ev_parsed = parse_mcu_int(ev_val_str, default=None)
+                                if ev_parsed is not None:
+                                    enums[ev_parsed] = ev_name
                         fields.append(
                             SvdField(
                                 name=f_name,
@@ -291,6 +314,12 @@ class SvdDatabase:
                     fields.sort(key=lambda f: f.lsb, reverse=True)
 
                     dim = _parse_int(_clean_text(child, "dim"), 0)
+                    if dim > MAX_SVD_DIM:
+                        if warnings is not None:
+                            warnings.append(
+                                f"Capped register '{name}.{prefix}{raw_name}' dim={dim} to {MAX_SVD_DIM}."
+                            )
+                        dim = MAX_SVD_DIM
                     if dim > 1:
                         dim_inc = _parse_int(_clean_text(child, "dimIncrement"), max(4, r_size // 8))
                         dim_idx = _clean_text(child, "dimIndex")
@@ -323,8 +352,22 @@ class SvdDatabase:
                         )
                 elif tag == "cluster":
                     c_raw = _clean_text(child, "name")
-                    c_off = offset_base + _parse_int(_clean_text(child, "addressOffset"), 0)
+                    c_off_raw = _clean_text(child, "addressOffset")
+                    c_off_parsed = parse_mcu_int(c_off_raw, default=None)
+                    if c_off_parsed is None:
+                        if warnings is not None:
+                            warnings.append(
+                                f"Skipped cluster '{name}.{prefix}{c_raw}': missing or invalid addressOffset ({c_off_raw!r})."
+                            )
+                        continue
+                    c_off = offset_base + c_off_parsed
                     c_dim = _parse_int(_clean_text(child, "dim"), 0)
+                    if c_dim > MAX_SVD_DIM:
+                        if warnings is not None:
+                            warnings.append(
+                                f"Capped cluster '{name}.{prefix}{c_raw}' dim={c_dim} to {MAX_SVD_DIM}."
+                            )
+                        c_dim = MAX_SVD_DIM
                     if c_dim > 1:
                         c_inc = _parse_int(_clean_text(child, "dimIncrement"), 4)
                         c_idx = _clean_text(child, "dimIndex")
@@ -346,9 +389,8 @@ class SvdDatabase:
 
     def resolve_address(self, addr: int | str) -> dict | None:
         """Resolve a 32-bit memory address (e.g. '0x40010044') to its exact SVD register or peripheral."""
-        try:
-            target = addr if isinstance(addr, int) else _parse_int(str(addr))
-        except ValueError:
+        target = addr if isinstance(addr, int) else parse_mcu_int(str(addr), default=None, prefer_hex=True)
+        if target is None:
             return None
 
         exact = self._by_addr.get(target)
@@ -449,7 +491,9 @@ class SvdDatabase:
         if r_obj is None:
             raise KeyError(f"Register '{register}' not found on peripheral '{peripheral}'")
 
-        val = raw_value if isinstance(raw_value, int) else _parse_int(str(raw_value))
+        val = raw_value if isinstance(raw_value, int) else parse_mcu_int(str(raw_value), default=None, prefer_hex=True, strict=True)
+        if val is None:
+            raise ValueError(f"Invalid register value: {raw_value!r}")
         decoded_fields = []
         for f in r_obj.fields:
             field_val = (val & f.mask) >> f.lsb

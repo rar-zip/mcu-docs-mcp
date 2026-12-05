@@ -66,11 +66,19 @@ def _normalize_base_pin(name: str) -> str:
 class PinDatabase:
     """In-memory pinout and alternate-function mapping database parsed from CubeMX MCU XML."""
 
-    def __init__(self, mcu_name: str, family: str, package: str, pins: dict[str, PinEntry]) -> None:
+    def __init__(
+        self,
+        mcu_name: str,
+        family: str,
+        package: str,
+        pins: dict[str, PinEntry],
+        warnings: list[str] | None = None,
+    ) -> None:
         self.mcu_name = mcu_name
         self.family = family
         self.package = package
         self.pins = pins
+        self.warnings: list[str] = list(warnings or [])
         self._by_exact: dict[str, PinEntry] = {}
         self._by_base: dict[str, PinEntry] = {}
         for k, entry in pins.items():
@@ -80,54 +88,70 @@ class PinDatabase:
 
     @classmethod
     def from_xml(cls, path: str | Path) -> "PinDatabase":
-        tree = ET.parse(str(path))
+        p = Path(path)
+        if p.is_dir():
+            raise IsADirectoryError(f"Expected STM32 Pin XML file, got directory: {p}")
+        tree = ET.parse(str(p))
         root = tree.getroot()
-        mcu_name = root.attrib.get("RefName", Path(path).stem)
+        mcu_name = root.attrib.get("RefName", p.stem)
         family = root.attrib.get("Family", "")
         package = root.attrib.get("Package", "")
 
-        pins: dict[str, PinEntry] = {}
-        for elem in root:
-            if _strip_ns(elem.tag) != "Pin":
-                continue
-            pin_name = elem.attrib.get("Name", "").strip()
-            if not pin_name:
-                continue
-            position = elem.attrib.get("Position", "")
-            pin_type = elem.attrib.get("Type", "")
+        def _extract_pins(elems) -> dict[str, PinEntry]:
+            out: dict[str, PinEntry] = {}
+            for elem in elems:
+                if _strip_ns(elem.tag) != "Pin":
+                    continue
+                pin_name = elem.attrib.get("Name", "").strip()
+                if not pin_name:
+                    continue
+                position = elem.attrib.get("Position", "")
+                pin_type = elem.attrib.get("Type", "")
 
-            signals: list[PinSignalEntry] = []
-            for child in elem:
-                if _strip_ns(child.tag) != "Signal":
-                    continue
-                sig_name = child.attrib.get("Name", "").strip()
-                if not sig_name:
-                    continue
-                af_macro = child.attrib.get("GPIO_AF", "")
-                iomodes = child.attrib.get("IOModes", "")
-                for sub in child:
-                    if _strip_ns(sub.tag) == "SpecificParameter" and sub.attrib.get("Name") == "GPIO_AF":
-                        pv = next((c for c in sub if _strip_ns(c.tag) == "PossibleValue" and c.text), None)
-                        if pv is not None and pv.text:
-                            af_macro = pv.text.strip()
-                af_code = _extract_af_code(af_macro) if af_macro else ""
-                signals.append(
-                    PinSignalEntry(
-                        signal=sig_name,
-                        af=af_code,
-                        af_macro=af_macro,
-                        iomodes=iomodes,
+                signals: list[PinSignalEntry] = []
+                for child in elem:
+                    if _strip_ns(child.tag) != "Signal":
+                        continue
+                    sig_name = child.attrib.get("Name", "").strip()
+                    if not sig_name:
+                        continue
+                    af_macro = child.attrib.get("GPIO_AF", "")
+                    iomodes = child.attrib.get("IOModes", "")
+                    for sub in child:
+                        if _strip_ns(sub.tag) == "SpecificParameter" and sub.attrib.get("Name") == "GPIO_AF":
+                            pv = next((c for c in sub if _strip_ns(c.tag) == "PossibleValue" and c.text), None)
+                            if pv is not None and pv.text:
+                                af_macro = pv.text.strip()
+                    af_code = _extract_af_code(af_macro) if af_macro else ""
+                    signals.append(
+                        PinSignalEntry(
+                            signal=sig_name,
+                            af=af_code,
+                            af_macro=af_macro,
+                            iomodes=iomodes,
+                        )
                     )
+
+                out[pin_name] = PinEntry(
+                    name=pin_name,
+                    position=position,
+                    pin_type=pin_type,
+                    signals=signals,
                 )
+            return out
 
-            pins[pin_name] = PinEntry(
-                name=pin_name,
-                position=position,
-                pin_type=pin_type,
-                signals=signals,
-            )
+        warnings: list[str] = []
+        pins = _extract_pins(root)
+        if not pins:
+            pins = _extract_pins(root.iter())
+            if pins:
+                warnings.append(
+                    f"Pin XML '{p.name}' wrapped <Pin> elements inside nested container(s) rather than direct <Mcu> children; parsed {len(pins)} pins via fallback."
+                )
+        if not pins:
+            raise ValueError(f"No <Pin> elements found in pin XML: {p}")
 
-        return cls(mcu_name=mcu_name, family=family, package=package, pins=pins)
+        return cls(mcu_name=mcu_name, family=family, package=package, pins=pins, warnings=warnings)
 
     def _find_pin(self, pin_name: str) -> PinEntry | None:
         key = pin_name.strip().upper()

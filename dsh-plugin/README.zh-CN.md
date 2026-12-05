@@ -17,5 +17,5 @@
 在 DeepSeek Harness 的 `dsh-market` 搜索 **`dsh-mcu-docs`** 点击安装，或命令行安装：
 
 ```bash
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.5/dsh-mcu-docs-0.7.5.tgz
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.6/dsh-mcu-docs-0.7.6.tgz
 ```
