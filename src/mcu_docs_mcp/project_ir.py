@@ -117,6 +117,9 @@ class TargetIR:
     misc_controls: str
     scatter_file: str
     unsafe_paths: list[str]
+    output_name: str = ""
+    optimization: str = ""
+    fpu_mode: str = ""
     groups: dict[str, list[str]] = field(default_factory=dict)
     unresolved_var_paths: list[dict] = field(default_factory=list)
     source_index: Any | None = None
@@ -148,6 +151,9 @@ class TargetIR:
             misc_controls=str(tgt.get("misc_controls", "") or ""),
             scatter_file=str(tgt.get("scatter_file", "") or ""),
             unsafe_paths=list(tgt.get("unsafe_paths", [])),
+            output_name=str(tgt.get("output_name", "") or ""),
+            optimization=str(tgt.get("optimization", "") or ""),
+            fpu_mode=str(tgt.get("fpu_mode", "") or ""),
             groups=dict(tgt.get("groups", {})),
             unresolved_var_paths=list(tgt.get("unresolved_var_paths", [])),
         )

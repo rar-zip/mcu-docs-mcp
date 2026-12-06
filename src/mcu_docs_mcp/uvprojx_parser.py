@@ -181,6 +181,7 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
         c99_raw = _find_text(cads, "uC99") or _find_text(t_opt, ".//uC99")
         ac6_raw = _find_text(t_comm, "uAC6") or _find_text(t_opt, ".//uAC6")
         microlib_raw = _find_text(arm_misc, "useUlib") or _find_text(t_opt, ".//useUlib")
+        fpu_raw = _find_text(arm_misc, "nArmFpu") or _find_text(arm_misc, "useFPU") or _find_text(t_opt, ".//nArmFpu")
         compiler = _find_text(t_comm, "pCCUsed") or _find_text(t_opt, ".//pCCUsed")
 
         groups: dict[str, list[str]] = {}
@@ -335,6 +336,7 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
                 "c99": c99_raw == "1",
                 "ac6": ac6_raw == "1",
                 "microlib": microlib_raw == "1",
+                "fpu_mode": fpu_raw,
                 "compiler": compiler,
                 "unsafe_paths": sorted(set(target_unsafe)),
                 "unresolved_var_paths": unresolved_var_paths,

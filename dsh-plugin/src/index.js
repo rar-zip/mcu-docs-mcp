@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.8.5'
+export const PLUGIN_VERSION = '0.9.0'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -205,6 +205,49 @@ const TOOL_SPECS = [
     },
   },
   {
+    name: 'mcu_analyze_project',
+    mcpName: 'analyze_project',
+    readOnly: true,
+    kind: 'read',
+    presentTitle: (a) => {
+      const target = a?.path || a?.ioc_path || a?.uvprojx_path
+      return target ? `全景分析工程：${target}` : 'STM32 工程全景分析与优化诊断'
+    },
+    description:
+      '对 STM32 工程目录/.ioc/.uvprojx 进行单遍离线全景分析：输出硬件与工具链画像、时钟/引脚拓扑、模块分层 Mermaid 架构图、测试就绪度评级、按用户 goal 聚焦的报错归因、8 条确定性可优化建议（含 .map 内存占用）及零隐私脱敏的 GitHub 同类参考检索包。',
+    parameters: {
+      path: { type: 'string', description: '可选：工程目录、.ioc 或 .uvprojx 路径。' },
+      ioc_path: { type: 'string', description: '可选：CubeMX .ioc 文件路径。' },
+      uvprojx_path: { type: 'string', description: '可选：Keil .uvprojx 文件路径。' },
+      target_name: { type: 'string', description: '可选：多 Target Keil 工程的指定 Target 名称。' },
+      goal: { type: 'string', description: '可选：用户的测试或排错目标（如“测试 OLED 不亮与 TIM4 PWM”），用于置顶聚焦相关告警与模块。' },
+      include_backups: { type: 'boolean', description: '可选：目录发现时是否包含副本/备份工程（默认 false）。' },
+      include_map: { type: 'boolean', description: '可选：是否只读解析工程 .map 文件统计 Flash/RAM 占用率（默认 true）。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
+    },
+  },
+  {
+    name: 'mcu_search_similar_github_projects',
+    mcpName: 'search_similar_github_projects',
+    readOnly: true,
+    kind: 'fetch',
+    presentTitle: (a) => (a?.mcu || a?.query ? `检索 GitHub 同类工程：${a.mcu || a.query}` : '检索 GitHub 开源同类 MCU 参考工程'),
+    description:
+      '基于严格白名单脱敏后的芯片/外设/通用模块指纹，从 GitHub 检索高星开源同类 STM32 参考工程（带 24h 本地缓存与离线/403 优雅降级）。绝不上传本地路径或私有业务名称。',
+    parameters: {
+      path: { type: 'string', description: '可选：工程路径，自动提取脱敏指纹。' },
+      ioc_path: { type: 'string', description: '可选：.ioc 路径。' },
+      uvprojx_path: { type: 'string', description: '可选：.uvprojx 路径。' },
+      mcu: { type: 'string', description: '可选：显式指定公开芯片系列（如 STM32F103、STM32G474）。' },
+      peripherals: { type: 'array', items: { type: 'string' }, description: '可选：外设列表（如 TIM_PWM、I2C、USART）。' },
+      modules: { type: 'array', items: { type: 'string' }, description: '可选：开源硬件模块列表（如 OLED、PID、Motor）。' },
+      query: { type: 'string', description: '可选：自定义已脱敏的 GitHub 搜索词。' },
+      min_stars: { type: 'integer', description: '可选：最低 Star 数过滤（默认 10）。' },
+      limit: { type: 'integer', description: '可选：返回仓库数量上限（1-10，默认 5）。' },
+      lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
+    },
+  },
+  {
     name: 'mcu_fetch_stm32_data',
     mcpName: 'fetch_stm32_data',
     readOnly: false,
@@ -223,6 +266,7 @@ const TOOL_SPECS = [
 const MCU_SYSTEM_PROMPT = [
   '## MCU 芯片手册与硬件审计规则（dsh-mcu-docs）',
   '- 当用户询问 STM32/MCU 寄存器地址、位域定义、引脚复用、PWM/死区/UART/CAN/FDCAN 时序、HardFault 寄存器诊断、CubeMX `.ioc` / Keil `.uvprojx` 工程审查或芯片数据手册内容时，优先调用 `mcu_*` 工具获取确定性依据，严禁凭记忆编造寄存器偏移、位域或心算 `TIMx_BDTR.DTG[7:0]` / `CAN_BTR`。',
+  '- 当用户导入/给出嵌入式工程路径并要求测试、排错、分析架构或优化建议时，优先调用 `mcu_analyze_project` 完成「全景架构分析 → 报错与测试就绪度归因 → 确定性优化诊断 → 脱敏 GitHub 检索包」闭环；若用户希望参考开源同类工程，可接着调用 `mcu_search_similar_github_projects`（或使用返回的脱敏 `github_search_kit.queries` 通过自身检索工具对照 3~5 个高星仓库），严禁向外部搜索泄露本地路径或未脱敏私有名称。',
   '- 当 `mcu_search_manual` 或 `mcu_audit_project` 返回原文引用时，请在回复中保留精确的 `[DocID §章节, P.页码, L.行号]`，并可提示用户点击左侧栏「MCU 助手 → 手册阅读器」直接查看同步高亮的 PDF 原文页。',
 ].join('\n')
 

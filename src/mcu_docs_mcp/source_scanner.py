@@ -96,6 +96,24 @@ _RE_TIM_OC_INIT = re.compile(
     r"\b(TIM_OC([1-4])Init)\s*\(\s*(TIM\d+)\b|\b(HAL_TIM_PWM_Start)\s*\(\s*&\s*htim(\d+)\s*,\s*TIM_CHANNEL_([1-4])\b"
 )
 
+# v0.9.0 analyzer & optimizer single-pass detectors
+_RE_IRQ_HANDLER_START = re.compile(r"\bvoid\s+([A-Za-z_]\w*_IRQHandler)\s*\([^)]*\)\s*\{")
+_RE_ISR_BLOCKING = re.compile(
+    r"\b(HAL_Delay|Delay_ms|Delay_us|delay_ms|delay_us|printf|vprintf|HAL_UART_Transmit|HAL_I2C_Master_Transmit|HAL_SPI_Transmit)\s*\("
+)
+_RE_FLOAT_MATH = re.compile(
+    r"\b(sinf|cosf|tanf|sqrtf|atan2f|powf|arm_pid_f32|arm_sin_f32|arm_cos_f32)\s*\(|\bfloat\s+[A-Za-z_]\w*\s*[=;,)]"
+)
+_RE_PERIPH_POLLING = re.compile(
+    r"\b(USART_SendData|HAL_UART_Transmit|HAL_SPI_Transmit|HAL_I2C_Master_Transmit|HAL_ADC_PollForConversion|I2C_SendData)\s*\("
+)
+_RE_DMA_CALL = re.compile(
+    r"\b(DMA_Init|HAL_DMA_Init|HAL_UART_Transmit_DMA|HAL_UART_Receive_DMA|HAL_SPI_Transmit_DMA|HAL_ADC_Start_DMA|HAL_I2C_Mem_Write_DMA)\s*\("
+)
+_RE_PERIPH_TOKEN = re.compile(
+    r"\b((?:USART|UART|TIM|I2C|SPI|FDCAN|CAN|ADC|DAC|DMA)\d{1,2})\b"
+)
+
 # Non-static exported C function definition (for untracked .c heuristic)
 _RE_EXPORTED_FUNC = re.compile(
     r"(?m)^(?!(?:static|typedef|return|if|else|for|while|switch|#)\b)"
@@ -159,8 +177,14 @@ class SourceIndex:
     gpio_af_inits: list[GpioPinUsage] = field(default_factory=list)
     tim_oc_inits: list[SourceHit] = field(default_factory=list)
     included_headers: set[str] = field(default_factory=set)
+    file_includes: dict[str, list[str]] = field(default_factory=dict)
     untracked_user_c_files: list[dict] = field(default_factory=list)
     truncated_files: list[dict] = field(default_factory=list)
+    isr_blocking_calls: list[SourceHit] = field(default_factory=list)
+    float_math_hits: list[SourceHit] = field(default_factory=list)
+    periph_polling_hits: list[SourceHit] = field(default_factory=list)
+    has_dma_calls: bool = False
+    detected_peripherals: set[str] = field(default_factory=set)
 
     @property
     def scanned_file_count(self) -> int:
@@ -550,15 +574,16 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
 
     for cf, cached in loaded_user_c:
         idx.scanned_files.append(str(cf))
+        try:
+            rel_cf = cf.relative_to(root_resolved).as_posix()
+        except ValueError:
+            rel_cf = cf.name
+        idx.file_includes[rel_cf] = list(cached.includes)
         if cached.truncated:
-            try:
-                rel_disp = cf.relative_to(root_resolved).as_posix()
-            except ValueError:
-                rel_disp = cf.name
             idx.truncated_files.append(
                 {
                     "file": str(cf),
-                    "rel_path": rel_disp,
+                    "rel_path": rel_cf,
                     "total_bytes": cached.total_bytes,
                     "read_bytes": cached.read_bytes,
                     "limit_bytes": _MAX_SOURCE_BYTES,
@@ -684,6 +709,54 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
                 else:
                     tok = f"TIM{m.group(5)}_CH{m.group(6)}"
                 idx.tim_oc_inits.append(SourceHit(file=str(cf), line=lineno, token=tok))
+
+        # v0.9.0 lightweight single-pass analyzer/optimizer signals (gated by fast substring checks)
+        if "_IRQHandler" in stripped:
+            for m_isr in _RE_IRQ_HANDLER_START.finditer(stripped):
+                isr_name = m_isr.group(1)
+                body_start = m_isr.end()
+                depth = 1
+                pos = body_start
+                limit_pos = min(len(stripped), body_start + 8192)
+                while pos < limit_pos and depth > 0:
+                    ch = stripped[pos]
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                    pos += 1
+                body = stripped[body_start : pos]
+                for m_blk in _RE_ISR_BLOCKING.finditer(body):
+                    idx.isr_blocking_calls.append(
+                        SourceHit(
+                            file=str(cf),
+                            line=_line_no_at(stripped, body_start + m_blk.start()),
+                            token=f"{isr_name} -> {m_blk.group(1)}()",
+                        )
+                    )
+                    break
+
+        if not idx.float_math_hits and ("float" in stripped or "f(" in stripped or "arm_pid" in stripped):
+            m_fl = _RE_FLOAT_MATH.search(stripped)
+            if m_fl:
+                idx.float_math_hits.append(
+                    SourceHit(file=str(cf), line=_line_no_at(stripped, m_fl.start()), token=m_fl.group(0).strip())
+                )
+
+        if "DMA" in stripped and _RE_DMA_CALL.search(stripped):
+            idx.has_dma_calls = True
+
+        if len(idx.periph_polling_hits) < 6 and any(
+            k in stripped for k in ("SendData", "HAL_UART_Transmit", "HAL_SPI_Transmit", "HAL_I2C_Master_Transmit", "PollForConversion")
+        ):
+            m_pol = _RE_PERIPH_POLLING.search(stripped)
+            if m_pol:
+                idx.periph_polling_hits.append(
+                    SourceHit(file=str(cf), line=_line_no_at(stripped, m_pol.start()), token=m_pol.group(1))
+                )
+
+        for p_tok in _RE_PERIPH_TOKEN.findall(stripped):
+            idx.detected_peripherals.add(p_tok)
 
     # 6. Detect untracked user .c files in user source directories (0 false positives on vendor libs)
     excluded_resolved: set[Path] = set()

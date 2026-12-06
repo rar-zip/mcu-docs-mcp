@@ -102,7 +102,7 @@ def _normalize_severity(sev: str) -> str:
     return up if up in VALID_SEVERITIES else "WARN"
 
 
-def audit_project(
+def _run_audit_pipeline(
     ioc_path: str | Path | None = None,
     uvprojx_path: str | Path | None = None,
     svd_db: SvdDatabase | None = None,
@@ -115,14 +115,8 @@ def audit_project(
     svd_resolver: Callable[[str | None], SvdDatabase | None] | None = None,
     pin_db_resolver: Callable[[str | None], PinDatabase | None] | None = None,
     include_backups: bool = False,
-) -> dict:
-    """Audit an STM32 project across CubeMX .ioc, Keil .uvprojx, C sources, SVD, Pin XML, and Errata.
-
-    Supports three modes seamlessly:
-    - ``dual``: both ``.ioc`` and ``.uvprojx`` (explicit or auto-paired from ``path``)
-    - ``ioc_only``: CubeMX ``.ioc`` alone
-    - ``uv_only``: Keil ``.uvprojx`` alone (with single-pass C source scanning)
-    """
+) -> tuple[dict, ProjectIR, Any, SvdDatabase | None, PinDatabase | None]:
+    """Internal single-pass audit pipeline shared by audit_project() and analyze_project()."""
     zh = resolve_lang(lang) == "zh"
 
     disc = discover_project(
@@ -279,7 +273,7 @@ def audit_project(
         clocks_out["keil_xtal_hz"] = ir.debug["keil_xtal_hz"].value
 
     primary_citation = next((f["citation"] for f in findings if f.get("citation") is not None), None)
-    return {
+    report = {
         "mode": ir.mode,
         "ioc_file": ir.ioc_file,
         "uvprojx_file": ir.uvprojx_file,
@@ -295,6 +289,44 @@ def audit_project(
         "sources": ir.sources_summary(),
         "primary_citation": primary_citation,
     }
+    return report, ir, profile, eff_svd, eff_pin
 
 
-__all__ = ["AmbiguousProjectError", "RULE_REGISTRY", "RuleSpec", "audit_project"]
+def audit_project(
+    ioc_path: str | Path | None = None,
+    uvprojx_path: str | Path | None = None,
+    svd_db: SvdDatabase | None = None,
+    pin_db: PinDatabase | None = None,
+    manual_index: ManualIndex | None = None,
+    lang: str | None = None,
+    *,
+    path: str | Path | None = None,
+    target_name: str | None = None,
+    svd_resolver: Callable[[str | None], SvdDatabase | None] | None = None,
+    pin_db_resolver: Callable[[str | None], PinDatabase | None] | None = None,
+    include_backups: bool = False,
+) -> dict:
+    """Audit an STM32 project across CubeMX .ioc, Keil .uvprojx, C sources, SVD, Pin XML, and Errata.
+
+    Supports three modes seamlessly:
+    - ``dual``: both ``.ioc`` and ``.uvprojx`` (explicit or auto-paired from ``path``)
+    - ``ioc_only``: CubeMX ``.ioc`` alone
+    - ``uv_only``: Keil ``.uvprojx`` alone (with single-pass C source scanning)
+    """
+    report, _ir, _profile, _svd, _pin = _run_audit_pipeline(
+        ioc_path=ioc_path,
+        uvprojx_path=uvprojx_path,
+        svd_db=svd_db,
+        pin_db=pin_db,
+        manual_index=manual_index,
+        lang=lang,
+        path=path,
+        target_name=target_name,
+        svd_resolver=svd_resolver,
+        pin_db_resolver=pin_db_resolver,
+        include_backups=include_backups,
+    )
+    return report
+
+
+__all__ = ["AmbiguousProjectError", "RULE_REGISTRY", "RuleSpec", "_run_audit_pipeline", "audit_project"]

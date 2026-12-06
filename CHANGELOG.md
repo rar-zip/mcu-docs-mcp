@@ -2,6 +2,21 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.9.0] - 2026-12-06
+
+### Panoramic Dual-Source Project Analyzer, 8-Rule Optimizer & Privacy-Safe GitHub Reference Kit
+- **Panoramic Project Analyzer (`project_analyzer.py`)**:
+  - Single-pass offline `analyze_project()` reusing `_run_audit_pipeline()` with zero duplicate parsing (`~101 ms`/project on real Keil projects).
+  - Extracts hardware & toolchain profile (MCU, core, max Flash/RAM, Keil compiler/AC6/C99/MicroLIB/FPU, HAL/LL/SPL/FreeRTOS/FatFS/LwIP/LVGL detection), clock/pin topology, layered module architecture (`Application`/`Board_Drivers`/`Middleware`/`Vendor_HAL_SPL`/`Startup`) with Mermaid `flowchart LR` dependency graph, test readiness rating (`BLOCKED_BUILD`/`HIGH_HW_RISK`/`NEEDS_ATTENTION`/`READY_FOR_TEST`), and user `goal`-focused triage.
+- **Deterministic Optimization Engine (`optimizer.py`)**:
+  - 8 evidence-backed optimization rules (`OPT_COMPILER_LEVEL_O0`, `OPT_FPU_UNUSED`, `OPT_ISR_BLOCKING_CALL`, `OPT_PERIPH_NO_DMA`, `OPT_CLOCK_UNDERUTILIZED`, `OPT_MAP_MEMORY_PRESSURE`, `OPT_PIN_CONFLICT_ALTERNATIVE`, `OPT_DEAD_OR_UNTRACKED_CODE`).
+  - Boundary-safe, fast tail-read ArmLink `.map` parser reporting exact Flash/RAM usage percentages.
+- **Privacy-Safe GitHub Reference Kit & Optional Search (`github_reference.py`)**:
+  - Strict whitelist-only fingerprinting (zero leakage of local paths, user/team names, comments, or private filenames), generating 3-tier queries (`exact_match`, `architecture_upgrade`, `issue_reference`) and host AI Agent collaboration instructions.
+  - Optional `search_similar_github_projects` with `GITHUB_TOKEN` auth, 24h disk cache, multi-factor re-ranking, and graceful offline/403 degradation.
+- **4-Layer Entrypoints**:
+  - Added MCP tools `analyze_project` and `search_similar_github_projects`, CLI `mcu-docs analyze`, and DSH tools `mcu_analyze_project` & `mcu_search_similar_github_projects` (12 DSH tools total) + updated `MCU_SYSTEM_PROMPT`.
+
 ## [0.8.5] - 2026-12-06
 
 ### Anti-Silent-Drop Hardening (NEW-05, NEW-06, NEW-07, NEW-08)

@@ -10,6 +10,8 @@ import subprocess
 import sys
 
 from .auditor import AmbiguousProjectError, audit_project
+from .github_reference import search_similar_github_projects
+from .project_analyzer import analyze_project
 from .calculators import (
     calc_can_bittiming,
     calc_fdcan_bittiming,
@@ -176,6 +178,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--target", dest="target_name", default=None, help="Optional Keil target name filter")
     p_audit.add_argument("--include-backups", action="store_true", help="Include backup/copy files during directory discovery")
     p_audit.add_argument("--json", action="store_true")
+
+    p_an = sub.add_parser("analyze", help="Panoramic MCU project analysis: architecture, readiness, optimizations & GitHub reference kit")
+    p_an.add_argument("path", nargs="?", default=None, help="Project directory, .ioc file, or .uvprojx file")
+    p_an.add_argument("--ioc", dest="ioc_path", default=None, help="Explicit CubeMX .ioc file path")
+    p_an.add_argument("--uvprojx", dest="uvprojx_path", default=None, help="Explicit Keil .uvprojx file path")
+    p_an.add_argument("--target", dest="target_name", default=None, help="Optional Keil target name filter")
+    p_an.add_argument("--goal", default=None, help="Optional user debugging/testing goal to focus findings")
+    p_an.add_argument("--include-backups", action="store_true", help="Include backup/copy files during directory discovery")
+    p_an.add_argument("--no-map", action="store_true", help="Skip reading linker .map file")
+    p_an.add_argument("--search-github", action="store_true", help="Also query GitHub API for similar reference repositories")
+    p_an.add_argument("--json", action="store_true")
 
     sub.add_parser("serve", help="Run MCP stdio server")
 
@@ -450,6 +463,63 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 if report.get("skipped"):
                     skip_str = ", ".join(f"{s['reason']}({s['count']})" for s in report["skipped"])
                     print(f"跳过规则组: {skip_str}" if eff_lang == "zh" else f"Skipped rule groups: {skip_str}")
+            return 0
+
+        if args.cmd == "analyze":
+            eff_lang = resolve_lang(args.lang)
+            pos_path = args.path
+            eff_ioc = args.ioc_path
+            eff_uv = args.uvprojx_path
+            eff_path = None
+            if pos_path:
+                p_obj = Path(pos_path)
+                if p_obj.suffix.lower() == ".ioc" and eff_ioc is None:
+                    eff_ioc = pos_path
+                elif p_obj.suffix.lower() == ".uvprojx" and eff_uv is None:
+                    eff_uv = pos_path
+                else:
+                    eff_path = pos_path
+            try:
+                analysis = analyze_project(
+                    ioc_path=eff_ioc,
+                    uvprojx_path=eff_uv,
+                    path=eff_path,
+                    target_name=args.target_name,
+                    goal=args.goal,
+                    include_backups=bool(args.include_backups),
+                    include_map=not bool(args.no_map),
+                    svd_resolver=reg.get_svd_for_mcu,
+                    pin_db_resolver=reg.get_pin_db_for_mcu,
+                    manual_index=reg.index,
+                    lang=eff_lang,
+                )
+            except AmbiguousProjectError as amb:
+                if args.json:
+                    print(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False))
+                else:
+                    print(str(amb))
+                return 2
+
+            if args.search_github:
+                analysis["github_search_results"] = search_similar_github_projects(
+                    github_search_kit=analysis["github_search_kit"],
+                    cache_dir=reg.data_dir,
+                    lang=eff_lang,
+                )
+
+            if args.json:
+                print(json.dumps(analysis, indent=2, ensure_ascii=False))
+            else:
+                hp = analysis["architecture"]["hardware_profile"]
+                er = analysis["errors_and_readiness"]
+                print(
+                    f"MCU: {hp['mcu']} ({hp['series']}) [{analysis['mode']}] | Readiness: {er['test_readiness']} | "
+                    f"Findings: {er['finding_count']} | Optimizations: {len(analysis['optimizations'])}"
+                )
+                print(f"  {er['readiness_reason']}")
+                for opt in analysis["optimizations"]:
+                    print(f"  [OPT:{opt['impact']}] {opt['id']}: {opt['title']}")
+                print(f"  GitHub Query: {analysis['github_search_kit']['queries'][0]['query']}")
             return 0
     finally:
         reg.close()

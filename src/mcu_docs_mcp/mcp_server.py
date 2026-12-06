@@ -12,6 +12,8 @@ from typing import Any
 
 from . import __version__
 from .auditor import AmbiguousProjectError, audit_project
+from .github_reference import search_similar_github_projects
+from .project_analyzer import analyze_project
 from .calculators import (
     calc_can_bittiming,
     calc_fdcan_bittiming,
@@ -410,6 +412,53 @@ class McpDocsServer:
                     },
                 },
                 "_meta": inline_meta,
+            },
+            {
+                "name": "analyze_project",
+                "title": "Panoramic MCU Project Analysis & Optimization",
+                "description": "Single-pass offline panoramic analysis of an STM32 project directory, .ioc, and/or Keil .uvprojx: extracts hardware/toolchain profile, clock/pin topology, layered module dependency Mermaid graph, test readiness rating, goal-focused error triage, 8 evidence-backed optimizations (including optional .map memory usage), and a privacy-safe GitHub reference search kit for the host AI Agent.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Optional project directory, .ioc, or .uvprojx path."},
+                        "ioc_path": {"type": "string", "description": "Optional CubeMX .ioc file path."},
+                        "uvprojx_path": {"type": "string", "description": "Optional Keil .uvprojx file path."},
+                        "target_name": {"type": "string", "description": "Optional Keil target name filter."},
+                        "goal": {"type": "string", "description": "Optional user testing/debugging goal (e.g. 'debug OLED and TIM4 PWM') to focus findings."},
+                        "include_backups": {"type": "boolean", "description": "Include backup/copy files during directory discovery (default false)."},
+                        "include_map": {"type": "boolean", "description": "Parse project .map file for Flash/RAM utilization if present (default true)."},
+                        "lang": lang_prop,
+                    },
+                },
+                "_meta": inline_meta,
+            },
+            {
+                "name": "search_similar_github_projects",
+                "title": "Search Similar Open-Source MCU Projects on GitHub",
+                "description": "Optionally search GitHub for similar high-star open-source MCU projects using strictly sanitized hardware/module fingerprints (with 24h local cache and graceful offline/403 fallback returning github_search_kit for the host AI Agent).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Optional project directory, .ioc, or .uvprojx to auto-extract a sanitized fingerprint."},
+                        "ioc_path": {"type": "string", "description": "Optional CubeMX .ioc file path."},
+                        "uvprojx_path": {"type": "string", "description": "Optional Keil .uvprojx file path."},
+                        "mcu": {"type": "string", "description": "Optional explicit MCU family (e.g. 'STM32F103', 'STM32G474')."},
+                        "peripherals": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional peripheral list (e.g. ['TIM_PWM', 'I2C', 'USART']).",
+                        },
+                        "modules": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional open hardware module list (e.g. ['OLED', 'PID', 'Motor']).",
+                        },
+                        "query": {"type": "string", "description": "Optional explicit sanitized GitHub search query."},
+                        "min_stars": {"type": "integer", "description": "Minimum GitHub star count (default 10)."},
+                        "limit": {"type": "integer", "description": "Maximum repositories to return (1-10, default 5)."},
+                        "lang": lang_prop,
+                    },
+                },
             },
             {
                 "name": "fetch_stm32_data",
@@ -922,6 +971,132 @@ class McpDocsServer:
             if viewer is not None:
                 payload["viewer_state"] = viewer
             return {"content": [{"type": "text", "text": "\n".join(lines_txt)}], "structuredContent": payload}
+
+        if name == "analyze_project":
+            try:
+                analysis = analyze_project(
+                    ioc_path=args.get("ioc_path"),
+                    uvprojx_path=args.get("uvprojx_path"),
+                    path=args.get("path"),
+                    target_name=args.get("target_name"),
+                    goal=args.get("goal"),
+                    include_backups=bool(args.get("include_backups", False)),
+                    include_map=bool(args.get("include_map", True)),
+                    svd_resolver=self.registry.get_svd_for_mcu,
+                    pin_db_resolver=self.registry.get_pin_db_for_mcu,
+                    manual_index=self.registry.index,
+                    lang=eff_lang,
+                )
+            except AmbiguousProjectError as amb:
+                amb_dict = amb.to_dict()
+                cand_lines = [
+                    (
+                        f"目录 `{amb.directory}` 下发现多个工程文件，请指定具体路径重新调用 `analyze_project`："
+                        if zh
+                        else f"Multiple MCU project files found under `{amb.directory}`. Re-run `analyze_project` with an explicit path:"
+                    )
+                ]
+                for entry in amb.candidate_entries:
+                    cand_lines.append(f"- [{entry['kind']}] {entry['rel_path']}")
+                return {
+                    "content": [{"type": "text", "text": "\n".join(cand_lines)}],
+                    "structuredContent": amb_dict,
+                    "isError": False,
+                }
+
+            hp = analysis["architecture"]["hardware_profile"]
+            er = analysis["errors_and_readiness"]
+            opts = analysis["optimizations"]
+            kit = analysis["github_search_kit"]
+            mem = hp.get("memory_usage", {})
+            mem_str = (
+                f"Flash {mem['flash_pct']}% ({mem['flash_used_bytes']}B), RAM {mem['ram_pct']}% ({mem['ram_used_bytes']}B)"
+                if mem.get("map_available")
+                else ("未发现 .map 文件" if zh else "no .map file")
+            )
+            summary_lines = [
+                (
+                    f"全景项目分析 [{analysis['mode']}] — MCU: {hp['mcu']} ({hp['series']}, {hp['core']}) | 测试就绪度: {er['test_readiness']}"
+                    if zh
+                    else f"Panoramic Project Analysis [{analysis['mode']}] — MCU: {hp['mcu']} ({hp['series']}, {hp['core']}) | Readiness: {er['test_readiness']}"
+                ),
+                f"- {er['readiness_reason']}",
+                (
+                    f"- 告警: {er['finding_count']} 项（CRITICAL {er['summary_by_severity']['CRITICAL']}, HIGH {er['summary_by_severity']['HIGH']}, WARN {er['summary_by_severity']['WARN']}） | 可优化项: {len(opts)} 项 | 内存占用: {mem_str}"
+                    if zh
+                    else f"- Findings: {er['finding_count']} (CRITICAL {er['summary_by_severity']['CRITICAL']}, HIGH {er['summary_by_severity']['HIGH']}, WARN {er['summary_by_severity']['WARN']}) | Optimizations: {len(opts)} | Memory: {mem_str}"
+                ),
+                (
+                    f"- 脱敏 GitHub 推荐检索词: {kit['queries'][0]['query']}"
+                    if zh
+                    else f"- Sanitized GitHub reference query: {kit['queries'][0]['query']}"
+                ),
+            ]
+            if er.get("goal_focus") and er["goal_focus"].get("matched_findings"):
+                summary_lines.append(
+                    (
+                        f"- 目标聚焦（{er['goal_focus']['goal']}）命中 {len(er['goal_focus']['matched_findings'])} 项直接相关问题"
+                        if zh
+                        else f"- Goal focus ({er['goal_focus']['goal']}): {len(er['goal_focus']['matched_findings'])} directly related finding(s)"
+                    )
+                )
+            return {
+                "content": [{"type": "text", "text": "\n".join(summary_lines)}],
+                "structuredContent": analysis,
+            }
+
+        if name == "search_similar_github_projects":
+            kit_from_proj = None
+            if args.get("path") or args.get("ioc_path") or args.get("uvprojx_path"):
+                try:
+                    analysis = analyze_project(
+                        ioc_path=args.get("ioc_path"),
+                        uvprojx_path=args.get("uvprojx_path"),
+                        path=args.get("path"),
+                        include_map=False,
+                        lang=eff_lang,
+                    )
+                    kit_from_proj = analysis["github_search_kit"]
+                except AmbiguousProjectError as amb:
+                    return {
+                        "content": [{"type": "text", "text": str(amb)}],
+                        "structuredContent": amb.to_dict(),
+                        "isError": False,
+                    }
+
+            res = search_similar_github_projects(
+                query=args.get("query"),
+                mcu=args.get("mcu"),
+                peripherals=args.get("peripherals"),
+                modules=args.get("modules"),
+                github_search_kit=kit_from_proj,
+                min_stars=int(args.get("min_stars", 10)),
+                limit=int(args.get("limit", 5)),
+                cache_dir=self.registry.data_dir,
+                lang=eff_lang,
+            )
+            if res.get("degraded"):
+                txt = (
+                    f"GitHub API 暂不可用（已优雅降级）：{res['degrade_reason']}\n"
+                    f"请宿主 AI Agent 直接使用脱敏查询词检索：{res['github_search_kit']['queries'][0]['query']}"
+                    if zh
+                    else f"GitHub API unavailable (gracefully degraded): {res['degrade_reason']}\n"
+                    f"Host AI Agent can search directly with sanitized query: {res['github_search_kit']['queries'][0]['query']}"
+                )
+            else:
+                lines = [
+                    (
+                        f"GitHub 同类参考工程检索（query: `{res['query']}`，命中 {len(res['repositories'])} 个{'，命中本地缓存' if res['cached'] else ''}）："
+                        if zh
+                        else f"Similar GitHub MCU Projects (query: `{res['query']}`, {len(res['repositories'])} result(s){' [cached]' if res['cached'] else ''}):"
+                    )
+                ]
+                for i, repo in enumerate(res["repositories"], start=1):
+                    lines.append(
+                        f"{i}. {repo['full_name']} (★{repo['stars']}, {repo['language'] or 'C'}) — {repo['html_url']}\n   {repo['description']}"
+                    )
+                txt = "\n".join(lines)
+            return {"content": [{"type": "text", "text": txt}], "structuredContent": res, "isError": False}
 
         if name == "fetch_stm32_data":
             res = fetch_stm32_open_data(

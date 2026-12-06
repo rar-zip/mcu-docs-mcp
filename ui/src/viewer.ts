@@ -298,7 +298,7 @@ let currentLang: Lang =
     : "en";
 let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.8.0" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.9.0" }, {});
 
 function t(key: string): string {
   return I18N[currentLang][key] ?? I18N.en[key] ?? key;

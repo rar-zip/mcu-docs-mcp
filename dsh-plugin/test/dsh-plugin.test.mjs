@@ -82,8 +82,8 @@ const { bridge, tools } = apply(mockCtx, {
   workspace: path.join(REPO_ROOT, 'examples', 'stm32f407_motor_drive'),
 })
 try {
-  assert.equal(tools.length, 10)
-  assert.equal(registered.size, 10)
+  assert.equal(tools.length, 12)
+  assert.equal(registered.size, 12)
   assert.equal(promptSections.length, 1)
   assert.ok(promptSections[0].text.includes('MCU 助手'))
   assert.ok(mountedRoute && mountedRoute.path === '/dsh-mcu-docs')
@@ -128,6 +128,16 @@ try {
     {},
   )
   assert.ok(uvOnlyOut.includes('uv_only') || uvOnlyOut.includes('审计报告'))
+
+  // v0.9.0: mcu_analyze_project & mcu_search_similar_github_projects registered and executable
+  const analyzeDef = registered.get('mcu_analyze_project')
+  assert.ok(analyzeDef && 'goal' in analyzeDef.parameters.properties)
+  const analyzeOut = await analyzeDef.execute(
+    { path: path.join(REPO_ROOT, 'examples', 'stm32f407_motor_drive', 'motor_ctrl_v1.ioc'), goal: 'TIM1 死区' },
+    {},
+  )
+  assert.ok(analyzeOut.includes('全景项目分析') || analyzeOut.includes('Panoramic'))
+  assert.ok(registered.has('mcu_search_similar_github_projects'))
 
   const ac = new AbortController()
   ac.abort()
