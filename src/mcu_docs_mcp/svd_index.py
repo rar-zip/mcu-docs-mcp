@@ -109,30 +109,35 @@ class SvdRegister:
     peripheral: str
     base_address: int
     name: str
-    address_offset: int
+    address_offset: int | None
     size: int
-    reset_value: int
+    reset_value: int | None
     access: str
     description: str
     fields: list[SvdField] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     @property
-    def absolute_address(self) -> int:
+    def absolute_address(self) -> int | None:
+        if self.address_offset is None:
+            return None
         return self.base_address + self.address_offset
 
     def to_dict(self) -> dict:
+        abs_addr = self.absolute_address
         return {
             "peripheral": self.peripheral,
             "base_address": f"0x{self.base_address:08X}",
             "register": self.name,
             "full_name": f"{self.peripheral}_{self.name}",
-            "address_offset": f"0x{self.address_offset:04X}",
-            "absolute_address": f"0x{self.absolute_address:08X}",
+            "address_offset": f"0x{self.address_offset:04X}" if self.address_offset is not None else None,
+            "absolute_address": f"0x{abs_addr:08X}" if abs_addr is not None else None,
             "size_bits": self.size,
-            "reset_value": f"0x{self.reset_value:08X}",
+            "reset_value": f"0x{self.reset_value:08X}" if self.reset_value is not None else None,
             "access": self.access,
             "description": self.description,
             "fields": [f.to_dict() for f in self.fields],
+            "warnings": list(self.warnings),
         }
 
 
@@ -153,10 +158,12 @@ class SvdDatabase:
         device_name: str,
         peripherals: dict[str, SvdPeripheral],
         warnings: list[str] | None = None,
+        diagnostics: list[dict] | None = None,
     ) -> None:
         self.device_name = device_name
         self.peripherals = peripherals
         self.warnings: list[str] = list(warnings or [])
+        self.diagnostics: list[dict] = list(diagnostics or [])
         self._by_full_name: dict[str, SvdRegister] = {}
         self._by_reg_name: dict[str, list[SvdRegister]] = {}
         self._by_addr: dict[int, SvdRegister] = {}
@@ -169,12 +176,38 @@ class SvdDatabase:
             for r_name, r_obj in p_obj.registers.items():
                 self._by_full_name[f"{p_name}_{r_name}".upper()] = r_obj
                 self._by_reg_name.setdefault(r_name.upper(), []).append(r_obj)
-                self._by_addr[r_obj.absolute_address] = r_obj
-                reg_end = r_obj.absolute_address + max(4, r_obj.size // 8)
-                if reg_end > max_end:
-                    max_end = reg_end
+                abs_addr = r_obj.absolute_address
+                if r_obj.address_offset is not None and abs_addr is not None:
+                    self._by_addr[abs_addr] = r_obj
+                    reg_end = abs_addr + max(4, r_obj.size // 8)
+                    if reg_end > max_end:
+                        max_end = reg_end
             self._periph_ranges.append((p_obj.base_address, max_end, p_obj))
         self._periph_ranges.sort(key=lambda item: item[0])
+
+    @staticmethod
+    def _record_diag(
+        diagnostics: list[dict],
+        warnings: list[str],
+        *,
+        code: str,
+        message: str,
+        peripheral: str | None = None,
+        register: str | None = None,
+        field_name: str | None = None,
+        raw: str | None = None,
+    ) -> None:
+        warnings.append(message)
+        diagnostics.append(
+            {
+                "code": code,
+                "peripheral": peripheral,
+                "register": register,
+                "field": field_name,
+                "raw": raw,
+                "message": message,
+            }
+        )
 
     @classmethod
     def from_file(cls, path: str | Path) -> "SvdDatabase":
@@ -189,11 +222,44 @@ class SvdDatabase:
         except ET.ParseError as err:
             raise ValueError(f"Corrupted or invalid CMSIS-SVD XML file '{p}': {err}") from err
         device_name = _clean_text(root, "name", p.stem)
-        default_size = _parse_int(_clean_text(root, "size"), 32)
-        default_reset = _parse_int(_clean_text(root, "resetValue"), 0)
+        warnings: list[str] = []
+        diagnostics: list[dict] = []
+
+        dev_size_raw = _clean_text(root, "size")
+        default_size = 32
+        if dev_size_raw:
+            parsed_dev_size = parse_mcu_int(dev_size_raw, default=None)
+            if parsed_dev_size is None or parsed_dev_size <= 0:
+                cls._record_diag(
+                    diagnostics,
+                    warnings,
+                    code="SVD_INVALID_NUMERIC",
+                    field_name="size",
+                    raw=dev_size_raw,
+                    message=f"Device '{device_name}' has invalid size ({dev_size_raw!r}); using default 32.",
+                )
+            else:
+                default_size = parsed_dev_size
+
+        dev_reset_raw = _clean_text(root, "resetValue")
+        default_reset: int | None = 0
+        if dev_reset_raw:
+            parsed_dev_reset = parse_mcu_int(dev_reset_raw, default=None)
+            if parsed_dev_reset is None:
+                cls._record_diag(
+                    diagnostics,
+                    warnings,
+                    code="SVD_INVALID_NUMERIC",
+                    field_name="resetValue",
+                    raw=dev_reset_raw,
+                    message=f"Device '{device_name}' has invalid resetValue ({dev_reset_raw!r}); setting default reset_value=None.",
+                )
+                default_reset = None
+            else:
+                default_reset = parsed_dev_reset
+
         default_access = _clean_text(root, "access", "read-write")
 
-        warnings: list[str] = []
         peripherals: dict[str, SvdPeripheral] = {}
         pending: list[ET.Element] = list(root.findall("./peripherals/peripheral"))
 
@@ -210,7 +276,7 @@ class SvdDatabase:
                     next_pending.append(p_elem)
                     continue
                 peripherals[name] = cls._parse_peripheral(
-                    p_elem, peripherals, default_size, default_reset, default_access, warnings
+                    p_elem, peripherals, default_size, default_reset, default_access, warnings, diagnostics
                 )
                 progressed = True
             if not progressed:
@@ -218,24 +284,60 @@ class SvdDatabase:
                     name = _clean_text(p_elem, "name")
                     if name:
                         peripherals[name] = cls._parse_peripheral(
-                            p_elem, peripherals, default_size, default_reset, default_access, warnings
+                            p_elem, peripherals, default_size, default_reset, default_access, warnings, diagnostics
                         )
                 break
             pending = next_pending
 
-        return cls(device_name=device_name, peripherals=peripherals, warnings=warnings)
+        return cls(
+            device_name=device_name,
+            peripherals=peripherals,
+            warnings=warnings,
+            diagnostics=diagnostics,
+        )
 
-    @staticmethod
+    @classmethod
     def _parse_peripheral(
+        cls,
         p_elem: ET.Element,
         existing: dict[str, SvdPeripheral],
         default_size: int,
-        default_reset: int,
+        default_reset: int | None,
         default_access: str,
         warnings: list[str] | None = None,
+        diagnostics: list[dict] | None = None,
     ) -> SvdPeripheral:
+        warn_list = warnings if warnings is not None else []
+        diag_list = diagnostics if diagnostics is not None else []
+
         name = _clean_text(p_elem, "name")
-        base_address = _parse_int(_clean_text(p_elem, "baseAddress"), 0)
+        base_addr_raw = _clean_text(p_elem, "baseAddress")
+        base_address = 0
+        if base_addr_raw:
+            parsed_base = parse_mcu_int(base_addr_raw, default=None)
+            if parsed_base is None:
+                cls._record_diag(
+                    diag_list,
+                    warn_list,
+                    code="SVD_INVALID_NUMERIC",
+                    peripheral=name,
+                    field_name="baseAddress",
+                    raw=base_addr_raw,
+                    message=f"Peripheral '{name}' has invalid baseAddress ({base_addr_raw!r}); using 0x0.",
+                )
+            elif parsed_base < 0:
+                cls._record_diag(
+                    diag_list,
+                    warn_list,
+                    code="SVD_NEGATIVE_OFFSET",
+                    peripheral=name,
+                    field_name="baseAddress",
+                    raw=base_addr_raw,
+                    message=f"Peripheral '{name}' has negative baseAddress ({base_addr_raw!r}); using 0x0.",
+                )
+            else:
+                base_address = parsed_base
+
         derived_from = p_elem.attrib.get("derivedFrom")
         base_periph = existing.get(derived_from) if derived_from else None
 
@@ -255,10 +357,44 @@ class SvdDatabase:
                     access=r_obj.access,
                     description=r_obj.description,
                     fields=list(r_obj.fields),
+                    warnings=list(r_obj.warnings),
                 )
 
-        p_size = _parse_int(_clean_text(p_elem, "size"), default_size)
-        p_reset = _parse_int(_clean_text(p_elem, "resetValue"), default_reset)
+        p_size_raw = _clean_text(p_elem, "size")
+        p_size = default_size
+        if p_size_raw:
+            parsed_p_size = parse_mcu_int(p_size_raw, default=None)
+            if parsed_p_size is None or parsed_p_size <= 0:
+                cls._record_diag(
+                    diag_list,
+                    warn_list,
+                    code="SVD_INVALID_NUMERIC",
+                    peripheral=name,
+                    field_name="size",
+                    raw=p_size_raw,
+                    message=f"Peripheral '{name}' has invalid size ({p_size_raw!r}); inheriting {default_size}.",
+                )
+            else:
+                p_size = parsed_p_size
+
+        p_reset_raw = _clean_text(p_elem, "resetValue")
+        p_reset: int | None = default_reset
+        if p_reset_raw:
+            parsed_p_reset = parse_mcu_int(p_reset_raw, default=None)
+            if parsed_p_reset is None:
+                cls._record_diag(
+                    diag_list,
+                    warn_list,
+                    code="SVD_INVALID_NUMERIC",
+                    peripheral=name,
+                    field_name="resetValue",
+                    raw=p_reset_raw,
+                    message=f"Peripheral '{name}' has invalid resetValue ({p_reset_raw!r}); setting reset_value=None.",
+                )
+                p_reset = None
+            else:
+                p_reset = parsed_p_reset
+
         p_access = _clean_text(p_elem, "access", default_access)
 
         def _parse_container(container: ET.Element | None, prefix: str, offset_base: int) -> None:
@@ -270,26 +406,105 @@ class SvdDatabase:
                     raw_name = _clean_text(child, "name")
                     if not raw_name:
                         continue
+                    reg_label = f"{prefix}{raw_name}"
+                    reg_warnings: list[str] = []
+
                     offset_raw = _clean_text(child, "addressOffset")
-                    parsed_offset = parse_mcu_int(offset_raw, default=None)
-                    if parsed_offset is None:
-                        if warnings is not None:
-                            warnings.append(
-                                f"Skipped register '{name}.{prefix}{raw_name}': missing or invalid addressOffset ({offset_raw!r})."
-                            )
-                        continue
-                    r_offset = offset_base + parsed_offset
-                    r_size = _parse_int(_clean_text(child, "size"), p_size)
-                    reset_raw = _clean_text(child, "resetValue")
-                    parsed_reset = parse_mcu_int(reset_raw, default=None) if reset_raw else p_reset
-                    if reset_raw and parsed_reset is None:
-                        if warnings is not None:
-                            warnings.append(
-                                f"Register '{name}.{prefix}{raw_name}' has invalid resetValue ({reset_raw!r}); using default 0x{p_reset:X}."
-                            )
-                        r_reset = p_reset
+                    r_offset: int | None = None
+                    if not offset_raw:
+                        msg = f"Register '{name}.{reg_label}' is missing addressOffset; excluded from address index."
+                        cls._record_diag(
+                            diag_list,
+                            warn_list,
+                            code="SVD_MISSING_OFFSET",
+                            peripheral=name,
+                            register=reg_label,
+                            field_name="addressOffset",
+                            raw=offset_raw,
+                            message=msg,
+                        )
+                        reg_warnings.append(msg)
                     else:
-                        r_reset = p_reset if parsed_reset is None else parsed_reset
+                        parsed_offset = parse_mcu_int(offset_raw, default=None)
+                        if parsed_offset is None:
+                            msg = (
+                                f"Register '{name}.{reg_label}' has invalid addressOffset ({offset_raw!r}); "
+                                "excluded from address index."
+                            )
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_INVALID_NUMERIC",
+                                peripheral=name,
+                                register=reg_label,
+                                field_name="addressOffset",
+                                raw=offset_raw,
+                                message=msg,
+                            )
+                            reg_warnings.append(msg)
+                        elif parsed_offset < 0 or (offset_base + parsed_offset) < 0:
+                            msg = (
+                                f"Register '{name}.{reg_label}' has negative addressOffset ({offset_raw!r}); "
+                                "rejected and excluded from address index."
+                            )
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_NEGATIVE_OFFSET",
+                                peripheral=name,
+                                register=reg_label,
+                                field_name="addressOffset",
+                                raw=offset_raw,
+                                message=msg,
+                            )
+                            reg_warnings.append(msg)
+                        else:
+                            r_offset = offset_base + parsed_offset
+
+                    size_raw = _clean_text(child, "size")
+                    r_size = p_size
+                    if size_raw:
+                        parsed_size = parse_mcu_int(size_raw, default=None)
+                        if parsed_size is None or parsed_size <= 0:
+                            msg = f"Register '{name}.{reg_label}' has invalid size ({size_raw!r}); using {p_size}."
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_INVALID_NUMERIC",
+                                peripheral=name,
+                                register=reg_label,
+                                field_name="size",
+                                raw=size_raw,
+                                message=msg,
+                            )
+                            reg_warnings.append(msg)
+                        else:
+                            r_size = parsed_size
+
+                    reset_raw = _clean_text(child, "resetValue")
+                    r_reset: int | None = p_reset
+                    if reset_raw:
+                        parsed_reset = parse_mcu_int(reset_raw, default=None)
+                        if parsed_reset is None:
+                            msg = (
+                                f"Register '{name}.{reg_label}' has invalid resetValue ({reset_raw!r}); "
+                                "reset_value left as None instead of silently defaulting to 0."
+                            )
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_INVALID_NUMERIC",
+                                peripheral=name,
+                                register=reg_label,
+                                field_name="resetValue",
+                                raw=reset_raw,
+                                message=msg,
+                            )
+                            reg_warnings.append(msg)
+                            r_reset = None
+                        else:
+                            r_reset = parsed_reset
+
                     r_access = _clean_text(child, "access", p_access)
                     r_desc = _clean_text(child, "description")
 
@@ -321,30 +536,121 @@ class SvdDatabase:
                         )
                     fields.sort(key=lambda f: f.lsb, reverse=True)
 
-                    dim = _parse_int(_clean_text(child, "dim"), 0)
-                    if dim > MAX_SVD_DIM:
-                        if warnings is not None:
-                            warnings.append(
-                                f"Capped register '{name}.{prefix}{raw_name}' dim={dim} to {MAX_SVD_DIM}."
+                    dim_raw = _clean_text(child, "dim")
+                    dim = 0
+                    if dim_raw:
+                        parsed_dim = parse_mcu_int(dim_raw, default=None)
+                        if parsed_dim is None:
+                            msg = f"Register '{name}.{reg_label}' has invalid dim ({dim_raw!r}); ignoring dim."
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_INVALID_NUMERIC",
+                                peripheral=name,
+                                register=reg_label,
+                                field_name="dim",
+                                raw=dim_raw,
+                                message=msg,
                             )
+                            reg_warnings.append(msg)
+                        elif parsed_dim < 0:
+                            msg = f"Register '{name}.{reg_label}' has negative dim ({dim_raw!r}); rejected."
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_NEGATIVE_OFFSET",
+                                peripheral=name,
+                                register=reg_label,
+                                field_name="dim",
+                                raw=dim_raw,
+                                message=msg,
+                            )
+                            reg_warnings.append(msg)
+                        else:
+                            dim = parsed_dim
+
+                    if dim > MAX_SVD_DIM:
+                        msg = f"Capped register '{name}.{reg_label}' dim={dim} to {MAX_SVD_DIM}."
+                        warn_list.append(msg)
+                        reg_warnings.append(msg)
                         dim = MAX_SVD_DIM
+
                     if dim > 1:
-                        dim_inc = _parse_int(_clean_text(child, "dimIncrement"), max(4, r_size // 8))
-                        dim_idx = _clean_text(child, "dimIndex")
-                        for i, idx_str in enumerate(_expand_dim_indices(dim, dim_idx)):
-                            base_reg_name = raw_name.replace("%s", idx_str) if "%s" in raw_name else f"{raw_name}{idx_str}"
-                            full_r_name = f"{prefix}{base_reg_name}"
+                        dim_inc_raw = _clean_text(child, "dimIncrement")
+                        dim_inc = max(4, r_size // 8)
+                        bad_dim_inc = False
+                        if dim_inc_raw:
+                            parsed_inc = parse_mcu_int(dim_inc_raw, default=None)
+                            if parsed_inc is None:
+                                msg = (
+                                    f"Register '{name}.{reg_label}' has invalid dimIncrement ({dim_inc_raw!r}); "
+                                    f"using {dim_inc}."
+                                )
+                                cls._record_diag(
+                                    diag_list,
+                                    warn_list,
+                                    code="SVD_INVALID_NUMERIC",
+                                    peripheral=name,
+                                    register=reg_label,
+                                    field_name="dimIncrement",
+                                    raw=dim_inc_raw,
+                                    message=msg,
+                                )
+                                reg_warnings.append(msg)
+                            elif parsed_inc < 0:
+                                msg = (
+                                    f"Register '{name}.{reg_label}' has negative dimIncrement ({dim_inc_raw!r}); "
+                                    "refusing negative stride expansion."
+                                )
+                                cls._record_diag(
+                                    diag_list,
+                                    warn_list,
+                                    code="SVD_NEGATIVE_OFFSET",
+                                    peripheral=name,
+                                    register=reg_label,
+                                    field_name="dimIncrement",
+                                    raw=dim_inc_raw,
+                                    message=msg,
+                                )
+                                reg_warnings.append(msg)
+                                bad_dim_inc = True
+                            else:
+                                dim_inc = parsed_inc
+
+                        if bad_dim_inc:
+                            full_r_name = f"{prefix}{raw_name}"
                             registers[full_r_name] = SvdRegister(
                                 peripheral=name,
                                 base_address=base_address,
                                 name=full_r_name,
-                                address_offset=r_offset + i * dim_inc,
+                                address_offset=r_offset,
                                 size=r_size,
                                 reset_value=r_reset,
                                 access=r_access,
                                 description=r_desc,
-                                fields=list(fields),
+                                fields=fields,
+                                warnings=list(reg_warnings),
                             )
+                        else:
+                            dim_idx = _clean_text(child, "dimIndex")
+                            for i, idx_str in enumerate(_expand_dim_indices(dim, dim_idx)):
+                                base_reg_name = (
+                                    raw_name.replace("%s", idx_str) if "%s" in raw_name else f"{raw_name}{idx_str}"
+                                )
+                                full_r_name = f"{prefix}{base_reg_name}"
+                                elem_offset = None if r_offset is None else (r_offset + i * dim_inc)
+                                registers[full_r_name] = SvdRegister(
+                                    peripheral=name,
+                                    base_address=base_address,
+                                    name=full_r_name,
+                                    address_offset=elem_offset,
+                                    size=r_size,
+                                    reset_value=r_reset,
+                                    access=r_access,
+                                    description=r_desc,
+                                    fields=list(fields),
+                                    warnings=list(reg_warnings),
+                                )
                     else:
                         full_r_name = f"{prefix}{raw_name}"
                         registers[full_r_name] = SvdRegister(
@@ -357,27 +663,111 @@ class SvdDatabase:
                             access=r_access,
                             description=r_desc,
                             fields=fields,
+                            warnings=list(reg_warnings),
                         )
                 elif tag == "cluster":
                     c_raw = _clean_text(child, "name")
+                    c_label = f"{prefix}{c_raw}"
                     c_off_raw = _clean_text(child, "addressOffset")
+                    if not c_off_raw:
+                        cls._record_diag(
+                            diag_list,
+                            warn_list,
+                            code="SVD_MISSING_OFFSET",
+                            peripheral=name,
+                            register=c_label,
+                            field_name="addressOffset",
+                            raw=c_off_raw,
+                            message=f"Skipped cluster '{name}.{c_label}': missing addressOffset.",
+                        )
+                        continue
                     c_off_parsed = parse_mcu_int(c_off_raw, default=None)
                     if c_off_parsed is None:
-                        if warnings is not None:
-                            warnings.append(
-                                f"Skipped cluster '{name}.{prefix}{c_raw}': missing or invalid addressOffset ({c_off_raw!r})."
-                            )
+                        cls._record_diag(
+                            diag_list,
+                            warn_list,
+                            code="SVD_INVALID_NUMERIC",
+                            peripheral=name,
+                            register=c_label,
+                            field_name="addressOffset",
+                            raw=c_off_raw,
+                            message=f"Skipped cluster '{name}.{c_label}': invalid addressOffset ({c_off_raw!r}).",
+                        )
+                        continue
+                    if c_off_parsed < 0 or (offset_base + c_off_parsed) < 0:
+                        cls._record_diag(
+                            diag_list,
+                            warn_list,
+                            code="SVD_NEGATIVE_OFFSET",
+                            peripheral=name,
+                            register=c_label,
+                            field_name="addressOffset",
+                            raw=c_off_raw,
+                            message=f"Skipped cluster '{name}.{c_label}': negative addressOffset ({c_off_raw!r}).",
+                        )
                         continue
                     c_off = offset_base + c_off_parsed
-                    c_dim = _parse_int(_clean_text(child, "dim"), 0)
-                    if c_dim > MAX_SVD_DIM:
-                        if warnings is not None:
-                            warnings.append(
-                                f"Capped cluster '{name}.{prefix}{c_raw}' dim={c_dim} to {MAX_SVD_DIM}."
+                    c_dim_raw = _clean_text(child, "dim")
+                    c_dim = 0
+                    if c_dim_raw:
+                        parsed_c_dim = parse_mcu_int(c_dim_raw, default=None)
+                        if parsed_c_dim is None:
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_INVALID_NUMERIC",
+                                peripheral=name,
+                                register=c_label,
+                                field_name="dim",
+                                raw=c_dim_raw,
+                                message=f"Cluster '{name}.{c_label}' has invalid dim ({c_dim_raw!r}); ignoring dim.",
                             )
+                        elif parsed_c_dim < 0:
+                            cls._record_diag(
+                                diag_list,
+                                warn_list,
+                                code="SVD_NEGATIVE_OFFSET",
+                                peripheral=name,
+                                register=c_label,
+                                field_name="dim",
+                                raw=c_dim_raw,
+                                message=f"Cluster '{name}.{c_label}' has negative dim ({c_dim_raw!r}); rejected.",
+                            )
+                        else:
+                            c_dim = parsed_c_dim
+                    if c_dim > MAX_SVD_DIM:
+                        warn_list.append(f"Capped cluster '{name}.{c_label}' dim={c_dim} to {MAX_SVD_DIM}.")
                         c_dim = MAX_SVD_DIM
                     if c_dim > 1:
-                        c_inc = _parse_int(_clean_text(child, "dimIncrement"), 4)
+                        c_inc_raw = _clean_text(child, "dimIncrement")
+                        c_inc = 4
+                        if c_inc_raw:
+                            parsed_c_inc = parse_mcu_int(c_inc_raw, default=None)
+                            if parsed_c_inc is None:
+                                cls._record_diag(
+                                    diag_list,
+                                    warn_list,
+                                    code="SVD_INVALID_NUMERIC",
+                                    peripheral=name,
+                                    register=c_label,
+                                    field_name="dimIncrement",
+                                    raw=c_inc_raw,
+                                    message=f"Cluster '{name}.{c_label}' has invalid dimIncrement ({c_inc_raw!r}); using 4.",
+                                )
+                            elif parsed_c_inc < 0:
+                                cls._record_diag(
+                                    diag_list,
+                                    warn_list,
+                                    code="SVD_NEGATIVE_OFFSET",
+                                    peripheral=name,
+                                    register=c_label,
+                                    field_name="dimIncrement",
+                                    raw=c_inc_raw,
+                                    message=f"Skipped cluster '{name}.{c_label}': negative dimIncrement ({c_inc_raw!r}).",
+                                )
+                                continue
+                            else:
+                                c_inc = parsed_c_inc
                         c_idx = _clean_text(child, "dimIndex")
                         for i, idx_str in enumerate(_expand_dim_indices(c_dim, c_idx)):
                             c_name = c_raw.replace("%s", idx_str) if "%s" in c_raw else f"{c_raw}{idx_str}"
@@ -402,7 +792,7 @@ class SvdDatabase:
             return None
 
         exact = self._by_addr.get(target)
-        if exact is not None:
+        if exact is not None and exact.address_offset is not None:
             return {
                 "match_type": "register",
                 "address": f"0x{target:08X}",
@@ -448,7 +838,10 @@ class SvdDatabase:
         if explicit_periph and f"{explicit_periph}_{norm}" in self._by_full_name:
             return [self._by_full_name[f"{explicit_periph}_{norm}"].to_dict()]
         if not explicit_periph and norm in self._by_reg_name:
-            exact_list = sorted(self._by_reg_name[norm], key=lambda r: (r.peripheral, r.address_offset))
+            exact_list = sorted(
+                self._by_reg_name[norm],
+                key=lambda r: (r.peripheral, r.address_offset if r.address_offset is not None else (1 << 63)),
+            )
             return [r.to_dict() for r in exact_list[:limit]]
 
         parsed_periph: str | None = explicit_periph
@@ -485,7 +878,13 @@ class SvdDatabase:
                 if score > 0:
                     scored.append((score, r_obj))
 
-        scored.sort(key=lambda item: (-item[0], item[1].peripheral, item[1].address_offset))
+        scored.sort(
+            key=lambda item: (
+                -item[0],
+                item[1].peripheral,
+                item[1].address_offset if item[1].address_offset is not None else (1 << 63),
+            )
+        )
         return [item[1].to_dict() for item in scored[:limit]]
 
     def decode_register_value(self, peripheral: str, register: str, raw_value: str | int) -> dict:
@@ -518,12 +917,14 @@ class SvdDatabase:
                     "description": f.description,
                 }
             )
+        abs_addr = r_obj.absolute_address
         return {
             "device": self.device_name,
             "peripheral": p_obj.name,
             "register": r_obj.name,
-            "absolute_address": f"0x{r_obj.absolute_address:08X}",
+            "absolute_address": f"0x{abs_addr:08X}" if abs_addr is not None else None,
             "raw_hex": f"0x{val:08X}",
             "raw_bin": f"0b{val:032b}",
             "fields": decoded_fields,
+            "warnings": list(r_obj.warnings),
         }

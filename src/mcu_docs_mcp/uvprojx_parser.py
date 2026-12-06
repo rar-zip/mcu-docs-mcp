@@ -33,7 +33,41 @@ def _split_defines(raw: str) -> list[str]:
     return [p for p in parts if p]
 
 
-def parse_uvprojx_file(path: str | Path) -> dict:
+_CUBEMX_SUBDIR_NAMES = frozenset(
+    {"mdk-arm", "mdk_arm", "mdk", "project", "proj", "user", "ewarm", "keil", "uvision"}
+)
+_PROJECT_ROOT_MARKERS = frozenset(
+    {"core", "drivers", "src", "inc", "user", "hardware", "libraries", "start", "system", "bsp", "app"}
+)
+
+
+def infer_uvprojx_project_root(proj_path: Path) -> Path:
+    """Infer the trusted project root for a Keil .uvprojx file.
+
+    For standard CubeMX/IDE layouts like ``<root>/MDK-ARM/<proj>.uvprojx`` where ``<root>``
+    holds an ``.ioc`` file or sibling code folders (``Core/``, ``Drivers/``, ``Src/``, ``Inc/``),
+    returns ``<root>`` so relative paths like ``../Core/Src/main.c`` stay inside the trusted
+    boundary while escapes like ``../../OtherProject/secret.c`` are still blocked.
+    Otherwise returns ``proj_path.parent``.
+    """
+    proj_dir = proj_path.resolve().parent
+    parent = proj_dir.parent
+    if parent == proj_dir:
+        return proj_dir
+    if proj_dir.name.lower() in _CUBEMX_SUBDIR_NAMES:
+        try:
+            has_ioc = any(p.suffix.lower() == ".ioc" and p.is_file() for p in parent.iterdir())
+            has_sibling_code = any(
+                p.is_dir() and p.name.lower() in _PROJECT_ROOT_MARKERS for p in parent.iterdir()
+            )
+            if has_ioc or has_sibling_code:
+                return parent
+        except OSError:
+            pass
+    return proj_dir
+
+
+def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = None) -> dict:
     """Parse a Keil uVision5 .uvprojx project XML into deterministic structured JSON.
 
     Robust against Git merge conflicts, truncated XML, and file permission errors.
@@ -55,7 +89,8 @@ def parse_uvprojx_file(path: str | Path) -> dict:
     targets = []
     all_unsafe_paths: list[str] = []
     all_unsafe_details: list[dict] = []
-    proj_dir = proj_path.parent
+    proj_dir = proj_path.resolve().parent
+    boundary_root = Path(project_root).resolve() if project_root is not None else infer_uvprojx_project_root(proj_path)
     for t_elem in root.findall("./Targets/Target"):
         target_name = _find_text(t_elem, "TargetName")
         t_opt = t_elem.find("TargetOption")
@@ -71,7 +106,7 @@ def parse_uvprojx_file(path: str | Path) -> dict:
         all_files: list[str] = []
         target_unsafe: list[str] = []
         for inc in include_paths:
-            _resolved, reason = resolve_safe_path(proj_dir, inc)
+            _resolved, reason = resolve_safe_path(proj_dir, inc, root_dir=boundary_root, allow_root=True)
             if reason is not None:
                 target_unsafe.append(inc)
                 all_unsafe_paths.append(inc)
@@ -85,7 +120,7 @@ def parse_uvprojx_file(path: str | Path) -> dict:
                 if fp:
                     g_files.append(fp)
                     all_files.append(fp)
-                    _resolved, reason = resolve_safe_path(proj_dir, fp)
+                    _resolved, reason = resolve_safe_path(proj_dir, fp, root_dir=boundary_root)
                     if reason is not None:
                         target_unsafe.append(fp)
                         all_unsafe_paths.append(fp)
@@ -110,6 +145,7 @@ def parse_uvprojx_file(path: str | Path) -> dict:
 
     return {
         "source_file": str(proj_path),
+        "project_root": str(boundary_root),
         "targets": targets,
         "unsafe_paths": sorted(set(all_unsafe_paths)),
         "unsafe_path_details": all_unsafe_details,

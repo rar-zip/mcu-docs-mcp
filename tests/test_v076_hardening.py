@@ -67,10 +67,15 @@ def test_parse_freq_hz_units_commas_and_rejections() -> None:
 
 
 def test_resolve_safe_path_blocks_traversal(tmp_path: Path) -> None:
-    proj = tmp_path / "workspace" / "MDK-ARM"
+    workspace = tmp_path / "workspace"
+    proj = workspace / "MDK-ARM"
     proj.mkdir(parents=True)
-    ok_path, ok_err = resolve_safe_path(proj, "../Core/Src/main.c")
+    # Within explicit workspace root, CubeMX ../Core/Src/main.c is safe
+    ok_path, ok_err = resolve_safe_path(proj, "../Core/Src/main.c", root_dir=workspace)
     assert ok_err is None and ok_path is not None
+    # Without explicit root_dir, boundary defaults to base_dir so .. escapes are blocked
+    esc_path, esc_err = resolve_safe_path(proj, "../Core/Src/main.c")
+    assert esc_path is None and esc_err == "PATH_OUTSIDE_PROJECT_ROOT"
 
     for evil in [
         r"..\..\..\Windows\win.ini",
@@ -129,9 +134,16 @@ def test_svd_leading_zero_and_missing_offset_and_dim_cap(tmp_path: Path) -> None
     reg = db.peripherals["SPI3"].registers["I2SPR"]
     assert reg.address_offset == 0x20
     assert reg.reset_value == 0x10
-    # BUG-08: malformed registers skipped, not silently placed at offset 0
-    assert "BROKEN_NO_OFFSET" not in db.peripherals["SPI3"].registers
-    assert "BAD_OFFSET" not in db.peripherals["SPI3"].registers
+    # BUG-08 / v0.7.8 T-03: malformed registers preserved with address_offset=None,
+    # excluded from _by_addr (never silently placed at offset 0), and diagnosed explicitly.
+    broken = db.peripherals["SPI3"].registers["BROKEN_NO_OFFSET"]
+    bad = db.peripherals["SPI3"].registers["BAD_OFFSET"]
+    assert broken.address_offset is None and broken.absolute_address is None
+    assert bad.address_offset is None and bad.absolute_address is None
+    assert db.resolve_address(0x40003C00)["match_type"] == "peripheral_range"
+    diag_codes = {d["code"] for d in db.diagnostics}
+    assert "SVD_MISSING_OFFSET" in diag_codes
+    assert "SVD_INVALID_NUMERIC" in diag_codes
     assert len(db.warnings) >= 3
     # dim DoS capped cleanly
     assert "HUGE_ARR0" in db.peripherals["SPI3"].registers

@@ -318,8 +318,28 @@ def fetch_stm32_open_data(
         "errors": [],
     }
 
-    q_raw = mcu_query.strip()
+    q_raw = (mcu_query or "").strip()
     q_clean = re.sub(r"[^A-Za-z0-9_-]", "", q_raw)
+
+    # T-04 (N-05): short-circuit empty/invalid/unsafe queries with 0 HTTP requests
+    if not q_raw and pin_xml_path is None and svd_path is None:
+        result["errors"].append(
+            "mcu_query is empty; provide an STM32 part number (e.g. 'STM32F103C8Tx') or local pin_xml_path/svd_path."
+        )
+        return result
+    if (
+        pin_xml_path is None
+        and svd_path is None
+        and (
+            not q_clean
+            or len(q_clean) > 64
+            or any(tok in q_raw for tok in ("..", "/", "\\", "://", "\x00"))
+        )
+    ):
+        result["errors"].append(
+            f"mcu_query '{q_raw[:40]}' is not a valid STM32 part number; skipping remote lookup."
+        )
+        return result
 
     # 1. Pin XML: local override OR offline static index -> direct raw -> API fallback
     if pin_xml_path is not None:
