@@ -12,6 +12,7 @@ Hardened in v0.7.8 (T-01 / T-02 / T-05):
 
 from __future__ import annotations
 
+from enum import Enum
 import math
 import os
 from pathlib import Path
@@ -19,6 +20,34 @@ import re
 import stat
 
 _WIN_SYMLINK_REPARSE_TAGS = frozenset({0xA000000C, 0xA0000003})  # SYMLINK, MOUNT_POINT (junction)
+
+
+class PathReason(str, Enum):
+    """Unified, single-source-of-truth rejection codes for resolve_safe_path()."""
+
+    EMPTY_PATH = "EMPTY_PATH"
+    CONTROL_CHAR_IN_PATH = "CONTROL_CHAR_IN_PATH"
+    UNC_PATH_REJECTED = "UNC_PATH_REJECTED"
+    WINDOWS_DRIVE_RELATIVE_PATH_REJECTED = "WINDOWS_DRIVE_RELATIVE_PATH_REJECTED"
+    WINDOWS_ADS_OR_COLON_IN_PATH = "WINDOWS_ADS_OR_COLON_IN_PATH"
+    PATH_TRAVERSAL_SENSITIVE_TARGET = "PATH_TRAVERSAL_SENSITIVE_TARGET"
+    PATH_TRAVERSAL_EXCESS_PARENT_HOPS = "PATH_TRAVERSAL_EXCESS_PARENT_HOPS"
+    PATH_TRAVERSAL_CROSS_DRIVE = "PATH_TRAVERSAL_CROSS_DRIVE"
+    SYMLINK_ESCAPE_OUTSIDE_ROOT = "SYMLINK_ESCAPE_OUTSIDE_ROOT"
+    ABSOLUTE_PATH_OUTSIDE_PROJECT = "ABSOLUTE_PATH_OUTSIDE_PROJECT"
+    PATH_OUTSIDE_PROJECT_ROOT = "PATH_OUTSIDE_PROJECT_ROOT"
+    PATH_IS_ROOT_DIR = "PATH_IS_ROOT_DIR"
+    INVALID_PATH = "INVALID_PATH"
+
+
+PATH_REASON = PathReason
+
+_RE_KEIL_PROJ_DIR = re.compile(r"(?i)\$\(\s*(?:PROJ_DIR|ProjectDir)\s*\)\$?")
+_RE_KEIL_DOLLAR_P = re.compile(r"^\$P(?=[\\/]|$)")
+_RE_KEIL_TARGET_NAME = re.compile(r"(?i)\$\(\s*(?:TARGET_NAME|TargetName)\s*\)|#T\b")
+_RE_UNRESOLVED_VARS = re.compile(
+    r"\$\([^)]+\)\$?|\$\{[^}]+\}|%[A-Za-z_][A-Za-z0-9_]*%|(?:^|[\\/])(\$[KJLDEFHSU]|@[LF]|#L)(?=[\\/]|$)"
+)
 
 _RE_HEX_BODY = re.compile(r"^[0-9a-f]+$", re.ASCII)
 _RE_DEC_BODY = re.compile(r"^[0-9]+$", re.ASCII)
@@ -237,6 +266,57 @@ def _is_sensitive_path(norm: str, parts: list[str], resolved_parts: tuple[str, .
     return False
 
 
+def expand_keil_path_vars(raw_path: str, *, target_name: str = "") -> tuple[str, list[str]]:
+    """Expand project-local Keil uVision path variables and detect unresolved toolchain macros.
+
+    - Safe project-local vars (``$(PROJ_DIR)$``, ``$(PROJ_DIR)``, ``$(ProjectDir)``, leading ``$P``)
+      expand to ``.`` (the ``.uvprojx`` directory); ``$(TARGET_NAME)`` / ``#T`` expand to sanitized
+      ``target_name`` (stripped of traversal/separator characters).
+    - Any remaining unexpanded macros (e.g. ``$(TOOLS_DIR)``, ``$(SS_CC_DIR)``, ``$K``) are returned
+      in ``unresolved_tokens`` so callers can degrade gracefully without false HIGH alerts.
+    - Expanded paths MUST still be validated through ``resolve_safe_path()``.
+    """
+    if not raw_path:
+        return "", []
+    s = raw_path.strip()
+    s = _RE_KEIL_PROJ_DIR.sub(".", s)
+    s = _RE_KEIL_DOLLAR_P.sub(".", s)
+
+    if target_name:
+        safe_target = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", target_name.strip()).replace("..", "_")
+        s = _RE_KEIL_TARGET_NAME.sub(safe_target, s)
+
+    # Collapse redundant ././ prefixes without altering .. segments
+    s = re.sub(r"^\.[\\/]\.[\\/]+", "./", s)
+
+    unresolved: list[str] = []
+    for m in _RE_UNRESOLVED_VARS.finditer(s):
+        tok = m.group(1) if m.group(1) is not None else m.group(0)
+        if tok not in unresolved:
+            unresolved.append(tok)
+    return s, unresolved
+
+
+def check_unresolved_var_path_security(raw_path: str) -> PathReason | None:
+    """Reject obvious security attacks disguised behind unresolved Keil/env path variables.
+
+    Legitimate toolchain paths like ``$(TOOLS_DIR)\\ARM\\INC`` return ``None`` (graceful degradation),
+    whereas disguised attacks like ``$(TOOLS_DIR)\\..\\..\\etc\\passwd`` or ``%USERPROFILE%\\.ssh\\id_rsa``
+    are still caught as ``PathReason.PATH_TRAVERSAL_SENSITIVE_TARGET``.
+    """
+    if not raw_path:
+        return None
+    if "\x00" in raw_path or any(ord(ch) < 32 for ch in raw_path):
+        return PathReason.CONTROL_CHAR_IN_PATH
+    norm = raw_path.strip().replace("\\", "/")
+    if norm.startswith("//"):
+        return PathReason.UNC_PATH_REJECTED
+    parts = [p for p in norm.split("/") if p and p != "."]
+    if _is_sensitive_path(norm, parts, ()):
+        return PathReason.PATH_TRAVERSAL_SENSITIVE_TARGET
+    return None
+
+
 def resolve_safe_path(
     base_dir: Path,
     rel_path: str,
@@ -246,28 +326,26 @@ def resolve_safe_path(
     allow_root: bool = False,
     _pre_resolved_roots: bool = False,
     _verified_dirs: set[Path] | None = None,
-) -> tuple[Path | None, str | None]:
+) -> tuple[Path | None, PathReason | None]:
     """Validate and resolve a project-referenced path using a strict root-containment whitelist.
 
-    T-01 (N-01 / BUG-12):
+    Invariants (v0.8.0):
     - Trust boundary is ``boundary = Path(root_dir or base_dir).resolve()``.
-    - Any path resolving outside ``boundary`` (including ``..``, ``..\\User\\main.c``,
-      ``..\\..\\OtherProj\\secret.c``, or symlink escapes) is strictly rejected!
-    - Sensitive OS targets (``.ssh``, ``Windows``, ``System32``, ``/etc/passwd``) elevate
-      the reason code to ``PATH_TRAVERSAL_SENSITIVE_TARGET``.
-    - For CubeMX ``MyProj/MDK-ARM/MyProj.uvprojx`` layouts, pass ``root_dir=MyProj`` so
-      ``../Core/Src/main.c`` resolves inside ``MyProj`` (safe) while ``../../Other/x.c`` is blocked.
+    - All rejection reasons come exclusively from ``PathReason``.
+    - Fast path (``_verified_dirs``) is strictly mathematically equivalent to slow path
+      (``_verified_dirs=None``): it never manufactures error codes and falls back to
+      ``raw_cand.resolve()`` whenever safety/canonicality cannot be proven directly.
     """
     if not isinstance(rel_path, str) or not rel_path.strip():
-        return None, "EMPTY_PATH"
+        return None, PathReason.EMPTY_PATH
     if "\x00" in rel_path or any(ord(ch) < 32 for ch in rel_path):
-        return None, "CONTROL_CHAR_IN_PATH"
+        return None, PathReason.CONTROL_CHAR_IN_PATH
 
     norm = rel_path.strip().replace("\\", "/")
 
     # Reject UNC paths
     if norm.startswith("//"):
-        return None, "UNC_PATH_REJECTED"
+        return None, PathReason.UNC_PATH_REJECTED
 
     base_resolved = base_dir if _pre_resolved_roots else Path(base_dir).resolve()
     boundary = (
@@ -282,12 +360,12 @@ def resolve_safe_path(
     is_posix_abs = norm.startswith("/")
 
     if is_win_drive_rel:
-        return None, "WINDOWS_DRIVE_RELATIVE_PATH_REJECTED"
+        return None, PathReason.WINDOWS_DRIVE_RELATIVE_PATH_REJECTED
 
     # Reject Windows Alternate Data Streams (e.g. "main.c:evil_stream") or stray colons
     colon_check = norm[2:] if is_win_abs else norm
     if ":" in colon_check:
-        return None, "WINDOWS_ADS_OR_COLON_IN_PATH"
+        return None, PathReason.WINDOWS_ADS_OR_COLON_IN_PATH
 
     parts = [p for p in norm.split("/") if p and p != "."]
 
@@ -306,71 +384,74 @@ def resolve_safe_path(
                 depth += 1
         if max_up > max_parent_hops:
             if _is_sensitive_path(norm, parts, ()):
-                return None, "PATH_TRAVERSAL_SENSITIVE_TARGET"
-            return None, f"PATH_TRAVERSAL_EXCESS_PARENT_HOPS ({max_up} > {max_parent_hops})"
+                return None, PathReason.PATH_TRAVERSAL_SENSITIVE_TARGET
+            return None, PathReason.PATH_TRAVERSAL_EXCESS_PARENT_HOPS
         raw_cand = base_resolved / norm
 
     logical_norm = Path(os.path.normpath(str(raw_cand)))
     logical_in_boundary = logical_norm.is_relative_to(boundary)
 
-    # Fast symlink-safe resolution for batched project scans (eliminates repeated OS realpath syscalls)
+    # Fast symlink-safe resolution: ONLY skips realpath() when guaranteed equivalent to raw_cand.resolve().
+    # Never emits errors directly; falls back to raw_cand.resolve() if anything is ambiguous.
     resolved: Path | None = None
     if _verified_dirs is not None and logical_in_boundary and not (is_win_abs or is_posix_abs):
-        parent = logical_norm.parent
-        parent_ok = parent == boundary or parent in _verified_dirs
-        if not parent_ok:
-            try:
-                p_res = parent.resolve()
-                if p_res.is_relative_to(boundary):
-                    _verified_dirs.add(parent)
-                    parent_ok = True
-                else:
-                    return None, "SYMLINK_ESCAPE_OUTSIDE_ROOT"
-            except OSError:
-                parent_ok = False
-        if parent_ok:
-            try:
-                st = os.lstat(logical_norm)
-                is_link = stat.S_ISLNK(st.st_mode) or (
-                    getattr(st, "st_reparse_tag", 0) in _WIN_SYMLINK_REPARSE_TAGS
-                )
-                if not is_link:
+        if logical_norm == boundary:
+            # Target IS the already-resolved trusted boundary root (e.g. ".", "./", ".\", "Start\..")
+            resolved = boundary
+        else:
+            parent = logical_norm.parent
+            parent_ok = parent == boundary or parent in _verified_dirs
+            if not parent_ok and parent.is_relative_to(boundary):
+                try:
+                    p_res = parent.resolve()
+                    if str(p_res) == str(parent) and p_res.is_relative_to(boundary):
+                        _verified_dirs.add(parent)
+                        parent_ok = True
+                except OSError:
+                    parent_ok = False
+            if parent_ok:
+                try:
+                    st = os.lstat(logical_norm)
+                    is_link = stat.S_ISLNK(st.st_mode) or (
+                        getattr(st, "st_reparse_tag", 0) in _WIN_SYMLINK_REPARSE_TAGS
+                    )
+                    if not is_link:
+                        resolved = logical_norm
+                except FileNotFoundError:
                     resolved = logical_norm
-            except FileNotFoundError:
-                resolved = logical_norm
-            except OSError:
-                resolved = None
+                except OSError:
+                    resolved = None
 
     if resolved is None:
         try:
             resolved = raw_cand.resolve()
         except OSError:
-            return None, "INVALID_PATH"
+            return None, PathReason.INVALID_PATH
 
     # Cross-drive check (Windows)
     if boundary.drive and resolved.drive and resolved.drive.lower() != boundary.drive.lower():
         if _is_sensitive_path(norm, parts, resolved.parts):
-            return None, "PATH_TRAVERSAL_SENSITIVE_TARGET"
-        return None, "PATH_TRAVERSAL_CROSS_DRIVE"
+            return None, PathReason.PATH_TRAVERSAL_SENSITIVE_TARGET
+        return None, PathReason.PATH_TRAVERSAL_CROSS_DRIVE
 
     resolved_in_boundary = resolved.is_relative_to(boundary)
 
     if not resolved_in_boundary:
         if _is_sensitive_path(norm, parts, resolved.parts):
-            return None, "PATH_TRAVERSAL_SENSITIVE_TARGET"
+            return None, PathReason.PATH_TRAVERSAL_SENSITIVE_TARGET
         if logical_in_boundary:
-            return None, "SYMLINK_ESCAPE_OUTSIDE_ROOT"
+            return None, PathReason.SYMLINK_ESCAPE_OUTSIDE_ROOT
         if is_win_abs or is_posix_abs:
-            return None, "ABSOLUTE_PATH_OUTSIDE_PROJECT"
-        return None, "PATH_OUTSIDE_PROJECT_ROOT"
+            return None, PathReason.ABSOLUTE_PATH_OUTSIDE_PROJECT
+        return None, PathReason.PATH_OUTSIDE_PROJECT_ROOT
 
     # Even inside boundary, block explicit sensitive targets (e.g. .ssh/id_rsa)
     if _is_sensitive_path(norm, parts, ()):
-        return None, "PATH_TRAVERSAL_SENSITIVE_TARGET"
+        return None, PathReason.PATH_TRAVERSAL_SENSITIVE_TARGET
 
     # Reject pointing at the root directory itself (e.g. ".") unless explicitly allowed (e.g. IncludePath)
     if resolved == boundary and not allow_root:
-        return None, "PATH_IS_ROOT_DIR"
+        return None, PathReason.PATH_IS_ROOT_DIR
 
     return resolved, None
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 import re
 
@@ -215,18 +216,37 @@ def _load_cached_c_file(path: Path, *, extract_defines: bool = True) -> _CachedT
     if cached is not None and (not extract_defines or cached.defines or "#define" not in cached.stripped):
         return cached
     try:
-        raw, _enc = read_text_safe(path, max_bytes=1_048_576)
-    except (OSError, ValueError):
+        raw_bytes = path.read_bytes()
+    except OSError:
         return None
-    stripped = strip_c_comments_and_strings(raw)
-    includes = [Path(inc.replace("\\", "/")).name.lower() for inc in _RE_INCLUDE.findall(raw)] if extract_defines else []
-    defines: dict[str, str] = {}
-    if extract_defines:
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        raw_bytes = raw_bytes[3:]
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raw = raw_bytes.decode("gb18030", errors="replace")
+
+    if not extract_defines:
+        # Vendor key header fast path: we only need HSE_VALUE preprocessor blocks
+        last_hse = raw.rfind("HSE_VALUE")
+        if last_hse == -1:
+            stripped = ""
+        else:
+            eol = raw.find("\n", last_hse)
+            prefix = raw[: (eol + 1) if eol != -1 else len(raw)]
+            stripped = strip_c_comments_and_strings(prefix)
+        includes: list[str] = []
+        defines: dict[str, str] = {}
+    else:
+        stripped = strip_c_comments_and_strings(raw)
+        includes = [Path(inc.replace("\\", "/")).name.lower() for inc in _RE_INCLUDE.findall(raw)]
+        defines = {}
         for m in _RE_DEFINE_KV.finditer(stripped):
             k, v = m.group(1), m.group(2).strip()
             if len(v) <= 120:
                 defines[k] = v
-    entry = _CachedText(raw=raw, stripped=stripped, includes=includes, defines=defines)
+
+    entry = _CachedText(raw=raw if extract_defines else "", stripped=stripped, includes=includes, defines=defines)
     if len(_FILE_CACHE) >= _MAX_CACHE_ENTRIES:
         for old_k in list(_FILE_CACHE.keys())[: _MAX_CACHE_ENTRIES // 4]:
             _FILE_CACHE.pop(old_k, None)
@@ -456,19 +476,22 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
     seen_inc_dirs: set[Path] = set()
     for inc_str in target.resolved_include_paths:
         d = Path(inc_str)
-        if d in seen_inc_dirs or not d.is_relative_to(root_resolved) or not d.is_dir():
+        if d in seen_inc_dirs or not d.is_relative_to(root_resolved):
             continue
         seen_inc_dirs.add(d)
         try:
-            for child in sorted(d.iterdir()):
-                if not child.is_file() or child.suffix.lower() != ".h":
-                    continue
-                if _KEY_HEADER_RE.match(child.name):
-                    key_headers.append(child)
-                if not _is_vendor_file(child, root_resolved):
-                    user_headers_by_name.setdefault(child.name.lower(), child)
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
         except OSError:
             continue
+        for entry in entries:
+            if not entry.name.lower().endswith(".h") or not entry.is_file():
+                continue
+            child = Path(entry.path)
+            if _KEY_HEADER_RE.match(entry.name):
+                key_headers.append(child)
+            if not _is_vendor_file(child, root_resolved):
+                user_headers_by_name.setdefault(entry.name.lower(), child)
 
     # 3. Scan key headers for HSE_VALUE & global macros
     global_macros: dict[str, str] = {}
@@ -638,19 +661,22 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
 
     for udir in sorted(user_c_dirs):
         try:
-            siblings = sorted(udir.iterdir())
+            with os.scandir(udir) as it:
+                dir_entries = sorted(it, key=lambda e: e.name)
         except OSError:
             continue
-        for sib in siblings:
-            if not sib.is_file() or sib.suffix.lower() != ".c":
+        dir_names_lower = {e.name.lower() for e in dir_entries if e.is_file()}
+        for entry in dir_entries:
+            if not entry.name.lower().endswith(".c") or not entry.is_file():
                 continue
+            sib = Path(entry.path)
             if sib in compiled_c_set or sib in excluded_resolved:
                 continue
             if _is_vendor_file(sib, root_resolved) or _BACKUP_STEM_RE.search(sib.stem):
                 continue
             hdr_name = f"{sib.stem.lower()}.h"
             header_included = hdr_name in idx.included_headers
-            sibling_header_exists = (udir / f"{sib.stem}.h").is_file() or hdr_name in user_headers_by_name
+            sibling_header_exists = hdr_name in dir_names_lower or hdr_name in user_headers_by_name
             sib_cached = _load_cached_c_file(sib)
             exported_funcs = (
                 _RE_EXPORTED_FUNC.findall(sib_cached.stripped) if sib_cached is not None else []

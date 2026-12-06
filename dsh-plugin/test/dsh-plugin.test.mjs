@@ -122,6 +122,7 @@ try {
   assert.equal(auditDef.parameters.required, undefined)
   assert.ok('path' in auditDef.parameters.properties)
   assert.ok('target_name' in auditDef.parameters.properties)
+  assert.ok('include_backups' in auditDef.parameters.properties)
   const uvOnlyOut = await auditDef.execute(
     { uvprojx_path: path.join(REPO_ROOT, 'examples', 'stm32f407_motor_drive', 'motor_ctrl_v1.uvprojx') },
     {},

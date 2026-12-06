@@ -43,6 +43,14 @@ _SUPPORTED_EXTENSIONS = frozenset({".ioc", ".uvprojx"})
 _MAX_SCAN_DEPTH = 4
 
 
+def _rel_display(path_str: str, base_dir: Path) -> str:
+    p = Path(path_str)
+    try:
+        return p.resolve().relative_to(base_dir.resolve()).as_posix()
+    except (OSError, ValueError):
+        return p.as_posix()
+
+
 class AmbiguousProjectError(ValueError):
     """Raised when a directory contains multiple candidate .ioc or .uvprojx projects."""
 
@@ -55,23 +63,47 @@ class AmbiguousProjectError(ValueError):
         ignored_copies: list[str] | None = None,
     ) -> None:
         self.directory = str(directory)
+        base_dir = Path(directory)
         self.uvprojx_candidates = list(uvprojx_candidates or [])
         self.ioc_candidates = list(ioc_candidates or [])
         self.ignored_copies = list(ignored_copies or [])
-        msg = (
+        self.ignored_count = len(self.ignored_copies)
+
+        entries: list[dict] = []
+        for c in self.ioc_candidates:
+            entries.append({"kind": "ioc", "rel_path": _rel_display(c, base_dir), "abs_path": str(c)})
+        for c in self.uvprojx_candidates:
+            entries.append({"kind": "uvprojx", "rel_path": _rel_display(c, base_dir), "abs_path": str(c)})
+        entries.sort(key=lambda item: (item["rel_path"], item["kind"]))
+
+        self.candidate_entries: list[dict] = entries
+        self.candidates: list[str] = [e["rel_path"] for e in entries]
+
+        shown = self.candidates[:10]
+        extra_n = len(self.candidates) - len(shown)
+        lines = [
             f"Multiple MCU project files found under '{self.directory}' "
             f"({len(self.ioc_candidates)} .ioc, {len(self.uvprojx_candidates)} .uvprojx). "
-            "Specify an explicit project file or subdirectory."
-        )
-        super().__init__(msg)
+            "Specify an explicit project file or subdirectory:"
+        ]
+        for rel in shown:
+            lines.append(f"  - {rel}")
+        if extra_n > 0:
+            lines.append(f"  ... and {extra_n} more candidate(s)")
+        if self.ignored_count > 0:
+            lines.append(f"  ({self.ignored_count} backup/copy file(s) ignored; pass include_backups=True to include)")
+        super().__init__("\n".join(lines))
 
     def to_dict(self) -> dict:
         return {
             "error": "AMBIGUOUS_PROJECT",
             "directory": self.directory,
-            "ioc_candidates": self.ioc_candidates,
-            "uvprojx_candidates": self.uvprojx_candidates,
-            "ignored_copies": self.ignored_copies,
+            "candidates": list(self.candidates),
+            "candidate_entries": list(self.candidate_entries),
+            "ioc_candidates": list(self.ioc_candidates),
+            "uvprojx_candidates": list(self.uvprojx_candidates),
+            "ignored_copies": list(self.ignored_copies),
+            "ignored_count": self.ignored_count,
             "message": str(self),
         }
 
@@ -183,8 +215,8 @@ def _scan_directory(
 
 
 def discover_project(
-    *,
     path: str | Path | None = None,
+    *,
     ioc_path: str | Path | None = None,
     uvprojx_path: str | Path | None = None,
     include_backups: bool = False,

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from .parsing import parse_mcu_int, resolve_safe_path
+from .parsing import check_unresolved_var_path_security, expand_keil_path_vars, parse_mcu_int, resolve_safe_path
 
 _CUBEMX_SUBDIR_NAMES = frozenset(
     {"mdk-arm", "mdk_arm", "mdk", "project", "proj", "user", "ewarm", "keil", "uvision"}
@@ -192,11 +192,57 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
         missing_include_paths: list[str] = []
         startup_files: list[str] = []
         target_unsafe: list[str] = []
+        unresolved_var_paths: list[dict] = []
+
+        scatter_raw = _find_text(lads, "ScatterFile").replace("\\", "/")
+        if scatter_raw:
+            exp_scatter, unres_scatter = expand_keil_path_vars(scatter_raw, target_name=target_name)
+            if unres_scatter:
+                sec_reason = check_unresolved_var_path_security(exp_scatter)
+                if sec_reason is not None:
+                    target_unsafe.append(scatter_raw)
+                    all_unsafe_paths.append(scatter_raw)
+                    all_unsafe_details.append(
+                        {"target": target_name, "kind": "scatter_file", "path": scatter_raw, "reason": sec_reason.value}
+                    )
+                else:
+                    unresolved_var_paths.append(
+                        {"kind": "scatter_file", "raw_path": scatter_raw, "tokens": unres_scatter}
+                    )
+            else:
+                _s_res, s_reason = resolve_safe_path(
+                    proj_dir,
+                    exp_scatter,
+                    root_dir=boundary_root,
+                    allow_root=False,
+                    _pre_resolved_roots=True,
+                    _verified_dirs=verified_dirs,
+                )
+                if s_reason is not None:
+                    target_unsafe.append(scatter_raw)
+                    all_unsafe_paths.append(scatter_raw)
+                    all_unsafe_details.append(
+                        {"target": target_name, "kind": "scatter_file", "path": scatter_raw, "reason": s_reason.value}
+                    )
 
         for inc in include_paths:
+            exp_inc, unres_tokens = expand_keil_path_vars(inc, target_name=target_name)
+            if unres_tokens:
+                sec_reason = check_unresolved_var_path_security(exp_inc)
+                if sec_reason is not None:
+                    target_unsafe.append(inc)
+                    all_unsafe_paths.append(inc)
+                    all_unsafe_details.append(
+                        {"target": target_name, "kind": "include_path", "path": inc, "reason": sec_reason.value}
+                    )
+                else:
+                    unresolved_var_paths.append(
+                        {"kind": "include_path", "raw_path": inc, "tokens": unres_tokens}
+                    )
+                continue
             resolved, reason = resolve_safe_path(
                 proj_dir,
-                inc,
+                exp_inc,
                 root_dir=boundary_root,
                 allow_root=True,
                 _pre_resolved_roots=True,
@@ -205,7 +251,9 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
             if reason is not None:
                 target_unsafe.append(inc)
                 all_unsafe_paths.append(inc)
-                all_unsafe_details.append({"target": target_name, "kind": "include_path", "path": inc, "reason": reason})
+                all_unsafe_details.append(
+                    {"target": target_name, "kind": "include_path", "path": inc, "reason": reason.value}
+                )
             elif resolved is not None:
                 resolved_include_paths.append(str(resolved))
                 if not resolved.exists():
@@ -226,23 +274,40 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
                 all_files.append(fp)
                 if file_excluded:
                     excluded_files.append(fp)
+                exp_fp, unres_tokens = expand_keil_path_vars(fp, target_name=target_name)
+                if unres_tokens:
+                    sec_reason = check_unresolved_var_path_security(exp_fp)
+                    if sec_reason is not None:
+                        target_unsafe.append(fp)
+                        all_unsafe_paths.append(fp)
+                        all_unsafe_details.append(
+                            {"target": target_name, "kind": "file_path", "path": fp, "reason": sec_reason.value}
+                        )
+                    else:
+                        unresolved_var_paths.append(
+                            {"kind": "file_path", "raw_path": fp, "tokens": unres_tokens}
+                        )
+                    continue
                 resolved, reason = resolve_safe_path(
                     proj_dir,
-                    fp,
+                    exp_fp,
                     root_dir=boundary_root,
+                    allow_root=False,
                     _pre_resolved_roots=True,
                     _verified_dirs=verified_dirs,
                 )
                 if reason is not None:
                     target_unsafe.append(fp)
                     all_unsafe_paths.append(fp)
-                    all_unsafe_details.append({"target": target_name, "kind": "file_path", "path": fp, "reason": reason})
+                    all_unsafe_details.append(
+                        {"target": target_name, "kind": "file_path", "path": fp, "reason": reason.value}
+                    )
                 elif resolved is not None:
                     if not file_excluded:
                         resolved_files.append(str(resolved))
                         if not resolved.is_file():
                             missing_files.append(fp)
-                        if Path(fp).name.lower().startswith("startup_") and Path(fp).suffix.lower() in (".s", ".asm"):
+                        if Path(exp_fp).name.lower().startswith("startup_") and Path(exp_fp).suffix.lower() in (".s", ".asm"):
                             startup_files.append(fp)
             groups[g_name] = sorted(g_files)
 
@@ -256,7 +321,7 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
                 "defines": sorted(defines),
                 "include_paths": include_paths,
                 "misc_controls": misc_controls,
-                "scatter_file": _find_text(lads, "ScatterFile").replace("\\", "/"),
+                "scatter_file": scatter_raw,
                 "groups": dict(sorted(groups.items())),
                 "files": sorted(all_files),
                 "excluded_files": sorted(set(excluded_files)),
@@ -272,6 +337,7 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
                 "microlib": microlib_raw == "1",
                 "compiler": compiler,
                 "unsafe_paths": sorted(set(target_unsafe)),
+                "unresolved_var_paths": unresolved_var_paths,
             }
         )
 

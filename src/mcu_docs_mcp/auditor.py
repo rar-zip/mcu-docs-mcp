@@ -50,36 +50,37 @@ VALID_SEVERITIES = frozenset({"CRITICAL", "HIGH", "WARN", "INFO"})
 @dataclass(frozen=True)
 class RuleSpec:
     code: str
-    category: str  # "ioc" | "uv" | "cross"
+    category: str  # "clock" | "memory" | "compile" | "pin" | "path" | "errata" | "config"
     requires: frozenset[str]
     fn: Callable[[dict[str, Any]], list[dict]]
+    default_confidence: float = 0.99
 
 
 RULE_REGISTRY: tuple[RuleSpec, ...] = (
     # --- IOC rules (19 rule codes across 8 modular runners) ---
-    RuleSpec("IOC_DIAGNOSTICS", "ioc", frozenset({"ioc"}), rule_ioc_diagnostics),
-    RuleSpec("CLOCK_LIMITS", "ioc", frozenset({"ioc"}), rule_clock_limits),
-    RuleSpec("PIN_AF_AND_DUPLICATE", "ioc", frozenset({"ioc"}), rule_pin_af_and_duplicate),
-    RuleSpec("TIM_SHOOT_THROUGH_ZERO_DEADTIME", "ioc", frozenset({"ioc"}), rule_tim_deadtime),
-    RuleSpec("BXCAN_TIMING", "ioc", frozenset({"ioc"}), rule_bxcan_timing),
-    RuleSpec("FDCAN_TIMING", "ioc", frozenset({"ioc"}), rule_fdcan_timing),
-    RuleSpec("UART_BAUD_ERROR", "ioc", frozenset({"ioc"}), rule_uart_baud),
-    RuleSpec("SILICON_ERRATA", "ioc", frozenset({"ioc", "manual"}), rule_errata),
+    RuleSpec("IOC_DIAGNOSTICS", "config", frozenset({"ioc"}), rule_ioc_diagnostics, 0.99),
+    RuleSpec("CLOCK_LIMITS", "clock", frozenset({"ioc"}), rule_clock_limits, 0.99),
+    RuleSpec("PIN_AF_AND_DUPLICATE", "pin", frozenset({"ioc"}), rule_pin_af_and_duplicate, 0.99),
+    RuleSpec("TIM_SHOOT_THROUGH_ZERO_DEADTIME", "clock", frozenset({"ioc"}), rule_tim_deadtime, 0.99),
+    RuleSpec("BXCAN_TIMING", "clock", frozenset({"ioc"}), rule_bxcan_timing, 0.99),
+    RuleSpec("FDCAN_TIMING", "clock", frozenset({"ioc"}), rule_fdcan_timing, 0.99),
+    RuleSpec("UART_BAUD_ERROR", "clock", frozenset({"ioc"}), rule_uart_baud, 0.99),
+    RuleSpec("SILICON_ERRATA", "errata", frozenset({"ioc", "manual"}), rule_errata, 0.95),
     # --- Keil .uvprojx rules (10 runners covering 9 UV_* + path security) ---
-    RuleSpec("UV_UNSAFE_PATH_TRAVERSAL", "uv", frozenset({"uvprojx"}), rule_uv_unsafe_paths),
-    RuleSpec("UV_DEVICE_MEMORY_MISMATCH", "uv", frozenset({"uvprojx"}), rule_uv_device_memory_mismatch),
-    RuleSpec("UV_XTAL_CLOCK_INCONSISTENT", "uv", frozenset({"uvprojx"}), rule_uv_xtal_clock_inconsistent),
-    RuleSpec("UV_STARTUP_MISMATCH", "uv", frozenset({"uvprojx"}), rule_uv_startup_mismatch),
-    RuleSpec("UV_C99_REQUIRED", "uv", frozenset({"uvprojx", "source"}), rule_uv_c99_required),
-    RuleSpec("UV_AC6_MIGRATION_RISK", "uv", frozenset({"uvprojx", "source"}), rule_uv_ac6_migration_risk),
-    RuleSpec("UV_MICROLIB_PRINTF", "uv", frozenset({"uvprojx", "source"}), rule_uv_microlib_printf),
-    RuleSpec("UV_BROKEN_FILE_REF", "uv", frozenset({"uvprojx"}), rule_uv_broken_file_ref),
-    RuleSpec("UV_SOURCE_NOT_COMPILED", "uv", frozenset({"uvprojx", "source"}), rule_uv_source_not_compiled),
-    RuleSpec("UV_DEFINE_CONFLICT", "uv", frozenset({"uvprojx"}), rule_uv_define_conflict),
+    RuleSpec("UV_UNSAFE_PATH_TRAVERSAL", "path", frozenset({"uvprojx"}), rule_uv_unsafe_paths, 0.99),
+    RuleSpec("UV_DEVICE_MEMORY_MISMATCH", "memory", frozenset({"uvprojx"}), rule_uv_device_memory_mismatch, 0.99),
+    RuleSpec("UV_XTAL_CLOCK_INCONSISTENT", "clock", frozenset({"uvprojx"}), rule_uv_xtal_clock_inconsistent, 0.95),
+    RuleSpec("UV_STARTUP_MISMATCH", "compile", frozenset({"uvprojx"}), rule_uv_startup_mismatch, 0.99),
+    RuleSpec("UV_C99_REQUIRED", "compile", frozenset({"uvprojx", "source"}), rule_uv_c99_required, 0.85),
+    RuleSpec("UV_AC6_MIGRATION_RISK", "compile", frozenset({"uvprojx", "source"}), rule_uv_ac6_migration_risk, 0.85),
+    RuleSpec("UV_MICROLIB_PRINTF", "compile", frozenset({"uvprojx", "source"}), rule_uv_microlib_printf, 0.85),
+    RuleSpec("UV_BROKEN_FILE_REF", "path", frozenset({"uvprojx"}), rule_uv_broken_file_ref, 0.99),
+    RuleSpec("UV_SOURCE_NOT_COMPILED", "compile", frozenset({"uvprojx", "source"}), rule_uv_source_not_compiled, 0.85),
+    RuleSpec("UV_DEFINE_CONFLICT", "compile", frozenset({"uvprojx"}), rule_uv_define_conflict, 0.99),
     # --- Cross-source rules (BUG-06 / BUG-07 / driver completeness) ---
-    RuleSpec("HSE_VALUE_MISMATCH", "cross", frozenset({"ioc", "uvprojx"}), rule_hse_value_mismatch),
-    RuleSpec("X_PIN_DRIVEN_BY_PERIPH_AND_GPIO", "cross", frozenset({"uvprojx", "source"}), rule_pin_driven_by_periph_and_gpio),
-    RuleSpec("X_IOC_PERIPH_NOT_COMPILED", "cross", frozenset({"ioc", "uvprojx"}), rule_ioc_periph_not_compiled),
+    RuleSpec("HSE_VALUE_MISMATCH", "clock", frozenset({"ioc", "uvprojx"}), rule_hse_value_mismatch, 0.99),
+    RuleSpec("X_PIN_DRIVEN_BY_PERIPH_AND_GPIO", "pin", frozenset({"uvprojx", "source"}), rule_pin_driven_by_periph_and_gpio, 0.85),
+    RuleSpec("X_IOC_PERIPH_NOT_COMPILED", "compile", frozenset({"ioc", "uvprojx"}), rule_ioc_periph_not_compiled, 0.95),
 )
 
 _SKIP_REASON_MAP = {
@@ -140,43 +141,25 @@ def audit_project(
         try:
             uv = parse_uvprojx_file(disc.uvprojx_path, project_root=disc.project_root)
         except Exception as err:
-            if disc.ioc_path is None:
-                # In uv-only mode, a corrupted XML must still surface cleanly as a finding (not silent pass)
-                findings.append(
-                    {
-                        "severity": "CRITICAL",
-                        "code": "UVPROJX_PARSE_ERROR",
-                        "title": (
-                            f"Keil 工程文件解析失败: {disc.uvprojx_path.name}"
-                            if zh
-                            else f"Failed to parse Keil project: {disc.uvprojx_path.name}"
-                        ),
-                        "detail": (
-                            f"无法解析 .uvprojx XML（请核查文件是否损坏或存在 Git 合并冲突标记）: {err}"
-                            if zh
-                            else f"Could not parse .uvprojx XML (check file integrity or Git merge conflict markers): {err}"
-                        ),
-                        "citation": None,
-                    }
-                )
-            else:
-                findings.append(
-                    {
-                        "severity": "CRITICAL",
-                        "code": "UVPROJX_PARSE_ERROR",
-                        "title": (
-                            f"Keil 工程文件解析失败: {disc.uvprojx_path.name}"
-                            if zh
-                            else f"Failed to parse Keil project: {disc.uvprojx_path.name}"
-                        ),
-                        "detail": (
-                            f"无法解析 .uvprojx XML（请核查文件是否损坏或存在 Git 合并冲突标记）: {err}"
-                            if zh
-                            else f"Could not parse .uvprojx XML (check file integrity or Git merge conflict markers): {err}"
-                        ),
-                        "citation": None,
-                    }
-                )
+            findings.append(
+                {
+                    "severity": "CRITICAL",
+                    "code": "UVPROJX_PARSE_ERROR",
+                    "category": "config",
+                    "confidence": 0.99,
+                    "title": (
+                        f"Keil 工程文件解析失败: {disc.uvprojx_path.name}"
+                        if zh
+                        else f"Failed to parse Keil project: {disc.uvprojx_path.name}"
+                    ),
+                    "detail": (
+                        f"无法解析 .uvprojx XML（请核查文件是否损坏或存在 Git 合并冲突标记）: {err}"
+                        if zh
+                        else f"Could not parse .uvprojx XML (check file integrity or Git merge conflict markers): {err}"
+                    ),
+                    "citation": None,
+                }
+            )
 
     ir = build_project_ir(
         project_root=disc.project_root,
@@ -253,6 +236,8 @@ def audit_project(
         rule_findings = spec.fn(ctx)
         for item in rule_findings:
             item["severity"] = _normalize_severity(str(item.get("severity", "INFO")))
+            item.setdefault("category", spec.category)
+            item.setdefault("confidence", spec.default_confidence)
             findings.append(item)
 
     skipped: list[dict] = [

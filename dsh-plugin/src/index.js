@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.7.8'
+export const PLUGIN_VERSION = '0.8.0'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -200,6 +200,7 @@ const TOOL_SPECS = [
       ioc_path: { type: 'string', description: '可选：CubeMX .ioc 文件路径。' },
       uvprojx_path: { type: 'string', description: '可选：Keil .uvprojx 文件路径（支持纯 Keil 无 .ioc 审计）。' },
       target_name: { type: 'string', description: '可选：多 Target Keil 工程的指定 Target 名称。' },
+      include_backups: { type: 'boolean', description: '可选：目录自动发现时是否包含副本/备份工程（默认 false）。' },
       lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },

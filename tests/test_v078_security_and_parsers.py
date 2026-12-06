@@ -108,6 +108,9 @@ def test_t01_uvprojx_cubemx_root_inference_zero_false_positives(tmp_path: Path) 
 
 
 def test_t01_symlink_escape_outside_root(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
     proj = tmp_path / "Proj"
     proj.mkdir()
     outside = tmp_path / "OutsideSecret"
@@ -118,12 +121,28 @@ def test_t01_symlink_escape_outside_root(tmp_path: Path) -> None:
     link = proj / "linked_secret.c"
     try:
         os.symlink(secret, link)
+        target_rel = "linked_secret.c"
     except OSError:
-        pytest.skip("OS does not permit creating symlinks without elevated privilege")
+        if sys.platform == "win32":
+            # Windows without admin privilege still supports NTFS directory junctions via mklink /J
+            junc = proj / "linked_dir"
+            cp = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(junc), str(outside)],
+                capture_output=True,
+                text=True,
+            )
+            if cp.returncode != 0:
+                pytest.skip("OS does not permit creating symlinks or NTFS junctions")
+            target_rel = "linked_dir/secret.c"
+        else:
+            pytest.skip("OS does not permit creating symlinks without elevated privilege")
 
-    p, reason = resolve_safe_path(proj, "linked_secret.c")
-    assert p is None
-    assert reason in ("SYMLINK_ESCAPE_OUTSIDE_ROOT", "PATH_OUTSIDE_PROJECT_ROOT")
+    # Verify BOTH slow path and batched fast path catch the symlink/junction escape identically
+    p_slow, r_slow = resolve_safe_path(proj, target_rel)
+    p_fast, r_fast = resolve_safe_path(proj, target_rel, _verified_dirs=set())
+    assert p_slow is None and p_fast is None
+    assert r_slow == "SYMLINK_ESCAPE_OUTSIDE_ROOT"
+    assert r_fast == r_slow
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,25 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.8.0] - 2026-12-06
+
+### Formal Milestone Release — Zero False Positives, Path Invariants, Keil Macro Expansion & 4-Layer Parity
+- **Path Safety Single-Source-of-Truth (`parsing.py`) — Fixes NEW-01, NEW-04 & Q-03**:
+  - Unified all path rejection codes into `PathReason(str, Enum)` (aliased as `PATH_REASON`).
+  - Fixed the `_verified_dirs` batch fast-path root bug where `<IncludePath>.\</IncludePath>` / `./` checked `boundary.parent` and falsely triggered `SYMLINK_ESCAPE_OUTSIDE_ROOT` (`HIGH UV_UNSAFE_PATH_TRAVERSAL`).
+  - Enforced strict mathematical equivalence between fast path (`_verified_dirs`) and slow path (`_verified_dirs=None`) across 34+ path patterns, CubeMX `MDK-ARM/` layouts, and NTFS junctions/symlinks (fast path never manufactures error codes and falls back to `raw_cand.resolve()` on any ambiguity).
+- **Keil Macro Variable Expansion & Offline Degradation (`parsing.py`, `uvprojx_parser.py`, `project_ir.py`) — Fixes NEW-02**:
+  - Added `expand_keil_path_vars` expanding project-local macros (`$(PROJ_DIR)$`, `$(PROJ_DIR)`, `$(ProjectDir)`, leading `$P`, sanitized `$(TARGET_NAME)` / `#T`) across `<FilePath>`, `<IncludePath>`, and `<ScatterFile>` before whitelist validation and disk existence checks.
+  - Unresolved toolchain macros (`$(TOOLS_DIR)`, `$(SS_CC_DIR)`, `$K`, etc.) degrade gracefully into `target["unresolved_var_paths"]` and `diagnostics` (`UV_UNRESOLVED_KEIL_VAR`) without false `HIGH UV_BROKEN_FILE_REF`, while `check_unresolved_var_path_security` still blocks disguised sensitive OS attacks (`$(TOOLS_DIR)\..\..\..\etc\passwd`, `%USERPROFILE%\.ssh\id_rsa`).
+- **Multi-Project Discovery UX & 4-Layer `include_backups` Parity (`discovery.py`, `auditor.py`, `mcp_server.py`, `cli.py`, `dsh-plugin/src/index.js`) — Fixes NEW-03, Q-01 & Q-02**:
+  - Upgraded `AmbiguousProjectError` with sorted relative `candidates`, structured `candidate_entries`, `ignored_count`, and readable candidate listings in `str(e)` & `to_dict()`; allowed positional `discover_project(path)`.
+  - Wired `include_backups` across all 4 entrypoints (`audit_project`, MCP `audit_project`, CLI `mcu-docs audit --include-backups`, DSH `mcu_audit_project`), and printed skipped rule groups in CLI output.
+  - Deduplicated `UVPROJX_PARSE_ERROR` handling in `auditor.py` and added consistent `category` (`clock`/`memory`/`compile`/`pin`/`path`/`errata`/`config`) and `confidence` metadata to every finding.
+- **Verification (M1–M6)**:
+  - `pytest tests -q`: **207 passed, 0 skipped, 0 failed** in `< 10 s` (including live NTFS junction escape verification and 68 fast/slow path equivalence assertions).
+  - Brutal adversarial fuzzing: **75/75 (`v0.8.0`) + 79/79 (`v0.7.8`) = 154 checks, 0 bugs**; `fuzz_mcu_docs.py` (106) + `fuzz_v077.py` (61) **0 `BUG_CRASH`**.
+  - Real 14 Keil `.uvprojx` baseline: **14/14 OK**, 0 false positives, `< 100 ms`/project average.
+
 ## [0.7.8] - 2026-12-06
 
 ### Track A — Security Whitelist, Parser Tightening, SVD Diagnostics & Fetcher Short-Circuit (N-01..N-07)

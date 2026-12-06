@@ -118,6 +118,7 @@ class TargetIR:
     scatter_file: str
     unsafe_paths: list[str]
     groups: dict[str, list[str]] = field(default_factory=dict)
+    unresolved_var_paths: list[dict] = field(default_factory=list)
     source_index: Any | None = None
     clocks: dict[str, Fact] = field(default_factory=dict)
     debug: dict[str, Fact] = field(default_factory=dict)
@@ -148,6 +149,7 @@ class TargetIR:
             scatter_file=str(tgt.get("scatter_file", "") or ""),
             unsafe_paths=list(tgt.get("unsafe_paths", [])),
             groups=dict(tgt.get("groups", {})),
+            unresolved_var_paths=list(tgt.get("unresolved_var_paths", [])),
         )
 
 
@@ -378,6 +380,21 @@ def build_project_ir(
                         origin="uvprojx",
                         locator=f"{uvprojx_file}:{t_ir.name}:Define.HSE_VALUE",
                     )
+
+            if t_ir.unresolved_var_paths:
+                ir.diagnostics.append(
+                    {
+                        "code": "UV_UNRESOLVED_KEIL_VAR",
+                        "severity": "INFO",
+                        "target": t_ir.name,
+                        "count": len(t_ir.unresolved_var_paths),
+                        "paths": t_ir.unresolved_var_paths,
+                        "detail": (
+                            f"Target '{t_ir.name}' contains {len(t_ir.unresolved_var_paths)} path(s) with "
+                            "unresolved toolchain/environment Keil variable(s); skipped offline existence checks."
+                        ),
+                    }
+                )
 
             ir.targets.append(t_ir)
 

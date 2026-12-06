@@ -39,7 +39,7 @@ ST_DENSITY_ORDER: tuple[str, ...] = ("4", "6", "8", "B", "C", "D", "E", "F", "G"
 
 def _default_http_get(url: str, timeout: float = 20.0) -> bytes:
     headers = {
-        "User-Agent": "mcu-docs-mcp/0.7.8",
+        "User-Agent": "mcu-docs-mcp/0.8.0",
         "Accept": "application/vnd.github+json, application/octet-stream, */*",
     }
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")

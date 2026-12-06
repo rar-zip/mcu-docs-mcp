@@ -174,6 +174,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_audit.add_argument("--ioc", dest="ioc_path", default=None, help="Explicit CubeMX .ioc file path")
     p_audit.add_argument("--uvprojx", dest="uvprojx_path", default=None, help="Explicit Keil .uvprojx file path")
     p_audit.add_argument("--target", dest="target_name", default=None, help="Optional Keil target name filter")
+    p_audit.add_argument("--include-backups", action="store_true", help="Include backup/copy files during directory discovery")
     p_audit.add_argument("--json", action="store_true")
 
     sub.add_parser("serve", help="Run MCP stdio server")
@@ -416,6 +417,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     uvprojx_path=eff_uv,
                     path=eff_path,
                     target_name=args.target_name,
+                    include_backups=bool(args.include_backups),
                     svd_resolver=reg.get_svd_for_mcu,
                     pin_db_resolver=reg.get_pin_db_for_mcu,
                     manual_index=reg.index,
@@ -426,8 +428,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     print(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False))
                 else:
                     print(str(amb))
-                    for c in amb.ioc_candidates + amb.uvprojx_candidates:
-                        print(f"  - {c}")
                 return 2
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -447,6 +447,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     c_str = f" {f['citation']['citation']}" if f.get("citation") else ""
                     print(f"  {idx}. [{f['severity']}] {f['title']}{c_str}")
                     print(f"     {f['detail']}")
+                if report.get("skipped"):
+                    skip_str = ", ".join(f"{s['reason']}({s['count']})" for s in report["skipped"])
+                    print(f"跳过规则组: {skip_str}" if eff_lang == "zh" else f"Skipped rule groups: {skip_str}")
             return 0
     finally:
         reg.close()

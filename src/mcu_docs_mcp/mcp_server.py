@@ -402,6 +402,10 @@ class McpDocsServer:
                         "ioc_path": {"type": "string", "description": "Optional path to CubeMX .ioc file."},
                         "uvprojx_path": {"type": "string", "description": "Optional path to Keil .uvprojx file."},
                         "target_name": {"type": "string", "description": "Optional Keil target name filter for multi-target .uvprojx files."},
+                        "include_backups": {
+                            "type": "boolean",
+                            "description": "Include backup/copy project files during directory auto-discovery (default false).",
+                        },
                         "lang": lang_prop,
                     },
                 },
@@ -839,6 +843,7 @@ class McpDocsServer:
                     uvprojx_path=args.get("uvprojx_path"),
                     path=args.get("path"),
                     target_name=args.get("target_name"),
+                    include_backups=bool(args.get("include_backups", False)),
                     svd_resolver=self.registry.get_svd_for_mcu,
                     pin_db_resolver=self.registry.get_pin_db_for_mcu,
                     manual_index=self.registry.index,
@@ -851,23 +856,18 @@ class McpDocsServer:
                     cand_lines.append(
                         f"目录 `{amb.directory}` 下发现多个工程文件，请指定具体路径重新调用 `audit_project`："
                     )
-                    if amb.ioc_candidates:
-                        cand_lines.append("CubeMX .ioc 候选：\n" + "\n".join(f"- {c}" for c in amb.ioc_candidates))
-                    if amb.uvprojx_candidates:
-                        cand_lines.append("Keil .uvprojx 候选：\n" + "\n".join(f"- {c}" for c in amb.uvprojx_candidates))
-                    if amb.ignored_copies:
-                        cand_lines.append(f"（已自动忽略 {len(amb.ignored_copies)} 个副本/备份文件）")
+                    for entry in amb.candidate_entries:
+                        cand_lines.append(f"- [{entry['kind']}] {entry['rel_path']}")
+                    if amb.ignored_count:
+                        cand_lines.append(f"（已自动忽略 {amb.ignored_count} 个副本/备份文件；如需包含请传 include_backups=true）")
                 else:
                     cand_lines.append(
                         f"Multiple MCU project files found under `{amb.directory}`. Re-run `audit_project` with an explicit file or subdirectory:"
                     )
-                    if amb.ioc_candidates:
-                        cand_lines.append("CubeMX .ioc candidates:\n" + "\n".join(f"- {c}" for c in amb.ioc_candidates))
-                    if amb.uvprojx_candidates:
-                        cand_lines.append("Keil .uvprojx candidates:\n" + "\n".join(f"- {c}" for c in amb.uvprojx_candidates))
-                    if amb.ignored_copies:
-                        cand_lines.append(f"({len(amb.ignored_copies)} backup/copy file(s) ignored)")
-                amb_dict["candidates"] = amb.ioc_candidates + amb.uvprojx_candidates
+                    for entry in amb.candidate_entries:
+                        cand_lines.append(f"- [{entry['kind']}] {entry['rel_path']}")
+                    if amb.ignored_count:
+                        cand_lines.append(f"({amb.ignored_count} backup/copy file(s) ignored; pass include_backups=true to include)")
                 return {
                     "content": [{"type": "text", "text": "\n".join(cand_lines)}],
                     "structuredContent": amb_dict,
