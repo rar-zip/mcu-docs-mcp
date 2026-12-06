@@ -28,6 +28,7 @@ from .rules_ioc import (
     rule_uart_baud,
 )
 from .rules_uv import (
+    rule_source_file_truncated,
     rule_uv_ac6_migration_risk,
     rule_uv_broken_file_ref,
     rule_uv_c99_required,
@@ -76,6 +77,7 @@ RULE_REGISTRY: tuple[RuleSpec, ...] = (
     RuleSpec("UV_MICROLIB_PRINTF", "compile", frozenset({"uvprojx", "source"}), rule_uv_microlib_printf, 0.85),
     RuleSpec("UV_BROKEN_FILE_REF", "path", frozenset({"uvprojx"}), rule_uv_broken_file_ref, 0.99),
     RuleSpec("UV_SOURCE_NOT_COMPILED", "compile", frozenset({"uvprojx", "source"}), rule_uv_source_not_compiled, 0.85),
+    RuleSpec("SOURCE_FILE_TRUNCATED", "compile", frozenset({"uvprojx", "source"}), rule_source_file_truncated, 0.99),
     RuleSpec("UV_DEFINE_CONFLICT", "compile", frozenset({"uvprojx"}), rule_uv_define_conflict, 0.99),
     # --- Cross-source rules (BUG-06 / BUG-07 / driver completeness) ---
     RuleSpec("HSE_VALUE_MISMATCH", "clock", frozenset({"ioc", "uvprojx"}), rule_hse_value_mismatch, 0.99),
@@ -172,10 +174,25 @@ def audit_project(
         pairing_tier=disc.pairing_tier,
         ignored_copies=disc.ignored_copies,
     )
+    if disc.diagnostics:
+        ir.diagnostics.extend(disc.diagnostics)
 
     # Single-pass C source scan for each Keil target (bounded inside project_root)
     for tgt in ir.targets:
         tgt.source_index = scan_target_sources(tgt, ir.project_root)
+        if tgt.source_index.truncated_files:
+            for t_item in tgt.source_index.truncated_files:
+                ir.diagnostics.append(
+                    {
+                        "code": "SOURCE_FILE_TRUNCATED",
+                        "severity": "WARN",
+                        "target": tgt.name,
+                        "file": t_item["rel_path"],
+                        "total_bytes": t_item["total_bytes"],
+                        "read_bytes": t_item["read_bytes"],
+                        "limit_bytes": t_item["limit_bytes"],
+                    }
+                )
         hse_def = tgt.source_index.effective_hse_define()
         if hse_def is not None:
             ir.put(

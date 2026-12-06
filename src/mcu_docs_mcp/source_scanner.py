@@ -7,10 +7,11 @@ import os
 from pathlib import Path
 import re
 
-from .parsing import parse_mcu_int, read_text_safe
+from .parsing import is_backup_or_copy_name, parse_mcu_int, read_text_safe_ex
 from .project_ir import TargetIR
 
 _MAX_CACHE_ENTRIES = 512
+_MAX_SOURCE_BYTES = 4_194_304  # 4 MB dual-window threshold (NEW-07)
 
 # Directories belonging to vendor HAL / StdPeriph / CMSIS / middleware drivers
 _VENDOR_DIR_TOKENS = (
@@ -35,17 +36,13 @@ _VENDOR_FILE_RE = re.compile(
     r"stm32f10x_[a-z0-9]+|stm32f4xx_[a-z0-9]+|core_cm\d+|misc|system_stm32[a-z0-9]+)\.[ch]$"
 )
 
-_BACKUP_STEM_RE = re.compile(
-    r"(?i)(?:(?<![a-z0-9])(?:copy|backup|bak|old)(?![a-z0-9])|副本|拷贝|备份|\(×\)|\(\d+\)\s*$)"
-)
-
 _KEY_HEADER_RE = re.compile(
     r"(?i)^(?:stm32[a-z0-9]+x{1,2}(?:_hal_conf|_conf)?|main|board[a-z0-9_]*|sys|clock[a-z0-9_]*)\.h$"
 )
 
-# Single-pass O(N) comment & string stripper (always terminates at closing token or EOL/EOF to prevent ReDoS)
+# Single-pass O(N) comment & string stripper (unrolled block comment for C-speed scanning + ReDoS immunity)
 _RE_STRIP_C = re.compile(
-    r'//[^\n]*|/\*[\s\S]*?(?:\*/|$)|"(?:\\[\s\S]|[^"\\\n])*(?:"|(?=\n)|$)|\'(?:\\[\s\S]|[^\'\\\n])*(?:\'|(?=\n)|$)'
+    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\[\s\S]|[^"\\\n])*(?:"|(?=\n)|$)|\'(?:\\[\s\S]|[^\'\\\n])*(?:\'|(?=\n)|$)'
 )
 
 _RE_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
@@ -163,6 +160,7 @@ class SourceIndex:
     tim_oc_inits: list[SourceHit] = field(default_factory=list)
     included_headers: set[str] = field(default_factory=set)
     untracked_user_c_files: list[dict] = field(default_factory=list)
+    truncated_files: list[dict] = field(default_factory=list)
 
     @property
     def scanned_file_count(self) -> int:
@@ -184,6 +182,9 @@ class _CachedText:
     stripped: str
     includes: list[str]
     defines: dict[str, str]
+    truncated: bool = False
+    total_bytes: int = 0
+    read_bytes: int = 0
 
 
 _FILE_CACHE: dict[tuple[str, int, int], _CachedText] = {}
@@ -209,25 +210,18 @@ def _load_cached_c_file(path: Path, *, extract_defines: bool = True) -> _CachedT
         st = path.stat()
     except OSError:
         return None
-    if st.st_size > 1_048_576:
-        return None
     key = (str(path), st.st_mtime_ns, st.st_size)
     cached = _FILE_CACHE.get(key)
     if cached is not None and (not extract_defines or cached.defines or "#define" not in cached.stripped):
         return cached
     try:
-        raw_bytes = path.read_bytes()
-    except OSError:
+        res = read_text_safe_ex(path, max_bytes=_MAX_SOURCE_BYTES)
+    except (OSError, ValueError):
         return None
-    if raw_bytes.startswith(b"\xef\xbb\xbf"):
-        raw_bytes = raw_bytes[3:]
-    try:
-        raw = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        raw = raw_bytes.decode("gb18030", errors="replace")
 
     if not extract_defines:
         # Vendor key header fast path: we only need HSE_VALUE preprocessor blocks
+        raw = res.text
         last_hse = raw.rfind("HSE_VALUE")
         if last_hse == -1:
             stripped = ""
@@ -238,15 +232,34 @@ def _load_cached_c_file(path: Path, *, extract_defines: bool = True) -> _CachedT
         includes: list[str] = []
         defines: dict[str, str] = {}
     else:
-        stripped = strip_c_comments_and_strings(raw)
-        includes = [Path(inc.replace("\\", "/")).name.lower() for inc in _RE_INCLUDE.findall(raw)]
+        if res.truncated:
+            # Strip head (3 MB) and tail (1 MB) independently so unclosed comments in head never hide tail code!
+            head_stripped = strip_c_comments_and_strings(res.head_text)
+            tail_stripped = strip_c_comments_and_strings(res.tail_text) if res.tail_text else ""
+            stripped = f"{head_stripped}\n{tail_stripped}" if tail_stripped else head_stripped
+        else:
+            stripped = strip_c_comments_and_strings(res.text)
+        includes = (
+            [Path(inc.replace("\\", "/")).name.lower() for inc in _RE_INCLUDE.findall(res.text)]
+            if "include" in res.text
+            else []
+        )
         defines = {}
-        for m in _RE_DEFINE_KV.finditer(stripped):
-            k, v = m.group(1), m.group(2).strip()
-            if len(v) <= 120:
-                defines[k] = v
+        if "define" in stripped:
+            for m in _RE_DEFINE_KV.finditer(stripped):
+                k, v = m.group(1), m.group(2).strip()
+                if len(v) <= 120:
+                    defines[k] = v
 
-    entry = _CachedText(raw=raw if extract_defines else "", stripped=stripped, includes=includes, defines=defines)
+    entry = _CachedText(
+        raw=res.text if (extract_defines and not res.truncated) else "",
+        stripped=stripped,
+        includes=includes,
+        defines=defines,
+        truncated=res.truncated,
+        total_bytes=res.total_bytes,
+        read_bytes=res.read_bytes,
+    )
     if len(_FILE_CACHE) >= _MAX_CACHE_ENTRIES:
         for old_k in list(_FILE_CACHE.keys())[: _MAX_CACHE_ENTRIES // 4]:
             _FILE_CACHE.pop(old_k, None)
@@ -537,6 +550,20 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
 
     for cf, cached in loaded_user_c:
         idx.scanned_files.append(str(cf))
+        if cached.truncated:
+            try:
+                rel_disp = cf.relative_to(root_resolved).as_posix()
+            except ValueError:
+                rel_disp = cf.name
+            idx.truncated_files.append(
+                {
+                    "file": str(cf),
+                    "rel_path": rel_disp,
+                    "total_bytes": cached.total_bytes,
+                    "read_bytes": cached.read_bytes,
+                    "limit_bytes": _MAX_SOURCE_BYTES,
+                }
+            )
         stripped = cached.stripped
         local_macros = dict(global_macros)
         local_macros.update(cached.defines)
@@ -545,109 +572,118 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
         if "HSE_VALUE" in stripped:
             idx.hse_defines.extend(_extract_hse_defines_with_pp(stripped, str(cf), active_defines))
 
-        # C99 for-loop declarations
-        for m in _RE_C99_FOR.finditer(stripped):
-            idx.c99_for_decls.append(
-                SourceHit(file=str(cf), line=_line_no_at(stripped, m.start()), token=m.group(0).strip())
-            )
-            break  # 1 hit per file is sufficient
-
-        # AC5 legacy syntax
-        for tok_name, rx in _RE_AC5_TOKENS:
-            m = rx.search(stripped)
-            if m:
-                idx.ac5_legacy_tokens.append(
-                    SourceHit(file=str(cf), line=_line_no_at(stripped, m.start()), token=tok_name)
+        # C99 for-loop declarations (only needed when AC5 + uC99=0)
+        if not target.ac6 and not target.c99 and "for" in stripped:
+            for m in _RE_C99_FOR.finditer(stripped):
+                idx.c99_for_decls.append(
+                    SourceHit(file=str(cf), line=_line_no_at(stripped, m.start()), token=m.group(0).strip())
                 )
+                break  # 1 hit per file is sufficient
 
-        # Semihosting / stdio usage
-        if _RE_NO_SEMIHOSTING.search(stripped):
-            idx.no_semihosting_defined = True
-        for m in _RE_STDIO_CALL.finditer(stripped):
-            prefix = stripped[max(0, m.start() - 16) : m.start()]
-            if _RE_STDIO_DECL_PREFIX.search(prefix):
-                continue
-            idx.stdio_calls.append(
-                SourceHit(file=str(cf), line=_line_no_at(stripped, m.start()), token=m.group(1))
-            )
-            break  # 1 hit per file is sufficient
-
-        # GPIO writes (SPL / HAL / LL)
-        for m in _RE_GPIO_WRITE_CALL.finditer(stripped):
-            api, port_tok, pin_expr = m.group(1), m.group(2), m.group(3)
-            port = _resolve_port_name(port_tok, local_macros)
-            if not port:
-                continue
-            lineno = _line_no_at(stripped, m.start())
-            for pnum in _resolve_pin_numbers(pin_expr, local_macros):
-                pname = _pin_name(port, pnum)
-                key = (pname, str(cf), lineno)
-                if key not in seen_gpio_writes:
-                    seen_gpio_writes.add(key)
-                    idx.gpio_pin_writes.append(
-                        GpioPinUsage(pin=pname, port=port, pin_num=pnum, api=api, file=str(cf), line=lineno)
+        # AC5 legacy syntax (only needed when AC6 is enabled)
+        if target.ac6 and ("__" in stripped or "pragma" in stripped):
+            for tok_name, rx in _RE_AC5_TOKENS:
+                m = rx.search(stripped)
+                if m:
+                    idx.ac5_legacy_tokens.append(
+                        SourceHit(file=str(cf), line=_line_no_at(stripped, m.start()), token=tok_name)
                     )
 
-        # Direct register writes: GPIOx->BSRR / BRR / ODR
-        for m in _RE_GPIO_REG_WRITE.finditer(stripped):
-            port, reg_name, rhs = m.group(1), m.group(2), m.group(3)
-            lineno = _line_no_at(stripped, m.start())
-            for pnum in _resolve_pin_numbers(rhs, local_macros):
-                pname = _pin_name(port, pnum)
-                key = (pname, str(cf), lineno)
-                if key not in seen_gpio_writes:
-                    seen_gpio_writes.add(key)
-                    idx.gpio_pin_writes.append(
-                        GpioPinUsage(
-                            pin=pname, port=port, pin_num=pnum, api=f"{port}->{reg_name}", file=str(cf), line=lineno
+        # Semihosting / stdio usage (only needed when MicroLIB is disabled)
+        if not target.microlib:
+            if ("semihosting" in stripped or "_sys_exit" in stripped) and _RE_NO_SEMIHOSTING.search(stripped):
+                idx.no_semihosting_defined = True
+            if any(k in stripped for k in ("printf", "puts", "putchar", "scanf", "getchar")):
+                for m in _RE_STDIO_CALL.finditer(stripped):
+                    prefix = stripped[max(0, m.start() - 16) : m.start()]
+                    if _RE_STDIO_DECL_PREFIX.search(prefix):
+                        continue
+                    idx.stdio_calls.append(
+                        SourceHit(file=str(cf), line=_line_no_at(stripped, m.start()), token=m.group(1))
+                    )
+                    break  # 1 hit per file is sufficient
+
+        # GPIO writes & AF mode inits (fast C substring gate)
+        has_gpio = "GPIO" in stripped or bool(local_macros)
+        if has_gpio and "GPIO" in stripped:
+            for m in _RE_GPIO_WRITE_CALL.finditer(stripped):
+                api, port_tok, pin_expr = m.group(1), m.group(2), m.group(3)
+                port = _resolve_port_name(port_tok, local_macros)
+                if not port:
+                    continue
+                lineno = _line_no_at(stripped, m.start())
+                for pnum in _resolve_pin_numbers(pin_expr, local_macros):
+                    pname = _pin_name(port, pnum)
+                    key = (pname, str(cf), lineno)
+                    if key not in seen_gpio_writes:
+                        seen_gpio_writes.add(key)
+                        idx.gpio_pin_writes.append(
+                            GpioPinUsage(pin=pname, port=port, pin_num=pnum, api=api, file=str(cf), line=lineno)
                         )
-                    )
 
-        # GPIO AF mode initializations (tracks preceding 25 lines of struct setup before GPIO_Init / HAL_GPIO_Init)
-        lines = stripped.splitlines()
-        for m in _RE_GPIO_INIT_CALL.finditer(stripped):
-            api, port_tok, struct_var = m.group(1), m.group(2), m.group(3)
-            port = _resolve_port_name(port_tok, local_macros)
-            if not port:
-                continue
-            lineno = _line_no_at(stripped, m.start())
-            window = "\n".join(lines[max(0, lineno - 26) : lineno])
-            last_mode: str | None = None
-            for am in _RE_ANY_MODE_ASSIGN.finditer(window):
-                if am.group(1) == struct_var:
-                    last_mode = am.group(2)
-            if last_mode not in _AF_MODE_TOKENS:
-                continue
-            pin_expr = None
-            for pm in _RE_PIN_ASSIGN.finditer(window):
-                if pm.group(1) == struct_var:
-                    pin_expr = pm.group(2)
-            if not pin_expr:
-                continue
-            for pnum in _resolve_pin_numbers(pin_expr, local_macros):
-                pname = _pin_name(port, pnum)
-                key = (pname, str(cf), lineno)
-                if key not in seen_gpio_afs:
-                    seen_gpio_afs.add(key)
-                    idx.gpio_af_inits.append(
-                        GpioPinUsage(
-                            pin=pname,
-                            port=port,
-                            pin_num=pnum,
-                            api=f"{api}({last_mode})",
-                            file=str(cf),
-                            line=lineno,
-                        )
-                    )
+            # Direct register writes: GPIOx->BSRR / BRR / ODR
+            if "->" in stripped:
+                for m in _RE_GPIO_REG_WRITE.finditer(stripped):
+                    port, reg_name, rhs = m.group(1), m.group(2), m.group(3)
+                    lineno = _line_no_at(stripped, m.start())
+                    for pnum in _resolve_pin_numbers(rhs, local_macros):
+                        pname = _pin_name(port, pnum)
+                        key = (pname, str(cf), lineno)
+                        if key not in seen_gpio_writes:
+                            seen_gpio_writes.add(key)
+                            idx.gpio_pin_writes.append(
+                                GpioPinUsage(
+                                    pin=pname, port=port, pin_num=pnum, api=f"{port}->{reg_name}", file=str(cf), line=lineno
+                                )
+                            )
+
+            # GPIO AF mode initializations
+            if "GPIO_Init" in stripped:
+                lines = stripped.splitlines()
+                for m in _RE_GPIO_INIT_CALL.finditer(stripped):
+                    api, port_tok, struct_var = m.group(1), m.group(2), m.group(3)
+                    port = _resolve_port_name(port_tok, local_macros)
+                    if not port:
+                        continue
+                    lineno = _line_no_at(stripped, m.start())
+                    window = "\n".join(lines[max(0, lineno - 26) : lineno])
+                    last_mode: str | None = None
+                    for am in _RE_ANY_MODE_ASSIGN.finditer(window):
+                        if am.group(1) == struct_var:
+                            last_mode = am.group(2)
+                    if last_mode not in _AF_MODE_TOKENS:
+                        continue
+                    pin_expr = None
+                    for pm in _RE_PIN_ASSIGN.finditer(window):
+                        if pm.group(1) == struct_var:
+                            pin_expr = pm.group(2)
+                    if not pin_expr:
+                        continue
+                    for pnum in _resolve_pin_numbers(pin_expr, local_macros):
+                        pname = _pin_name(port, pnum)
+                        key = (pname, str(cf), lineno)
+                        if key not in seen_gpio_afs:
+                            seen_gpio_afs.add(key)
+                            idx.gpio_af_inits.append(
+                                GpioPinUsage(
+                                    pin=pname,
+                                    port=port,
+                                    pin_num=pnum,
+                                    api=f"{api}({last_mode})",
+                                    file=str(cf),
+                                    line=lineno,
+                                )
+                            )
 
         # Timer OC initializations
-        for m in _RE_TIM_OC_INIT.finditer(stripped):
-            lineno = _line_no_at(stripped, m.start())
-            if m.group(1):
-                tok = f"{m.group(3)}_CH{m.group(2)}"
-            else:
-                tok = f"TIM{m.group(5)}_CH{m.group(6)}"
-            idx.tim_oc_inits.append(SourceHit(file=str(cf), line=lineno, token=tok))
+        if "TIM_" in stripped or "HAL_TIM_PWM_Start" in stripped:
+            for m in _RE_TIM_OC_INIT.finditer(stripped):
+                lineno = _line_no_at(stripped, m.start())
+                if m.group(1):
+                    tok = f"{m.group(3)}_CH{m.group(2)}"
+                else:
+                    tok = f"TIM{m.group(5)}_CH{m.group(6)}"
+                idx.tim_oc_inits.append(SourceHit(file=str(cf), line=lineno, token=tok))
 
     # 6. Detect untracked user .c files in user source directories (0 false positives on vendor libs)
     excluded_resolved: set[Path] = set()
@@ -672,7 +708,7 @@ def scan_target_sources(target: TargetIR, project_root: Path) -> SourceIndex:
             sib = Path(entry.path)
             if sib in compiled_c_set or sib in excluded_resolved:
                 continue
-            if _is_vendor_file(sib, root_resolved) or _BACKUP_STEM_RE.search(sib.stem):
+            if _is_vendor_file(sib, root_resolved) or is_backup_or_copy_name(sib.name):
                 continue
             hdr_name = f"{sib.stem.lower()}.h"
             header_included = hdr_name in idx.included_headers

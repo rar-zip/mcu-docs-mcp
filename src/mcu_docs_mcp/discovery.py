@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 
+from .parsing import is_backup_or_copy_path
 from .uvprojx_parser import infer_uvprojx_project_root
 
 _IGNORED_DIR_NAMES = frozenset(
@@ -33,10 +34,6 @@ _IGNORED_DIR_NAMES = frozenset(
 
 _CUBEMX_SUBDIRS = frozenset(
     {"mdk-arm", "mdk_arm", "mdk", "project", "proj", "user", "ewarm", "keil", "uvision"}
-)
-
-_BACKUP_NAME_RE = re.compile(
-    r"(?i)(?:(?<![a-z0-9])(?:copy|backup|bak|old)(?![a-z0-9])|副本|拷贝|备份|\(×\)|\(\d+\)\s*$|\s-\s*copy)"
 )
 
 _SUPPORTED_EXTENSIONS = frozenset({".ioc", ".uvprojx"})
@@ -114,18 +111,49 @@ class DiscoveryResult:
     ioc_path: Path | None
     uvprojx_path: Path | None
     mode: str  # "dual" | "ioc_only" | "uv_only"
-    pairing_tier: str  # "explicit" | "same_dir" | "cubemx_subdir" | "same_stem" | "unique_single"
+    pairing_tier: str  # "explicit" | "explicit_with_paired" | "same_dir" | "cubemx_subdir" | "same_stem" | "unique_single"
     ignored_copies: list[str] = field(default_factory=list)
+    diagnostics: list[dict] = field(default_factory=list)
 
 
 def _is_backup_or_copy(rel_path: Path) -> bool:
-    """Return True if filename stem or any intermediate directory looks like a copy/backup."""
-    if _BACKUP_NAME_RE.search(rel_path.stem):
-        return True
-    for part in rel_path.parts[:-1]:
-        if _BACKUP_NAME_RE.search(part):
-            return True
-    return False
+    """Return True if filename or any intermediate directory looks like a copy/backup."""
+    return is_backup_or_copy_path(rel_path)
+
+
+def _pick_best_partner(anchor: Path, candidates: list[Path], *, anchor_is_ioc: bool) -> Path | None:
+    """Pick a unique best partner from ``candidates`` using the 4-tier pairing hierarchy."""
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    anchor_dir = anchor.resolve().parent
+    # Tier 1: same directory
+    same_dir = [c for c in candidates if c.resolve().parent == anchor_dir]
+    if len(same_dir) == 1:
+        return same_dir[0]
+
+    # Tier 2: CubeMX subdir relationship (depth <= 2)
+    cubemx_hits: list[Path] = []
+    for c in candidates:
+        c_dir = c.resolve().parent
+        ioc_d, uv_d = (anchor_dir, c_dir) if anchor_is_ioc else (c_dir, anchor_dir)
+        try:
+            rel = uv_d.relative_to(ioc_d)
+            if 1 <= len(rel.parts) <= 2 and any(p.lower() in _CUBEMX_SUBDIRS for p in rel.parts):
+                cubemx_hits.append(c)
+        except ValueError:
+            continue
+    if len(cubemx_hits) == 1:
+        return cubemx_hits[0]
+
+    # Tier 3: same stem
+    same_stem = [c for c in candidates if c.stem.lower() == anchor.stem.lower()]
+    if len(same_stem) == 1:
+        return same_stem[0]
+
+    return None
 
 
 def _compute_project_root(ioc_path: Path | None, uvprojx_path: Path | None) -> Path:
@@ -253,8 +281,73 @@ def discover_project(
             raise FileNotFoundError(f"Keil .uvprojx file not found: {explicit_uv}")
 
     if explicit_ioc is not None or explicit_uv is not None:
-        # If `path` is also supplied as a directory, treat it as a hint only when one source is missing?
-        # Keep explicit arguments clean and predictable: use what was explicitly given.
+        pair_diags: list[dict] = []
+        ignored_copies: list[str] = []
+        tier = "explicit"
+
+        # NEW-08: When ONE explicit file and `path` are both supplied, use `path` to pair the missing half!
+        if path is not None and (explicit_ioc is None or explicit_uv is None):
+            p_hint = Path(path)
+            if not p_hint.exists():
+                raise FileNotFoundError(f"Project path not found: {p_hint}")
+            if p_hint.is_file():
+                ext = p_hint.suffix.lower()
+                if ext == ".uvprojx" and explicit_uv is None:
+                    explicit_uv = p_hint
+                elif ext == ".ioc" and explicit_ioc is None:
+                    explicit_ioc = p_hint
+                elif ext not in _SUPPORTED_EXTENSIONS:
+                    raise ValueError(
+                        f"Unsupported project file '{p_hint.name}' (extension '{p_hint.suffix}'): "
+                        "expected a CubeMX .ioc file, a Keil .uvprojx file, or a project directory."
+                    )
+            elif p_hint.is_dir():
+                dir_iocs, dir_uvs, ignored_copies = _scan_directory(p_hint, include_backups=include_backups)
+                if explicit_ioc is not None and explicit_uv is None:
+                    partner = _pick_best_partner(explicit_ioc, dir_uvs, anchor_is_ioc=True)
+                    if partner is not None:
+                        explicit_uv = partner
+                        tier = "explicit_with_paired"
+                    elif len(dir_uvs) > 1:
+                        rel_cands = sorted(_rel_display(str(c), p_hint) for c in dir_uvs)
+                        pair_diags.append(
+                            {
+                                "code": "DISCOVERY_PAIR_AMBIGUOUS",
+                                "severity": "WARN",
+                                "directory": str(p_hint),
+                                "missing_kind": "uvprojx",
+                                "candidates": rel_cands,
+                                "ignored_copies": list(ignored_copies),
+                                "detail": (
+                                    f"Found {len(rel_cands)} candidate .uvprojx files under '{p_hint}' while pairing "
+                                    f"'{explicit_ioc.name}'; pass uvprojx_path explicitly to enable dual-source audit: "
+                                    + ", ".join(rel_cands[:5])
+                                ),
+                            }
+                        )
+                elif explicit_uv is not None and explicit_ioc is None:
+                    partner = _pick_best_partner(explicit_uv, dir_iocs, anchor_is_ioc=False)
+                    if partner is not None:
+                        explicit_ioc = partner
+                        tier = "explicit_with_paired"
+                    elif len(dir_iocs) > 1:
+                        rel_cands = sorted(_rel_display(str(c), p_hint) for c in dir_iocs)
+                        pair_diags.append(
+                            {
+                                "code": "DISCOVERY_PAIR_AMBIGUOUS",
+                                "severity": "WARN",
+                                "directory": str(p_hint),
+                                "missing_kind": "ioc",
+                                "candidates": rel_cands,
+                                "ignored_copies": list(ignored_copies),
+                                "detail": (
+                                    f"Found {len(rel_cands)} candidate .ioc files under '{p_hint}' while pairing "
+                                    f"'{explicit_uv.name}'; pass ioc_path explicitly to enable dual-source audit: "
+                                    + ", ".join(rel_cands[:5])
+                                ),
+                            }
+                        )
+
         mode = "dual" if (explicit_ioc and explicit_uv) else ("ioc_only" if explicit_ioc else "uv_only")
         root = _compute_project_root(explicit_ioc, explicit_uv)
         return DiscoveryResult(
@@ -262,8 +355,9 @@ def discover_project(
             ioc_path=explicit_ioc,
             uvprojx_path=explicit_uv,
             mode=mode,
-            pairing_tier="explicit",
-            ignored_copies=[],
+            pairing_tier=tier,
+            ignored_copies=ignored_copies,
+            diagnostics=pair_diags,
         )
 
     assert path is not None

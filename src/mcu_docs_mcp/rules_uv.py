@@ -496,6 +496,38 @@ def rule_uv_source_not_compiled(ctx: dict[str, Any]) -> list[dict]:
     return findings
 
 
+def rule_source_file_truncated(ctx: dict[str, Any]) -> list[dict]:
+    """SOURCE_FILE_TRUNCATED (NEW-07): warn whenever a compiled C source exceeds the dual-window scan cap."""
+    ir: ProjectIR = ctx["ir"]
+    zh: bool = ctx["zh"]
+    findings: list[dict] = []
+    for tgt in ir.targets:
+        if tgt.source_index is None or not tgt.source_index.truncated_files:
+            continue
+        for item in tgt.source_index.truncated_files:
+            rel_p = item["rel_path"]
+            total_mb = item["total_bytes"] / (1024.0 * 1024.0)
+            read_mb = item["read_bytes"] / (1024.0 * 1024.0)
+            findings.append(
+                {
+                    "severity": "WARN",
+                    "code": "SOURCE_FILE_TRUNCATED",
+                    "title": (
+                        f"[{tgt.name}] 源码文件 {rel_p} 体积过大（{total_mb:.2f} MB），已采用头尾双窗口采样扫描（已扫 {read_mb:.2f} MB）"
+                        if zh
+                        else f"[{tgt.name}] Source file {rel_p} ({total_mb:.2f} MB) exceeded scan cap; sampled head+tail ({read_mb:.2f} MB)"
+                    ),
+                    "detail": (
+                        f"文件 {rel_p} 共 {item['total_bytes']:,} 字节（上限 {item['limit_bytes']:,} 字节），扫描器已覆盖前 3 MB 与后 1 MB，但中间省略区间可能存在未检出风险，建议拆分大数组/字库至独立文件。"
+                        if zh
+                        else f"{rel_p} is {item['total_bytes']:,} bytes (limit {item['limit_bytes']:,} bytes). Head (3 MB) and tail (1 MB) were scanned; middle gap was skipped. Split large lookup tables/fonts into separate files."
+                    ),
+                    "citation": None,
+                }
+            )
+    return findings
+
+
 def rule_uv_define_conflict(ctx: dict[str, Any]) -> list[dict]:
     """UV_DEFINE_CONFLICT: mutually exclusive SPL/HAL or density/device preprocessor defines."""
     ir: ProjectIR = ctx["ir"]

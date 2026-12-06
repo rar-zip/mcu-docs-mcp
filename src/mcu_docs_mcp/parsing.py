@@ -12,6 +12,7 @@ Hardened in v0.7.8 (T-01 / T-02 / T-05):
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 import math
 import os
@@ -20,6 +21,34 @@ import re
 import stat
 
 _WIN_SYMLINK_REPARSE_TAGS = frozenset({0xA000000C, 0xA0000003})  # SYMLINK, MOUNT_POINT (junction)
+
+# Shared backup / copy name classifier (NEW-06: used by both discovery.py and source_scanner.py)
+_BACKUP_STEM_OR_DIR_RE = re.compile(
+    r"(?i)(?:(?<![a-z0-9])(?:copy|backup|bak|old)(?![a-z0-9])|副本|拷贝|备份|\(×\)|\(\d+\)\s*$|\s-\s*copy)"
+)
+_BACKUP_EXT_RE = re.compile(r"(?i)\.(?:orig|rej|bak\d*)$")
+
+
+def is_backup_or_copy_name(name: str) -> bool:
+    """Return True if a file or directory name looks like a backup/copy (incl. .orig/.rej/.bak)."""
+    if not name:
+        return False
+    if _BACKUP_EXT_RE.search(name):
+        return True
+    stem = Path(name).stem if "." in name else name
+    if _BACKUP_EXT_RE.search(stem):
+        return True
+    return bool(_BACKUP_STEM_OR_DIR_RE.search(stem))
+
+
+def is_backup_or_copy_path(rel_path: Path) -> bool:
+    """Return True if the file name or any intermediate directory component looks like a backup/copy."""
+    if is_backup_or_copy_name(rel_path.name):
+        return True
+    for part in rel_path.parts[:-1]:
+        if is_backup_or_copy_name(part):
+            return True
+    return False
 
 
 class PathReason(str, Enum):
@@ -42,11 +71,13 @@ class PathReason(str, Enum):
 
 PATH_REASON = PathReason
 
-_RE_KEIL_PROJ_DIR = re.compile(r"(?i)\$\(\s*(?:PROJ_DIR|ProjectDir)\s*\)\$?")
+_RE_KEIL_PROJ_DIR = re.compile(
+    r"(?i)(?:\$\(\s*(?:PROJ_DIR|ProjectDir)\s*\)\$?|\$(?:PROJ_DIR|ProjectDir)\$)"
+)
 _RE_KEIL_DOLLAR_P = re.compile(r"^\$P(?=[\\/]|$)")
 _RE_KEIL_TARGET_NAME = re.compile(r"(?i)\$\(\s*(?:TARGET_NAME|TargetName)\s*\)|#T\b")
 _RE_UNRESOLVED_VARS = re.compile(
-    r"\$\([^)]+\)\$?|\$\{[^}]+\}|%[A-Za-z_][A-Za-z0-9_]*%|(?:^|[\\/])(\$[KJLDEFHSU]|@[LF]|#L)(?=[\\/]|$)"
+    r"\$\([^)]+\)\$?|\$\{[^}]+\}|\$[A-Za-z][A-Za-z0-9_]{2,}\$|%[A-Za-z_][A-Za-z0-9_]*%|(?:^|[\\/])(\$[KJLDEFHSU]|@[LF]|#L)(?=[\\/]|$)"
 )
 
 _RE_HEX_BODY = re.compile(r"^[0-9a-f]+$", re.ASCII)
@@ -456,22 +487,94 @@ def resolve_safe_path(
     return resolved, None
 
 
-def read_text_safe(path: str | Path, *, max_bytes: int = 1_048_576) -> tuple[str, str]:
-    """Safely read a text file with directory check, size cap, and UTF-8 -> GB18030 fallback."""
+@dataclass(frozen=True)
+class TextReadResult:
+    """Result of bounded, dual-window safe text file reading (NEW-07)."""
+
+    text: str
+    encoding: str
+    total_bytes: int
+    read_bytes: int
+    truncated: bool
+    head_text: str = ""
+    tail_text: str = ""
+
+
+def _decode_bytes_safe(raw: bytes, *, strip_bom: bool = True, align_utf8_tail: bool = False) -> tuple[str, str]:
+    data = raw
+    if strip_bom and data.startswith(b"\xef\xbb\xbf"):
+        data = data[3:]
+    if align_utf8_tail:
+        # Skip up to 3 leading UTF-8 continuation bytes (10xxxxxx) after a mid-file seek
+        skip = 0
+        while skip < 3 and skip < len(data) and (data[skip] & 0xC0) == 0x80:
+            skip += 1
+        if skip:
+            data = data[skip:]
+    try:
+        return data.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return data.decode("gb18030", errors="replace"), "gb18030"
+
+
+def read_text_safe_ex(
+    path: str | Path,
+    *,
+    max_bytes: int = 4_194_304,
+    head_bytes: int = 3_145_728,
+    tail_bytes: int = 1_048_576,
+) -> TextReadResult:
+    """Safely read a text file with directory check, UTF-8/GB18030 fallback, and dual-window cap.
+
+    Files <= ``max_bytes`` (default 4 MB) are read in full.
+    Files > ``max_bytes`` are sampled with a head (3 MB) + tail (1 MB) dual window and return
+    ``truncated=True`` so callers NEVER drop trailing code silently (NEW-07).
+    """
     p = Path(path)
     if p.is_dir():
         raise IsADirectoryError(f"Expected a file, but got a directory: {p}")
     if not p.exists():
         raise FileNotFoundError(f"File not found: {p}")
 
+    total_bytes = p.stat().st_size
+    if total_bytes <= max_bytes:
+        raw = p.read_bytes()
+        text, enc = _decode_bytes_safe(raw, strip_bom=True)
+        return TextReadResult(
+            text=text,
+            encoding=enc,
+            total_bytes=total_bytes,
+            read_bytes=len(raw),
+            truncated=False,
+            head_text=text,
+            tail_text="",
+        )
+
+    eff_head = min(head_bytes, max_bytes)
+    eff_tail = min(tail_bytes, max(0, max_bytes - eff_head))
     with p.open("rb") as fh:
-        raw = fh.read(max_bytes + 1)
+        head_raw = fh.read(eff_head)
+        tail_raw = b""
+        if eff_tail > 0 and total_bytes > eff_head:
+            seek_pos = max(eff_head, total_bytes - eff_tail)
+            fh.seek(seek_pos)
+            tail_raw = fh.read(total_bytes - seek_pos)
 
-    if len(raw) > max_bytes:
-        raw = raw[:max_bytes]
+    head_text, enc = _decode_bytes_safe(head_raw, strip_bom=True)
+    tail_text, _tail_enc = _decode_bytes_safe(tail_raw, strip_bom=False, align_utf8_tail=True)
+    combined = f"{head_text}\n{tail_text}" if tail_text else head_text
+    return TextReadResult(
+        text=combined,
+        encoding=enc,
+        total_bytes=total_bytes,
+        read_bytes=len(head_raw) + len(tail_raw),
+        truncated=True,
+        head_text=head_text,
+        tail_text=tail_text,
+    )
 
-    # Try UTF-8 (handling UTF-8 BOM cleanly)
-    try:
-        return raw.decode("utf-8-sig"), "utf-8"
-    except UnicodeDecodeError:
-        return raw.decode("gb18030", errors="replace"), "gb18030"
+
+def read_text_safe(path: str | Path, *, max_bytes: int = 1_048_576) -> tuple[str, str]:
+    """Safely read a text file with directory check, size cap, and UTF-8 -> GB18030 fallback."""
+    res = read_text_safe_ex(path, max_bytes=max_bytes, head_bytes=max_bytes, tail_bytes=0)
+    return res.text, res.encoding

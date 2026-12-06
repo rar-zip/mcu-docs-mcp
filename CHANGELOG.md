@@ -2,6 +2,14 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.8.5] - 2026-12-06
+
+### Anti-Silent-Drop Hardening (NEW-05, NEW-06, NEW-07, NEW-08)
+- **NEW-08 (`discovery.py`, `auditor.py`)**: Passing an explicit single-side file (`ioc_path` or `uvprojx_path`) together with `path` now automatically pairs the missing side via 4-tier matching (`pairing_tier="explicit_with_paired"`), or records `DISCOVERY_PAIR_AMBIGUOUS` with relative candidates when ambiguous — never silently degrading to single-source with 0 warnings.
+- **NEW-07 (`parsing.py`, `source_scanner.py`, `rules_uv.py`, `auditor.py`)**: Added `read_text_safe_ex` with 4 MB cap and head (3 MB) + tail (1 MB) dual-window sampling; files > 4 MB always emit `WARN SOURCE_FILE_TRUNCATED` and scan both head & tail (`10 MB` single-line file scanned in `41 ms`, hitting both tail conflict and truncation warning).
+- **NEW-05 (`parsing.py`)**: Extended Keil variable expansion to Keil 4 bracketless `$PROJ_DIR$` / `$ProjectDir$` and unresolved `$TOOLS_DIR$` / `$TOOLKIT_DIR$` macros while preserving traversal rejection.
+- **NEW-06 (`parsing.py`, `discovery.py`, `source_scanner.py`)**: Unified backup/copy recognition (`is_backup_or_copy_name` / `is_backup_or_copy_path`) adding `.orig` / `.rej` / `.bak*`.
+
 ## [0.8.0] - 2026-12-06
 
 ### Formal Milestone Release — Zero False Positives, Path Invariants, Keil Macro Expansion & 4-Layer Parity
