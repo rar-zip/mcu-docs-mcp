@@ -9,7 +9,7 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
   <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
   <a href="https://github.com/modelcontextprotocol/ext-apps"><img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-8B5CF6.svg" alt="MCP Apps SEP-1865" /></a>
-  <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp"><img src="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp/badge" alt="mcu-docs-mcp MCP server on Glama" /></a>
+  <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-111827.svg" alt="Glama MCP Directory" /></a>
   <a href="./vscode-extension/"><img src="https://img.shields.io/badge/VS%20Code-Native%20Extension-007ACC.svg" alt="VS Code Extension" /></a>
   <a href="./dsh-plugin/"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20Desktop-4D6BFE.svg" alt="DeepSeek Harness" /></a>
   <a href="./integrations/codex/config.toml"><img src="https://img.shields.io/badge/OpenAI-Codex%20CLI-10A37F.svg" alt="Codex CLI" /></a>

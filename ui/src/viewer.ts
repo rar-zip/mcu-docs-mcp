@@ -927,11 +927,10 @@ function render(): void {
             <input id="import-url-input" type="url" placeholder="${currentLang === "zh" ? "粘贴官方 PDF 直链一键在线导入（如 ESP32 / RP2040 / W25Q128）" : "Paste direct PDF URL to download & index (e.g. ESP32 / RP2040)"}" />
             <button type="submit" class="btn">${currentLang === "zh" ? "URL 导入" : "Import URL"}</button>
           </form>
-          <a class="btn" href="https://www.st.com/content/st_com/en/search.html#q=RM0440-t=resources-page=1" target="_blank" rel="noopener noreferrer">ST 官网</a>
           <a class="btn" href="https://www.stmcu.com.cn/Search?keyword=RM0090" target="_blank" rel="noopener noreferrer">ST 中文</a>
           <a class="btn" href="https://so.szlcsc.com/" target="_blank" rel="noopener noreferrer">立创查手册</a>
-          <a class="btn" href="https://www.espressif.com/zh-hans/support/documents/technical-documents" target="_blank" rel="noopener noreferrer">ESP32</a>
-          <a class="btn" href="https://www.gigadevice.com.cn/zh-hans/product/mcu" target="_blank" rel="noopener noreferrer">GD32</a>
+          <a class="btn" href="https://documentation.espressif.com/zh/documentList?eol=false" target="_blank" rel="noopener noreferrer">ESP32</a>
+          <a class="btn" href="https://www.gigadevice.com.cn/technical-resource/mcu-resource-center" target="_blank" rel="noopener noreferrer">GD32</a>
           <a class="btn" href="https://www.wch.cn/downloads/category/67.html" target="_blank" rel="noopener noreferrer">CH32V</a>
         </div>
         <div class="library-strip">

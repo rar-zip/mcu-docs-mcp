@@ -25,14 +25,6 @@ STARTER_DIR = Path(__file__).resolve().parent / "static" / "starter_manuals"
 
 VENDOR_PORTALS: list[dict[str, str]] = [
     {
-        "id": "st-official",
-        "vendor": "STMicroelectronics",
-        "name_zh": "ST 官方文档库（STM32 全系 RM / DS / ES）",
-        "name_en": "ST Official Documentation (All STM32 RM / DS / ES)",
-        "url": "https://www.st.com/content/st_com/en/search.html#q=RM0440-t=resources-page=1",
-        "search_template": "https://www.st.com/content/st_com/en/search.html#q={query}-t=resources-page=1",
-    },
-    {
         "id": "st-mcu-cn",
         "vendor": "STMicroelectronics CN",
         "name_zh": "意法半导体中文官网（STM32 中文参考手册）",
@@ -53,7 +45,7 @@ VENDOR_PORTALS: list[dict[str, str]] = [
         "vendor": "GigaDevice 兆易创新",
         "name_zh": "兆易创新 GD32 官方资料与用户手册下载",
         "name_en": "GigaDevice GD32 Official Manuals & Datasheets",
-        "url": "https://www.gigadevice.com.cn/zh-hans/product/mcu",
+        "url": "https://www.gigadevice.com.cn/technical-resource/mcu-resource-center",
         "search_template": "https://www.gigadevice.com.cn/zh-hans/search?keyword={query}",
     },
     {
@@ -69,8 +61,8 @@ VENDOR_PORTALS: list[dict[str, str]] = [
         "vendor": "Espressif 乐鑫",
         "name_zh": "乐鑫 ESP32 全系技术参考手册（中/英 PDF 直链）",
         "name_en": "Espressif ESP32 Technical Reference Manuals (Direct PDF)",
-        "url": "https://www.espressif.com/zh-hans/support/documents/technical-documents",
-        "search_template": "https://www.espressif.com/zh-hans/support/documents/technical-documents?keys={query}",
+        "url": "https://documentation.espressif.com/zh/documentList?eol=false",
+        "search_template": "https://documentation.espressif.com/zh/documentList?eol=false",
     },
     {
         "id": "alldatasheet",
