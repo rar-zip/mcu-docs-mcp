@@ -300,22 +300,68 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "update":
-        import subprocess
+        import re
+        import urllib.error
         import urllib.request
         from . import __version__
 
-        req = urllib.request.Request(
-            "https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest",
-            headers={"Accept": "application/vnd.github+json", "User-Agent": f"mcu-docs-mcp/{__version__}"},
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
-                rel = json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            sys.stderr.write(f"Failed to check GitHub Releases: {exc}\n")
-            return 1
+        latest = ""
+        # Tier 1 (zero API rate limit): web redirect github.com/.../releases/latest -> .../releases/tag/vX.Y.Z
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
 
-        latest = str(rel.get("tag_name") or "").lstrip("vV")
+        try:
+            opener = urllib.request.build_opener(_NoRedirect)
+            req_web = urllib.request.Request(
+                "https://github.com/rar-zip/mcu-docs-mcp/releases/latest",
+                method="HEAD",
+                headers={"User-Agent": f"mcu-docs-mcp/{__version__}"},
+            )
+            try:
+                with opener.open(req_web, timeout=8) as resp:
+                    loc = resp.headers.get("Location") or resp.geturl() or ""
+            except urllib.error.HTTPError as he:
+                loc = he.headers.get("Location", "") if he.headers else ""
+            m_tag = re.search(r"/releases/tag/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)", loc, re.IGNORECASE)
+            if m_tag:
+                latest = m_tag.group(1).lstrip("vV")
+        except Exception:
+            pass
+
+        # Tier 2 (zero API rate limit): raw.githubusercontent.com/.../pyproject.toml
+        if not latest:
+            try:
+                req_raw = urllib.request.Request(
+                    "https://raw.githubusercontent.com/rar-zip/mcu-docs-mcp/main/pyproject.toml",
+                    headers={"User-Agent": f"mcu-docs-mcp/{__version__}"},
+                )
+                with urllib.request.urlopen(req_raw, timeout=8) as resp:
+                    txt = resp.read().decode("utf-8", errors="replace")
+                m_ver = re.search(r'^\s*version\s*=\s*"(\d+\.\d+\.\d+[^"]*)"', txt, re.MULTILINE)
+                if m_ver:
+                    latest = m_ver.group(1)
+            except Exception:
+                pass
+
+        # Tier 3 (fallback): GitHub API with optional GITHUB_TOKEN / GH_TOKEN
+        if not latest:
+            api_headers = {"Accept": "application/vnd.github+json", "User-Agent": f"mcu-docs-mcp/{__version__}"}
+            token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+            if token:
+                api_headers["Authorization"] = f"Bearer {token}"
+            req = urllib.request.Request(
+                "https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest",
+                headers=api_headers,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    rel = json.loads(resp.read().decode("utf-8"))
+                latest = str(rel.get("tag_name") or "").lstrip("vV")
+            except Exception as exc:
+                sys.stderr.write(f"Failed to check GitHub Releases: {exc}\n")
+                return 1
+
         print(f"Current version: v{__version__} | Latest release: v{latest or '?'}")
         if args.check:
             return 0

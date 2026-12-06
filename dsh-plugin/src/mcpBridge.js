@@ -6,8 +6,16 @@ import { fileURLToPath } from 'node:url'
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const REPO_GIT_URL = 'git+https://github.com/rar-zip/mcu-docs-mcp.git'
 export const INSTALL_BACKEND_CMD = `pip install ${REPO_GIT_URL}`
+const GITHUB_LATEST_RELEASE_WEB = 'https://github.com/rar-zip/mcu-docs-mcp/releases/latest'
+const GITHUB_RAW_PACKAGE_JSON = 'https://raw.githubusercontent.com/rar-zip/mcu-docs-mcp/main/dsh-plugin/package.json'
 const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest'
 const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
+const UPDATE_ERROR_TTL_MS = 30 * 1000 // 30s short cooldown on transient errors
+
+export function parseTagFromReleaseUrl(urlStr) {
+  const m = String(urlStr || '').match(/\/releases\/tag\/(v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:[/?#]|$)/i)
+  return m ? m[1] : null
+}
 
 export function compareSemver(a, b) {
   const pa = String(a || '').replace(/^v/i, '').split(/[-+]/)[0].split('.').map((x) => parseInt(x, 10) || 0)
@@ -238,45 +246,130 @@ export class McuMcpBridge {
     }
   }
 
+  async _fetchLatestReleaseMeta(currentPluginVersion) {
+    const ua = `dsh-mcu-docs/${currentPluginVersion}`
+    const errors = []
+
+    const fetchWithTimeout = async (url, opts = {}, timeoutMs = 8000) => {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs)
+      try {
+        return await fetch(url, { ...opts, signal: ctrl.signal })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    // Tier 1 (Primary, zero API rate limit): followless HEAD/GET to github.com/.../releases/latest
+    try {
+      const resp = await fetchWithTimeout(GITHUB_LATEST_RELEASE_WEB, {
+        method: 'HEAD',
+        redirect: 'manual',
+        headers: { 'User-Agent': ua },
+      })
+      const loc = resp.headers?.get('location') || resp.url || ''
+      const tagName = parseTagFromReleaseUrl(loc)
+      if (tagName) {
+        const latestVersion = tagName.replace(/^v/i, '')
+        return {
+          tagName,
+          latestVersion,
+          releaseName: tagName,
+          releaseUrl: `https://github.com/rar-zip/mcu-docs-mcp/releases/tag/${tagName}`,
+          dshTgzUrl: `https://github.com/rar-zip/mcu-docs-mcp/releases/download/${tagName}/dsh-mcu-docs-${latestVersion}.tgz`,
+          publishedAt: null,
+        }
+      }
+      errors.push(`Web redirect HTTP ${resp.status}`)
+    } catch (err) {
+      errors.push(`Web redirect: ${err?.message ?? String(err)}`)
+    }
+
+    // Tier 2 (Fallback, zero API rate limit): raw.githubusercontent.com/.../dsh-plugin/package.json
+    try {
+      const resp = await fetchWithTimeout(GITHUB_RAW_PACKAGE_JSON, {
+        headers: { Accept: 'application/json', 'User-Agent': ua },
+      })
+      if (resp.ok) {
+        const pkg = await resp.json()
+        const latestVersion = String(pkg?.version || '').trim().replace(/^v/i, '')
+        if (/^\d+\.\d+\.\d+/.test(latestVersion)) {
+          const tagName = `v${latestVersion}`
+          return {
+            tagName,
+            latestVersion,
+            releaseName: tagName,
+            releaseUrl: `https://github.com/rar-zip/mcu-docs-mcp/releases/tag/${tagName}`,
+            dshTgzUrl: `https://github.com/rar-zip/mcu-docs-mcp/releases/download/${tagName}/dsh-mcu-docs-${latestVersion}.tgz`,
+            publishedAt: null,
+          }
+        }
+      }
+      errors.push(`Raw manifest HTTP ${resp.status}`)
+    } catch (err) {
+      errors.push(`Raw manifest: ${err?.message ?? String(err)}`)
+    }
+
+    // Tier 3 (Optional API fallback; uses GITHUB_TOKEN/GH_TOKEN if configured)
+    try {
+      const apiHeaders = {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': ua,
+      }
+      const token = (process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '').trim()
+      if (token) {
+        apiHeaders.Authorization = `Bearer ${token}`
+      }
+      const resp = await fetchWithTimeout(GITHUB_LATEST_RELEASE_API, { headers: apiHeaders })
+      if (!resp.ok) {
+        throw new Error(`GitHub API HTTP ${resp.status}`)
+      }
+      const rel = await resp.json()
+      const tagName = String(rel.tag_name || '').trim()
+      const latestVersion = tagName.replace(/^v/i, '')
+      const assets = Array.isArray(rel.assets) ? rel.assets : []
+      const tgzAsset = assets.find(
+        (a) => a && typeof a.name === 'string' && a.name.startsWith('dsh-mcu-docs-') && a.name.endsWith('.tgz'),
+      )
+      const dshTgzUrl = tgzAsset?.browser_download_url
+        || (latestVersion ? `https://github.com/rar-zip/mcu-docs-mcp/releases/download/v${latestVersion}/dsh-mcu-docs-${latestVersion}.tgz` : null)
+      return {
+        tagName,
+        latestVersion,
+        releaseName: String(rel.name || tagName),
+        releaseUrl: String(rel.html_url || 'https://github.com/rar-zip/mcu-docs-mcp/releases'),
+        dshTgzUrl,
+        publishedAt: rel.published_at || null,
+      }
+    } catch (err) {
+      errors.push(err?.message ?? String(err))
+    }
+
+    throw new Error(errors.join(' | '))
+  }
+
   async checkForUpdates(currentPluginVersion, { force = false } = {}) {
-    if (!force && this.updateCache && (Date.now() - this.updateCache.checkedAt) < UPDATE_CHECK_TTL_MS) {
-      return this.getCachedUpdateInfo(currentPluginVersion)
+    if (!force && this.updateCache) {
+      const ttl = this.updateCache.error ? UPDATE_ERROR_TTL_MS : UPDATE_CHECK_TTL_MS
+      if ((Date.now() - this.updateCache.checkedAt) < ttl) {
+        return this.getCachedUpdateInfo(currentPluginVersion)
+      }
     }
     if (this.updateCheckPromise) {
       return this.updateCheckPromise
     }
     this.updateCheckPromise = (async () => {
       try {
-        const ctrl = new AbortController()
-        const timer = setTimeout(() => ctrl.abort(), 5000)
-        const resp = await fetch(GITHUB_LATEST_RELEASE_API, {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            'User-Agent': `dsh-mcu-docs/${currentPluginVersion}`,
-          },
-          signal: ctrl.signal,
-        }).finally(() => clearTimeout(timer))
-
-        if (!resp.ok) {
-          throw new Error(`GitHub API HTTP ${resp.status}`)
-        }
-        const rel = await resp.json()
-        const tagName = String(rel.tag_name || '').trim()
-        const latestVersion = tagName.replace(/^v/i, '')
-        const assets = Array.isArray(rel.assets) ? rel.assets : []
-        const tgzAsset = assets.find((a) => a && typeof a.name === 'string' && a.name.startsWith('dsh-mcu-docs-') && a.name.endsWith('.tgz'))
-        const dshTgzUrl = tgzAsset?.browser_download_url
-          || (latestVersion ? `https://github.com/rar-zip/mcu-docs-mcp/releases/download/v${latestVersion}/dsh-mcu-docs-${latestVersion}.tgz` : null)
-
+        const meta = await this._fetchLatestReleaseMeta(currentPluginVersion)
         this.updateCache = {
           checked: true,
-          latestVersion,
-          tagName,
-          releaseName: String(rel.name || tagName),
-          releaseUrl: String(rel.html_url || 'https://github.com/rar-zip/mcu-docs-mcp/releases'),
-          dshTgzUrl,
-          updateCommand: dshTgzUrl ? `dsh plugin add ${dshTgzUrl}` : null,
-          publishedAt: rel.published_at || null,
+          latestVersion: meta.latestVersion,
+          tagName: meta.tagName,
+          releaseName: meta.releaseName,
+          releaseUrl: meta.releaseUrl,
+          dshTgzUrl: meta.dshTgzUrl,
+          updateCommand: meta.dshTgzUrl ? `dsh plugin add ${meta.dshTgzUrl}` : null,
+          publishedAt: meta.publishedAt,
           checkedAt: Date.now(),
           error: null,
         }

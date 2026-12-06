@@ -5,7 +5,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { apply, compileParameters } from '../src/index.js'
-import { compareSemver } from '../src/mcpBridge.js'
+import { compareSemver, McuMcpBridge, parseTagFromReleaseUrl } from '../src/mcpBridge.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
@@ -66,6 +66,8 @@ const mockCtx = {
 }
 
 // 1. Validate compileParameters produces strict JSON Schema
+assert.equal(parseTagFromReleaseUrl('https://github.com/rar-zip/mcu-docs-mcp/releases/tag/v0.9.0'), 'v0.9.0')
+assert.equal(parseTagFromReleaseUrl('https://github.com/rar-zip/mcu-docs-mcp/releases'), null)
 const sampleSchema = compileParameters({
   query: { type: 'string', required: true, description: 'q' },
   limit: { type: 'number', description: 'n' },
@@ -333,7 +335,91 @@ try {
   const dshReadme = fs.readFileSync(path.join(PLUGIN_ROOT, 'README.md'), 'utf8')
   assert.ok(dshReadme.slice(0, 260).includes('MCU 芯片手册与硬件审计助手'), 'dsh-plugin/README.md must lead with Chinese documentation')
 
-  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, Chinese README, catalog/starter, auto-updater, 10 JSON-Schema tools, 12x concurrent HTTP burst & right-sidebar PDF tab verified!')
+  // 7. Verify 3-tier zero-rate-limit update checker fallback chain (web redirect -> raw manifest -> API)
+  const origFetch = globalThis.fetch
+  const updateBridge = new McuMcpBridge()
+  try {
+    // Tier 1: HEAD 302 redirect succeeds, never calls api.github.com
+    let calls = []
+    globalThis.fetch = async (url, opts) => {
+      calls.push({ url: String(url), method: opts?.method || 'GET', redirect: opts?.redirect })
+      if (String(url).includes('github.com/rar-zip/mcu-docs-mcp/releases/latest')) {
+        return {
+          ok: false,
+          status: 302,
+          url: '',
+          headers: new Headers({ location: 'https://github.com/rar-zip/mcu-docs-mcp/releases/tag/v0.9.5' }),
+        }
+      }
+      throw new Error(`Unexpected fetch URL in Tier 1 test: ${url}`)
+    }
+    const r1 = await updateBridge.checkForUpdates('0.9.0', { force: true })
+    assert.equal(r1.error, null)
+    assert.equal(r1.latestVersion, '0.9.5')
+    assert.equal(r1.hasUpdate, true)
+    assert.equal(r1.dshTgzUrl, 'https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.9.5/dsh-mcu-docs-0.9.5.tgz')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].method, 'HEAD')
+    assert.equal(calls[0].redirect, 'manual')
+
+    // Tier 2: Web redirect fails -> raw.githubusercontent.com succeeds (never touches rate-limited API)
+    calls = []
+    globalThis.fetch = async (url) => {
+      calls.push(String(url))
+      if (String(url).includes('github.com/rar-zip/mcu-docs-mcp/releases/latest')) {
+        return { ok: false, status: 503, url: '', headers: new Headers() }
+      }
+      if (String(url).includes('raw.githubusercontent.com')) {
+        return { ok: true, status: 200, json: async () => ({ version: '0.9.6' }) }
+      }
+      throw new Error(`Unexpected fetch URL in Tier 2 test: ${url}`)
+    }
+    const r2 = await updateBridge.checkForUpdates('0.9.0', { force: true })
+    assert.equal(r2.error, null)
+    assert.equal(r2.latestVersion, '0.9.6')
+    assert.equal(r2.hasUpdate, true)
+    assert.equal(calls.length, 2)
+
+    // Tier 3: Web + Raw fail -> API succeeds
+    calls = []
+    globalThis.fetch = async (url) => {
+      calls.push(String(url))
+      if (String(url).includes('api.github.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            tag_name: 'v0.9.7',
+            html_url: 'https://github.com/rar-zip/mcu-docs-mcp/releases/tag/v0.9.7',
+            assets: [
+              { name: 'dsh-mcu-docs-0.9.7.tgz', browser_download_url: 'https://example.invalid/dsh-mcu-docs-0.9.7.tgz' },
+            ],
+          }),
+        }
+      }
+      throw new Error('network down')
+    }
+    const r3 = await updateBridge.checkForUpdates('0.9.0', { force: true })
+    assert.equal(r3.error, null)
+    assert.equal(r3.latestVersion, '0.9.7')
+    assert.equal(r3.dshTgzUrl, 'https://example.invalid/dsh-mcu-docs-0.9.7.tgz')
+    assert.equal(calls.length, 3)
+
+    // All 3 fail -> returns combined error cleanly
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('api.github.com')) {
+        return { ok: false, status: 403, headers: new Headers() }
+      }
+      throw new Error('timeout')
+    }
+    const r4 = await updateBridge.checkForUpdates('0.9.0', { force: true })
+    assert.ok(r4.error && r4.error.includes('403'))
+  } finally {
+    globalThis.fetch = origFetch
+    updateBridge.dispose()
+  }
+
+  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, Chinese README, catalog/starter, 3-tier auto-updater, 12 JSON-Schema tools, 12x concurrent HTTP burst & right-sidebar PDF tab verified!')
 } finally {
   for (const d of disposers) {
     try { d() } catch {}
