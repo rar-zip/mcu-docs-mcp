@@ -16,6 +16,9 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
+
+_WIN_SYMLINK_REPARSE_TAGS = frozenset({0xA000000C, 0xA0000003})  # SYMLINK, MOUNT_POINT (junction)
 
 _RE_HEX_BODY = re.compile(r"^[0-9a-f]+$", re.ASCII)
 _RE_DEC_BODY = re.compile(r"^[0-9]+$", re.ASCII)
@@ -241,6 +244,8 @@ def resolve_safe_path(
     root_dir: Path | None = None,
     max_parent_hops: int = 4,
     allow_root: bool = False,
+    _pre_resolved_roots: bool = False,
+    _verified_dirs: set[Path] | None = None,
 ) -> tuple[Path | None, str | None]:
     """Validate and resolve a project-referenced path using a strict root-containment whitelist.
 
@@ -264,8 +269,12 @@ def resolve_safe_path(
     if norm.startswith("//"):
         return None, "UNC_PATH_REJECTED"
 
-    base_resolved = Path(base_dir).resolve()
-    boundary = Path(root_dir).resolve() if root_dir is not None else base_resolved
+    base_resolved = base_dir if _pre_resolved_roots else Path(base_dir).resolve()
+    boundary = (
+        (root_dir if _pre_resolved_roots else Path(root_dir).resolve())
+        if root_dir is not None
+        else base_resolved
+    )
 
     # Check Windows drive letter, drive-relative, ADS, and POSIX absolute path
     is_win_abs = bool(re.match(r"^[A-Za-z]:/", norm)) or bool(re.match(r"^[A-Za-z]:$", norm))
@@ -282,11 +291,10 @@ def resolve_safe_path(
 
     parts = [p for p in norm.split("/") if p and p != "."]
 
-    # Build raw candidate (before symlink dereference) and resolved candidate (after symlink dereference)
+    # Build raw candidate (before symlink dereference)
     if is_win_abs or is_posix_abs:
         raw_cand = Path(norm)
     else:
-        # Guard excessive parent hops before resolution
         depth = 0
         max_up = 0
         for seg in parts:
@@ -302,10 +310,42 @@ def resolve_safe_path(
             return None, f"PATH_TRAVERSAL_EXCESS_PARENT_HOPS ({max_up} > {max_parent_hops})"
         raw_cand = base_resolved / norm
 
-    try:
-        resolved = raw_cand.resolve()
-    except OSError:
-        return None, "INVALID_PATH"
+    logical_norm = Path(os.path.normpath(str(raw_cand)))
+    logical_in_boundary = logical_norm.is_relative_to(boundary)
+
+    # Fast symlink-safe resolution for batched project scans (eliminates repeated OS realpath syscalls)
+    resolved: Path | None = None
+    if _verified_dirs is not None and logical_in_boundary and not (is_win_abs or is_posix_abs):
+        parent = logical_norm.parent
+        parent_ok = parent == boundary or parent in _verified_dirs
+        if not parent_ok:
+            try:
+                p_res = parent.resolve()
+                if p_res.is_relative_to(boundary):
+                    _verified_dirs.add(parent)
+                    parent_ok = True
+                else:
+                    return None, "SYMLINK_ESCAPE_OUTSIDE_ROOT"
+            except OSError:
+                parent_ok = False
+        if parent_ok:
+            try:
+                st = os.lstat(logical_norm)
+                is_link = stat.S_ISLNK(st.st_mode) or (
+                    getattr(st, "st_reparse_tag", 0) in _WIN_SYMLINK_REPARSE_TAGS
+                )
+                if not is_link:
+                    resolved = logical_norm
+            except FileNotFoundError:
+                resolved = logical_norm
+            except OSError:
+                resolved = None
+
+    if resolved is None:
+        try:
+            resolved = raw_cand.resolve()
+        except OSError:
+            return None, "INVALID_PATH"
 
     # Cross-drive check (Windows)
     if boundary.drive and resolved.drive and resolved.drive.lower() != boundary.drive.lower():
@@ -313,9 +353,6 @@ def resolve_safe_path(
             return None, "PATH_TRAVERSAL_SENSITIVE_TARGET"
         return None, "PATH_TRAVERSAL_CROSS_DRIVE"
 
-    # Check if logical path (without following symlinks) was inside boundary, to distinguish symlink escape
-    logical_norm = Path(os.path.normpath(str(raw_cand)))
-    logical_in_boundary = logical_norm.is_relative_to(boundary)
     resolved_in_boundary = resolved.is_relative_to(boundary)
 
     if not resolved_in_boundary:

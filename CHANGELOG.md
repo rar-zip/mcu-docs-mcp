@@ -2,6 +2,24 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.7.8] - 2026-12-06
+
+### Track A — Security Whitelist, Parser Tightening, SVD Diagnostics & Fetcher Short-Circuit (N-01..N-07)
+- **Strict Root-Containment Whitelist (`parsing.py`, `uvprojx_parser.py`)**: Upgraded `resolve_safe_path` with `root_dir`, `allow_root`, and `resolved.is_relative_to(boundary)` containment checks, catching `..\User\main.c`, `..`, `.`, cross-drive paths, and symlink escapes (`SYMLINK_ESCAPE_OUTSIDE_ROOT`) while inferring CubeMX `MDK-ARM/` project roots cleanly with zero false positives.
+- **Numeric & Unicode Tightening (`parsing.py`)**: Rejected scientific notation (`1e5`, `8e6`, `3e8`) from being misparsed as hex integers, removed redundant `int(low, 0)` fallback, and enforced ASCII-only digits in `parse_mcu_int` and `parse_freq_hz` (blocking full-width `"１２３"` / `"７２MHz"`).
+- **SVD Structured Diagnostics (`svd_index.py`)**: Added `db.diagnostics` (`SVD_INVALID_NUMERIC`, `SVD_MISSING_OFFSET`, `SVD_NEGATIVE_OFFSET`) and per-register `warnings`; preserved malformed registers with `address_offset=None` / `reset_value=None` instead of silently dropping registers or fabricating `0x0`, and excluded `None`-offset registers from `_by_addr`.
+- **Zero-Request Fetcher Short-Circuit (`fetcher.py`)**: Immediately short-circuits empty, overlong, or path/URL-injected `mcu_query` with 0 HTTP requests.
+
+### Track B — Dual-Source & Pure Keil `.uvprojx` Audit Architecture (BUG-04 / BUG-06 / BUG-07)
+- **Project Auto-Discovery (`discovery.py`)**: Added 4-tier pairing (`same_dir` > `cubemx_subdir` > `same_stem` > `unique_single`), strict single-file extension checks, backup/copy filtering with transparent `ignored_copies`, and structured `AmbiguousProjectError`.
+- **Keil `.uvprojx` & Multi-Target `ProjectIR` (`uvprojx_parser.py`, `project_ir.py`)**: Added order-independent `<Cpu>` (`IROM`/`IRAM`/`CLOCK`/`CPUTYPE`), `<OnChipMemories>`, `uC99`/`uAC6`/`useUlib`/`pCCUsed`/`MiscControls`, `IncludeInBuild=0` exclusion, multi-target `TargetIR`, and `ORIGIN_RANK` (`source > ioc > uvprojx`) conflict tracking separating runtime `clocks["hse_hz"]` from debug `debug["keil_xtal_hz"]`.
+- **Single-Pass O(N) C Source Scanner (`source_scanner.py`)**: Boundary-safe, mtime-cached scanner with ReDoS-proof O(N) comment/string stripping, `#ifdef/#else` preprocessor-aware `HSE_VALUE` extraction, 1-layer `#define` macro expansion for GPIO writes & AF mode inits (handling reused `GPIO_InitTypeDef` structs cleanly), and untracked user `.c` detection.
+- **Modular 31-Rule Audit Engine (`auditor.py`, `rules_ioc.py`, `rules_uv.py`, `rules_cross.py`)**:
+  - Added 9 low-false-positive `UV_*` rules (`UV_DEVICE_MEMORY_MISMATCH`, `UV_XTAL_CLOCK_INCONSISTENT`, `UV_STARTUP_MISMATCH`, `UV_C99_REQUIRED`, `UV_AC6_MIGRATION_RISK`, `UV_MICROLIB_PRINTF`, `UV_BROKEN_FILE_REF`, `UV_SOURCE_NOT_COMPILED`, `UV_DEFINE_CONFLICT`).
+  - Upgraded `HSE_VALUE_MISMATCH` (3-way `.ioc` vs Keil `-DHSE_VALUE` vs compiled source `#define HSE_VALUE`), added `X_PIN_DRIVEN_BY_PERIPH_AND_GPIO` (3-path peripheral AF vs GPIO write conflict detection), and `X_IOC_PERIPH_NOT_COMPILED`.
+  - Wired all 4 entrypoints (`audit_project`, `mcp_server.py`, `cli.py`, `dsh-plugin/src/index.js`) with optional `ioc_path`, `path` auto-discovery, `target_name`, lazy SVD/PinDB resolvers, and aggregated `skipped[]` reporting.
+- **Verification**: 123 pytest passing (`test_v078_security_and_parsers.py` + `test_v078_dual_source_audit.py`), 79 brutal adversarial fuzz checks passing (0 bugs), 14/14 real Keil projects audited `< 100 ms`/project with 100% precision & 0 false positives, and 5/5 joint audit variants A–E passing.
+
 ## [0.7.7] - 2026-12-05
 
 ### Post-v0.7.6 Brutal Fuzzing Fixes (30+ Adversarial Edge Cases Eliminated)

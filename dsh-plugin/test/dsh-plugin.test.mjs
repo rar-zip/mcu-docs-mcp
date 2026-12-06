@@ -117,6 +117,17 @@ try {
   const regText = await registered.get('mcu_lookup_register').execute({ query: '0x40010044' }, {})
   assert.ok(regText.includes('TIM1_BDTR'))
 
+  // v0.7.8: mcu_audit_project supports optional ioc_path, uv-only, and directory path
+  const auditDef = registered.get('mcu_audit_project')
+  assert.equal(auditDef.parameters.required, undefined)
+  assert.ok('path' in auditDef.parameters.properties)
+  assert.ok('target_name' in auditDef.parameters.properties)
+  const uvOnlyOut = await auditDef.execute(
+    { uvprojx_path: path.join(REPO_ROOT, 'examples', 'stm32f407_motor_drive', 'motor_ctrl_v1.uvprojx') },
+    {},
+  )
+  assert.ok(uvOnlyOut.includes('uv_only') || uvOnlyOut.includes('审计报告'))
+
   const ac = new AbortController()
   ac.abort()
   await assert.rejects(

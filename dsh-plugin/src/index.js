@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.7.7'
+export const PLUGIN_VERSION = '0.7.8'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -189,12 +189,17 @@ const TOOL_SPECS = [
     mcpName: 'audit_project',
     readOnly: true,
     kind: 'read',
-    presentTitle: (a) => (a?.ioc_path ? `硬件审计：${a.ioc_path}` : '审查 STM32 CubeMX / Keil 工程'),
+    presentTitle: (a) => {
+      const target = a?.path || a?.ioc_path || a?.uvprojx_path
+      return target ? `硬件审计：${target}` : '审查 STM32 CubeMX / Keil 工程'
+    },
     description:
-      '交叉审计 STM32 CubeMX .ioc（及可选 Keil .uvprojx）：核查 F0..H7/U5 总线超频、互补 PWM 死区直通风险、CAN/FDCAN 时序、引脚复用合法性及已知勘误表。',
+      '交叉审计 STM32 工程目录、CubeMX .ioc 及/或纯 Keil .uvprojx（支持双源联合与纯 Keil 源码扫描）：核查 F0..H7/U5 总线超频、HSE_VALUE 一致性、外设与 GPIO 双驱动冲突、互补 PWM 死区、CAN/FDCAN 时序、启动文件/C99/AC6/MicroLIB/遗漏编译文件及已知勘误表。',
     parameters: {
-      ioc_path: { type: 'string', required: true, description: 'CubeMX .ioc 文件路径。' },
-      uvprojx_path: { type: 'string', description: '可选：Keil .uvprojx 文件路径。' },
+      path: { type: 'string', description: '可选：工程目录、.ioc 或 .uvprojx 路径（自动发现并配对）。' },
+      ioc_path: { type: 'string', description: '可选：CubeMX .ioc 文件路径。' },
+      uvprojx_path: { type: 'string', description: '可选：Keil .uvprojx 文件路径（支持纯 Keil 无 .ioc 审计）。' },
+      target_name: { type: 'string', description: '可选：多 Target Keil 工程的指定 Target 名称。' },
       lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },

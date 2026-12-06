@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .auditor import audit_project
+from .auditor import AmbiguousProjectError, audit_project
 from .calculators import (
     calc_can_bittiming,
     calc_fdcan_bittiming,
@@ -169,9 +169,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     p_diff.add_argument("--uvprojx-after", default=None)
     p_diff.add_argument("--json", action="store_true", help="Output JSON instead of Markdown")
 
-    p_audit = sub.add_parser("audit", help="Cross-audit .ioc + .uvprojx against SVD, Pins & Errata")
-    p_audit.add_argument("ioc_path")
-    p_audit.add_argument("--uvprojx", default=None)
+    p_audit = sub.add_parser("audit", help="Cross-audit project directory, .ioc, and/or .uvprojx against SVD, Pins & Errata")
+    p_audit.add_argument("path", nargs="?", default=None, help="Project directory, .ioc file, or .uvprojx file")
+    p_audit.add_argument("--ioc", dest="ioc_path", default=None, help="Explicit CubeMX .ioc file path")
+    p_audit.add_argument("--uvprojx", dest="uvprojx_path", default=None, help="Explicit Keil .uvprojx file path")
+    p_audit.add_argument("--target", dest="target_name", default=None, help="Optional Keil target name filter")
     p_audit.add_argument("--json", action="store_true")
 
     sub.add_parser("serve", help="Run MCP stdio server")
@@ -396,27 +398,49 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
         if args.cmd == "audit":
             eff_lang = resolve_lang(args.lang)
-            ioc_peek = parse_ioc_file(args.ioc_path)
-            mcu_name = ioc_peek.get("mcu", {}).get("user_name") or ioc_peek.get("mcu", {}).get("name")
-            report = audit_project(
-                ioc_path=args.ioc_path,
-                uvprojx_path=args.uvprojx,
-                svd_db=reg.get_svd_for_mcu(mcu_name),
-                pin_db=reg.get_pin_db_for_mcu(mcu_name),
-                manual_index=reg.index,
-                lang=eff_lang,
-            )
+            pos_path = args.path
+            eff_ioc = args.ioc_path
+            eff_uv = args.uvprojx_path
+            eff_path = None
+            if pos_path:
+                p_obj = Path(pos_path)
+                if p_obj.suffix.lower() == ".ioc" and eff_ioc is None:
+                    eff_ioc = pos_path
+                elif p_obj.suffix.lower() == ".uvprojx" and eff_uv is None:
+                    eff_uv = pos_path
+                else:
+                    eff_path = pos_path
+            try:
+                report = audit_project(
+                    ioc_path=eff_ioc,
+                    uvprojx_path=eff_uv,
+                    path=eff_path,
+                    target_name=args.target_name,
+                    svd_resolver=reg.get_svd_for_mcu,
+                    pin_db_resolver=reg.get_pin_db_for_mcu,
+                    manual_index=reg.index,
+                    lang=eff_lang,
+                )
+            except AmbiguousProjectError as amb:
+                if args.json:
+                    print(json.dumps(amb.to_dict(), indent=2, ensure_ascii=False))
+                else:
+                    print(str(amb))
+                    for c in amb.ioc_candidates + amb.uvprojx_candidates:
+                        print(f"  - {c}")
+                return 2
             if args.json:
                 print(json.dumps(report, indent=2, ensure_ascii=False))
             else:
+                mcu_label = report["mcu"].get("user_name") or report["mcu"].get("name") or "Unknown"
                 if eff_lang == "zh":
                     print(
-                        f"芯片型号: {report['mcu'].get('user_name')} | 审计告警: {report['finding_count']} 项"
+                        f"芯片型号: {mcu_label} [{report.get('mode', 'dual')}] | 审计告警: {report['finding_count']} 项"
                         f" (严重 CRITICAL: {report['critical_count']} 项)"
                     )
                 else:
                     print(
-                        f"MCU: {report['mcu'].get('user_name')} | Findings: {report['finding_count']} "
+                        f"MCU: {mcu_label} [{report.get('mode', 'dual')}] | Findings: {report['finding_count']} "
                         f"(CRITICAL: {report['critical_count']})"
                     )
                 for idx, f in enumerate(report["findings"], start=1):

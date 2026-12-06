@@ -11,7 +11,7 @@ import traceback
 from typing import Any
 
 from . import __version__
-from .auditor import audit_project
+from .auditor import AmbiguousProjectError, audit_project
 from .calculators import (
     calc_can_bittiming,
     calc_fdcan_bittiming,
@@ -391,15 +391,19 @@ class McpDocsServer:
             {
                 "name": "audit_project",
                 "title": "Audit CubeMX & Keil Hardware Config",
-                "description": "Cross-audit an STM32 .ioc (and optional .uvprojx) against clock limits, HSE_VALUE consistency, pin alternate functions, TIM dead-time shoot-through, CAN/UART timing, and indexed Errata PDFs. Opens the viewer on the primary triggered manual/errata line.",
+                "description": "Cross-audit an STM32 project directory, CubeMX .ioc, and/or Keil .uvprojx (supports dual-source, ioc-only, and uv-only modes with single-pass C source scanning) against clock limits, HSE_VALUE consistency, pin AF/GPIO conflicts, TIM dead-time, CAN/UART timing, Keil build hygiene, and indexed Errata PDFs.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "ioc_path": {"type": "string", "description": "Path to CubeMX .ioc file."},
+                        "path": {
+                            "type": "string",
+                            "description": "Optional project directory, .ioc file, or .uvprojx file for auto-discovery & pairing.",
+                        },
+                        "ioc_path": {"type": "string", "description": "Optional path to CubeMX .ioc file."},
                         "uvprojx_path": {"type": "string", "description": "Optional path to Keil .uvprojx file."},
+                        "target_name": {"type": "string", "description": "Optional Keil target name filter for multi-target .uvprojx files."},
                         "lang": lang_prop,
                     },
-                    "required": ["ioc_path"],
                 },
                 "_meta": inline_meta,
             },
@@ -829,43 +833,91 @@ class McpDocsServer:
             return {"content": [{"type": "text", "text": md}], "structuredContent": {"ioc_diff": ioc_d, "uvprojx_diff": uv_d, "markdown": md}}
 
         if name == "audit_project":
-            ioc_peek = parse_ioc_file(args["ioc_path"])
-            mcu_name = ioc_peek.get("mcu", {}).get("user_name") or ioc_peek.get("mcu", {}).get("name")
-            report = audit_project(
-                ioc_path=args["ioc_path"],
-                uvprojx_path=args.get("uvprojx_path"),
-                svd_db=self.registry.get_svd_for_mcu(mcu_name),
-                pin_db=self.registry.get_pin_db_for_mcu(mcu_name),
-                manual_index=self.registry.index,
-                lang=eff_lang,
-            )
+            try:
+                report = audit_project(
+                    ioc_path=args.get("ioc_path"),
+                    uvprojx_path=args.get("uvprojx_path"),
+                    path=args.get("path"),
+                    target_name=args.get("target_name"),
+                    svd_resolver=self.registry.get_svd_for_mcu,
+                    pin_db_resolver=self.registry.get_pin_db_for_mcu,
+                    manual_index=self.registry.index,
+                    lang=eff_lang,
+                )
+            except AmbiguousProjectError as amb:
+                amb_dict = amb.to_dict()
+                cand_lines = []
+                if zh:
+                    cand_lines.append(
+                        f"目录 `{amb.directory}` 下发现多个工程文件，请指定具体路径重新调用 `audit_project`："
+                    )
+                    if amb.ioc_candidates:
+                        cand_lines.append("CubeMX .ioc 候选：\n" + "\n".join(f"- {c}" for c in amb.ioc_candidates))
+                    if amb.uvprojx_candidates:
+                        cand_lines.append("Keil .uvprojx 候选：\n" + "\n".join(f"- {c}" for c in amb.uvprojx_candidates))
+                    if amb.ignored_copies:
+                        cand_lines.append(f"（已自动忽略 {len(amb.ignored_copies)} 个副本/备份文件）")
+                else:
+                    cand_lines.append(
+                        f"Multiple MCU project files found under `{amb.directory}`. Re-run `audit_project` with an explicit file or subdirectory:"
+                    )
+                    if amb.ioc_candidates:
+                        cand_lines.append("CubeMX .ioc candidates:\n" + "\n".join(f"- {c}" for c in amb.ioc_candidates))
+                    if amb.uvprojx_candidates:
+                        cand_lines.append("Keil .uvprojx candidates:\n" + "\n".join(f"- {c}" for c in amb.uvprojx_candidates))
+                    if amb.ignored_copies:
+                        cand_lines.append(f"({len(amb.ignored_copies)} backup/copy file(s) ignored)")
+                amb_dict["candidates"] = amb.ioc_candidates + amb.uvprojx_candidates
+                return {
+                    "content": [{"type": "text", "text": "\n".join(cand_lines)}],
+                    "structuredContent": amb_dict,
+                    "isError": False,
+                }
+
             viewer = None
             cite = report.get("primary_citation")
-            if cite is not None:
+            if isinstance(cite, dict) and cite.get("doc_id") and cite.get("page"):
                 cited_finding = next(
-                    (f for f in report["findings"] if f.get("citation") is not None),
-                    report["findings"][0] if report["findings"] else None,
+                    (f for f in report.get("findings", []) if f.get("citation") is not None),
+                    report["findings"][0] if report.get("findings") else None,
                 )
-                f_title = cited_finding["title"] if cited_finding else cite.get("citation", "Audit")
-                f_sev = cited_finding["severity"] if cited_finding else "WARN"
+                f_title = (
+                    cited_finding.get("title", "Audit")
+                    if isinstance(cited_finding, dict)
+                    else cite.get("citation", "Audit")
+                )
+                f_sev = cited_finding.get("severity", "WARN") if isinstance(cited_finding, dict) else "WARN"
+                line_no = int(cite.get("line_no", 1) or 1)
+                line_end = int(cite.get("line_end", line_no) or line_no)
                 viewer = self._build_viewer_state(
                     doc_id=cite["doc_id"],
-                    page=cite["page"],
-                    highlight_lines=list(range(cite["line_no"], cite["line_end"] + 1)),
+                    page=int(cite["page"]),
+                    highlight_lines=list(range(line_no, max(line_no, line_end) + 1)),
                     banner_title=(f"审计命中: {f_title}" if zh else f"Audit Finding: {f_title}"),
-                    banner_subtitle=cite["citation"],
+                    banner_subtitle=cite.get("citation", ""),
                     banner_severity=f_sev,
                     lang=eff_lang,
                 )
+            proj_label = (
+                report.get("mcu", {}).get("user_name")
+                or report.get("mcu", {}).get("name")
+                or report.get("ioc_file")
+                or report.get("uvprojx_file")
+                or "MCU Project"
+            )
+            mode_tag = report.get("mode", "dual")
             hdr = (
-                f"{report['mcu'].get('user_name') or report['ioc_file']} 硬件审计报告：共 {report['finding_count']} 项告警（严重 CRITICAL：{report['critical_count']} 项）"
+                f"{proj_label} [{mode_tag}] 硬件审计报告：共 {report['finding_count']} 项告警（严重 CRITICAL：{report['critical_count']} 项）"
                 if zh
-                else f"Hardware Audit for {report['mcu'].get('user_name') or report['ioc_file']}: {report['finding_count']} finding(s) ({report['critical_count']} CRITICAL)"
+                else f"Hardware Audit for {proj_label} [{mode_tag}]: {report['finding_count']} finding(s) ({report['critical_count']} CRITICAL)"
             )
             lines_txt = [hdr]
             for idx, f in enumerate(report["findings"], start=1):
                 c_str = f" {f['citation']['citation']}" if f.get("citation") else ""
                 lines_txt.append(f"{idx}. [{f['severity']}] {f['title']}{c_str}\n   {f['detail']}")
+            if report.get("skipped"):
+                skip_str = ", ".join(f"{s['reason']}({s['count']})" for s in report["skipped"])
+                lines_txt.append(f"跳过规则组：{skip_str}" if zh else f"Skipped rule groups: {skip_str}")
             payload = dict(report)
             if viewer is not None:
                 payload["viewer_state"] = viewer

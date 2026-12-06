@@ -70,7 +70,7 @@
 
 ```bash
 # 在 DeepSeek Harness 的 dsh-market 直接搜索 dsh-mcu-docs 安装，或命令行安装（首次启用会自动后台安装 Python 阅读器引擎）：
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.7/dsh-mcu-docs-0.7.7.tgz
+dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.8/dsh-mcu-docs-0.7.8.tgz
 ```
 安装启用后，既可在**左侧栏「MCU 助手」**管理手册与芯片库，也可直接在**对话右侧栏**打开高亮 PDF 阅读器对照聊天看原厂手册（支持 `Ctrl+滚轮` 缩放与放大后拖拽平移）：
 
@@ -96,8 +96,8 @@ mcu-docs install dsh --lang zh --workspace /path/to/your/firmware-repo
 
 ```bash
 # 1) 直接下载安装预打包好的 VS Code 扩展（.vsix）：
-#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.7/mcu-docs-vscode-0.7.7.vsix
-code --install-extension mcu-docs-vscode-0.7.7.vsix
+#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.7.8/mcu-docs-vscode-0.7.8.vsix
+code --install-extension mcu-docs-vscode-0.7.8.vsix
 
 # 2) 安装 Python 硬件引擎并一键生成工作区 .vscode/mcp.json 与 Copilot 防幻觉规范：
 pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
