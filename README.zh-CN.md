@@ -5,10 +5,10 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/mcu-docs-mcp/"><img src="https://img.shields.io/pypi/v/mcu-docs-mcp?color=3776AB&label=PyPI" alt="PyPI Version" /></a>
-  <a href="https://pypi.org/project/mcu-docs-mcp/"><img src="https://img.shields.io/pypi/dm/mcu-docs-mcp?color=2563EB&label=Downloads" alt="PyPI Downloads" /></a>
-  <a href="https://marketplace.visualstudio.com/items?itemName=rar-zip.mcu-docs-vscode"><img src="https://img.shields.io/visual-studio-marketplace/v/rar-zip.mcu-docs-vscode?color=007ACC&label=VS%20Code%20Marketplace" alt="VS Code Marketplace" /></a>
-  <a href="https://open-vsx.org/extension/rar-zip/mcu-docs-vscode"><img src="https://img.shields.io/open-vsx/v/rar-zip/mcu-docs-vscode?color=A855F7&label=Open%20VSX" alt="Open VSX" /></a>
+  <a href="https://pypi.org/project/mcu-docs-mcp/"><img src="https://img.shields.io/pypi/v/mcu-docs-mcp?color=3776AB&label=PyPI&cacheSeconds=300" alt="PyPI Version" /></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=rar-zip.mcu-docs-vscode"><img src="https://vsmarketplacebadges.dev/version-short/rar-zip.mcu-docs-vscode.svg" alt="VS Code Marketplace" /></a>
+  <a href="https://open-vsx.org/extension/rar-zip/mcu-docs-vscode"><img src="https://img.shields.io/open-vsx/v/rar-zip/mcu-docs-vscode?color=A855F7&label=Open%20VSX&cacheSeconds=300" alt="Open VSX" /></a>
+  <a href="https://github.com/rar-zip/mcu-docs-mcp/releases"><img src="https://img.shields.io/github/v/release/rar-zip/mcu-docs-mcp?color=2563EB&label=Release" alt="GitHub Release" /></a>
   <a href="https://github.com/rar-zip/mcu-docs-mcp/actions/workflows/ci.yml"><img src="https://github.com/rar-zip/mcu-docs-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-111827.svg" alt="Glama MCP Directory" /></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
