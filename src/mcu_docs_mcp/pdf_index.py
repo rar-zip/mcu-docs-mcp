@@ -7,6 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -15,6 +16,56 @@ import pymupdf
 
 # Prevent MuPDF C-level stderr/stdout warnings from corrupting MCP stdio JSON-RPC streams.
 pymupdf.TOOLS.mupdf_display_errors(False)
+
+MAX_QUERY_LEN = 512
+MAX_DIR_DEPTH = 4
+MAX_DIR_FILES = 100
+MAX_DIR_SCAN_DIRS = 300
+MAX_PDF_BYTES = 150 * 1024 * 1024
+
+_DIR_SKIP_NAMES = {
+    ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
+    ".mypy_cache", ".pytest_cache", ".dsh", ".vscode", ".idea", "dist", "build",
+    "AppData", "Application Data", "Library", "$RECYCLE.BIN", "$Recycle.Bin",
+    "System Volume Information", "Windows", "Program Files", "Program Files (x86)",
+    "ProgramData", "Recovery", "PerfLogs",
+}
+
+_WIN_PROTECTED_ROOT_DIRS = {
+    "windows", "program files", "program files (x86)", "programdata",
+    "system volume information", "$recycle.bin", "recovery", "perflogs",
+}
+
+_POSIX_PROTECTED_PREFIXES = (
+    "/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/var", "/usr", "/bin", "/sbin",
+)
+
+
+def is_protected_system_path(path: str | Path) -> bool:
+    """Return True if path is a filesystem root or OS-protected system directory/file."""
+    try:
+        p = Path(path).expanduser().resolve()
+    except OSError:
+        p = Path(path)
+
+    # Reject filesystem roots such as C:\, D:\, /
+    if p == p.parent:
+        return True
+
+    parts = p.parts
+    if os.name == "nt":
+        # parts[0] is drive anchor like 'C:\\', parts[1] is top-level directory
+        if len(parts) <= 1:
+            return True
+        top = parts[1].lower()
+        if top in _WIN_PROTECTED_ROOT_DIRS:
+            return True
+    else:
+        norm = str(p).rstrip("/") or "/"
+        for prefix in _POSIX_PROTECTED_PREFIXES:
+            if norm == prefix or norm.startswith(prefix + "/"):
+                return True
+    return False
 
 _STOPWORDS = {
     "a", "an", "the", "is", "are", "was", "were", "in", "on", "at", "to", "for",
@@ -262,18 +313,63 @@ class ManualIndex:
         dir_path: str | Path,
         recursive: bool = True,
         force: bool = False,
+        max_depth: int = MAX_DIR_DEPTH,
+        max_files: int = MAX_DIR_FILES,
+        max_dirs: int = MAX_DIR_SCAN_DIRS,
+        max_file_bytes: int = MAX_PDF_BYTES,
     ) -> dict:
-        """Batch-index all PDF manuals inside a directory."""
-        root = Path(dir_path).resolve()
+        """Batch-index PDF manuals inside a directory with strict depth, count, and size caps."""
+        root = Path(dir_path).expanduser().resolve()
+        if is_protected_system_path(root):
+            raise ValueError(f"Indexing filesystem root or protected OS directory is not allowed: {root}")
         if not root.exists() or not root.is_dir():
             raise FileNotFoundError(f"Directory not found: {root}")
-        skip_parts = {".git", "node_modules", ".venv", "venv", "__pycache__"}
-        iterator = root.rglob("*.pdf") if recursive else root.glob("*.pdf")
-        pdfs = sorted(
-            p.resolve()
-            for p in iterator
-            if p.is_file() and not any(part in skip_parts for part in p.parts)
-        )
+
+        pdfs: list[Path] = []
+        skipped_count = 0
+        truncated = False
+        visited_dirs = 0
+        skip_lower = {s.lower() for s in _DIR_SKIP_NAMES}
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            visited_dirs += 1
+            if visited_dirs > max_dirs:
+                dirnames[:] = []
+                truncated = True
+                break
+            cur_dir = Path(dirpath)
+            try:
+                depth = len(cur_dir.relative_to(root).parts)
+            except ValueError:
+                depth = 0
+            if not recursive or depth >= max_depth:
+                dirnames[:] = []
+            else:
+                dirnames[:] = sorted(
+                    d for d in dirnames
+                    if d.lower() not in skip_lower and not d.startswith(".")
+                )
+            for fname in sorted(filenames):
+                if not fname.lower().endswith(".pdf"):
+                    continue
+                cand = cur_dir / fname
+                try:
+                    if not cand.is_file():
+                        continue
+                    if cand.stat().st_size > max_file_bytes:
+                        skipped_count += 1
+                        continue
+                    rp = cand.resolve()
+                except OSError:
+                    skipped_count += 1
+                    continue
+                if len(pdfs) >= max_files:
+                    truncated = True
+                    break
+                pdfs.append(rp)
+            if truncated:
+                break
+
         indexed: list[dict] = []
         cached: list[dict] = []
         errors: list[dict] = []
@@ -292,6 +388,9 @@ class ManualIndex:
             "indexed": indexed,
             "cached": cached,
             "errors": errors,
+            "truncated": truncated,
+            "skipped_count": skipped_count,
+            "limits": {"max_depth": max_depth, "max_files": max_files, "max_dirs": max_dirs},
         }
 
     def get_document(self, doc_id: str) -> dict | None:
@@ -316,11 +415,15 @@ class ManualIndex:
         title: str | None = None,
         force: bool = False,
     ) -> dict:
-        path = Path(pdf_path).resolve()
+        path = Path(pdf_path).expanduser().resolve()
+        if is_protected_system_path(path):
+            raise ValueError("Access to protected system path is not allowed.")
         if path.is_dir():
             raise IsADirectoryError(f"Expected a PDF file, got a directory (use index_directory instead): {path}")
         if not path.exists():
             raise FileNotFoundError(f"PDF not found: {path}")
+        if path.stat().st_size > MAX_PDF_BYTES:
+            raise ValueError(f"PDF '{path.name}' exceeds maximum allowed size ({MAX_PDF_BYTES // (1024 * 1024)} MB).")
 
         resolved_id = (doc_id or path.stem).strip()
         file_hash = _sha256_file(path)
@@ -567,9 +670,15 @@ class ManualIndex:
         return tokens
 
     def search(self, query: str, doc_id: str | None = None, limit: int = 6) -> list[ManualHit]:
-        tokens, boost_phrases = self._extract_query_terms(query)
+        clean_query = str(query or "").strip()
+        if len(clean_query) > MAX_QUERY_LEN:
+            raise ValueError(f"Search query too long ({len(clean_query)} chars; max {MAX_QUERY_LEN}).")
+        limit = max(1, min(50, int(limit or 6)))
+        tokens, boost_phrases = self._extract_query_terms(clean_query)
         if not tokens:
             return []
+        tokens = tokens[:24]
+        boost_phrases = boost_phrases[:16]
 
         quoted = [f'"{tok.replace(chr(34), "")}"' for tok in tokens]
         and_expr = " AND ".join(quoted)
@@ -581,7 +690,7 @@ class ManualIndex:
 
         # Fallback substring search if FTS finds nothing (e.g. partial register suffix)
         if not rows:
-            like_terms = boost_phrases or tokens
+            like_terms = (boost_phrases or tokens)[:12]
             like_clauses = " OR ".join(["text LIKE ?"] * len(like_terms))
             params: list = [f"%{t}%" for t in like_terms]
             sql = f"""
@@ -595,7 +704,10 @@ class ManualIndex:
                 params.append(doc_id)
             sql += " LIMIT ?"
             params.append(limit * 3)
-            rows = self._conn.execute(sql, params).fetchall()
+            try:
+                rows = self._conn.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
 
         # Re-rank prioritizing substantive body-text hits over section titles & penalizing labels/headers
         lower_tokens = [t.lower() for t in tokens]

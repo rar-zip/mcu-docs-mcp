@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { detectBackend, INSTALL_BACKEND_CMD } from './mcpBridge.js'
+import { INSTALL_BACKEND_CMD } from './mcpBridge.js'
 
 const ROUTE_PREFIX = '/dsh-mcu-docs'
 const MAX_BODY_BYTES = 25 * 1024 * 1024
+const MAX_QUERY_LEN = 512
 
 export function isValidHttpUrl(rawUrl) {
   try {
@@ -58,41 +59,59 @@ const ALLOWED_RPC_TOOLS = new Set([
   'app_import_url',
 ])
 
-export function isAllowedOrigin(origin, hostHeader = '') {
-  if (origin === undefined || origin === null) return true
+export function isAllowedOrigin(origin, hostHeader = '', secFetchSite = '') {
+  if (String(secFetchSite || '').trim().toLowerCase() === 'cross-site') {
+    return false
+  }
+  if (origin === undefined || origin === null) return false
   const raw = String(origin).trim()
-  if (!raw) return false
-  if (raw === 'null' || raw.startsWith('dsh-app://') || raw.startsWith('app://')) return true
+  if (!raw || raw.toLowerCase() === 'null') return false
+  if (raw.startsWith('dsh-app://') || raw.startsWith('app://')) return true
   try {
     const u = new URL(raw)
-    if (
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    const hostStr = String(hostHeader || '').trim().toLowerCase()
+    if (hostStr) {
+      const hUrl = new URL(`http://${hostStr}`)
+      return u.host.toLowerCase() === hUrl.host.toLowerCase()
+    }
+    return (
       u.hostname === '127.0.0.1'
       || u.hostname === 'localhost'
       || u.hostname === '::1'
       || u.hostname === '[::1]'
-    ) {
-      return true
-    }
-    const hostStr = String(hostHeader || '').trim().toLowerCase()
-    if (hostStr) {
-      const hUrl = new URL(`http://${hostStr}`)
-      if (u.hostname.toLowerCase() === hUrl.hostname.toLowerCase()) {
-        return true
-      }
-    }
-    return false
+    )
   } catch {
     return false
   }
 }
 
-function sendJson(res, status, data) {
+function checkHostConnectionFence(hostCtx, req) {
+  if (!hostCtx) return null
+  try {
+    const conn = (typeof hostCtx.get === 'function' ? hostCtx.get('connection') : null) || hostCtx.connection
+    if (!conn || typeof conn.requestRejection !== 'function') return null
+    const code = conn.requestRejection(req)
+    if (code === undefined || code === null || code === false) return null
+    return typeof code === 'number' ? code : 403
+  } catch {
+    // Fail-closed when host fence throws
+    return 403
+  }
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(data), 'utf8')
-  res.writeHead(status, {
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(body.length),
     'Cache-Control': 'no-store',
-  })
+    ...extraHeaders,
+  }
+  if (status === 413) {
+    headers.Connection = 'close'
+  }
+  res.writeHead(status, headers)
   res.end(body)
 }
 
@@ -106,20 +125,44 @@ function sendHtml(res, status, html) {
   res.end(body)
 }
 
+const MAX_DRAIN_BYTES = 100 * 1024 * 1024
+
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let total = 0
+    let tooLarge = false
+    let settled = false
     const chunks = []
+    const contentLen = Number(req.headers['content-length'] || 0)
+    if (Number.isFinite(contentLen) && contentLen > MAX_BODY_BYTES) {
+      tooLarge = true
+    }
+    const rejectTooLarge = () => {
+      if (settled) return
+      settled = true
+      reject(Object.assign(new Error('Request body too large'), { status: 413 }))
+    }
     req.on('data', (chunk) => {
+      if (settled) return
       total += chunk.length
-      if (total > MAX_BODY_BYTES) {
-        reject(Object.assign(new Error('Request body too large'), { status: 413 }))
-        req.destroy()
+      if (tooLarge || total > MAX_BODY_BYTES) {
+        tooLarge = true
+        chunks.length = 0
+        // Discard remaining body bytes (up to MAX_DRAIN_BYTES) so TCP doesn't RST before client reads 413
+        if (total > MAX_DRAIN_BYTES) {
+          rejectTooLarge()
+        }
         return
       }
       chunks.push(chunk)
     })
     req.on('end', () => {
+      if (settled) return
+      if (tooLarge) {
+        rejectTooLarge()
+        return
+      }
+      settled = true
       try {
         const text = Buffer.concat(chunks).toString('utf8').trim()
         resolve(text ? JSON.parse(text) : {})
@@ -127,11 +170,15 @@ function readJsonBody(req) {
         reject(Object.assign(new Error(`Invalid JSON body: ${err.message}`), { status: 400 }))
       }
     })
-    req.on('error', (err) => reject(err))
+    req.on('error', (err) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    })
   })
 }
 
-function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
+export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
   const locale = lang === 'en' ? 'en-US' : 'zh-CN'
   const title = lang === 'en' ? 'MCU Manual Viewer' : 'MCU 芯片手册高精度阅读器'
   return `<!DOCTYPE html>
@@ -151,7 +198,10 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
     (function () {
       const LOCALE = ${JSON.stringify(locale)};
       const VERSION = ${JSON.stringify(version)};
-      const BASE_PATH = window.location.pathname.replace(/\/viewer\/?$/, "") || "/dsh-mcu-docs";
+      const rawPath = window.location.pathname.endsWith("/")
+        ? window.location.pathname.slice(0, -1)
+        : window.location.pathname;
+      const BASE_PATH = (rawPath.endsWith("/viewer") ? rawPath.slice(0, -7) : rawPath) || "/dsh-mcu-docs";
       const frame = document.getElementById("viewer-frame");
       if (frame) frame.src = BASE_PATH + "/viewer-frame";
       let lastSeq = 0;
@@ -204,6 +254,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
           try {
             const resp = await fetch(BASE_PATH + "/rpc", {
               method: "POST",
+              credentials: "same-origin",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(msg),
             });
@@ -221,11 +272,13 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
 
         if (msg.method === "ui/open-link") {
           const url = String((msg.params && msg.params.url) || "").trim();
+          const lowerUrl = url.toLowerCase();
           let ok = false;
-          if (/^https?:\/\//i.test(url)) {
+          if (lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://")) {
             try {
               const resp = await fetch(BASE_PATH + "/open-external", {
                 method: "POST",
+                credentials: "same-origin",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ url }),
               });
@@ -250,7 +303,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
         if (!viewerReady) return;
         try {
           const qs = forceInitial ? "?since=0" : ("?since=" + lastSeq);
-          const resp = await fetch(BASE_PATH + "/poll" + qs, { cache: "no-store" });
+          const resp = await fetch(BASE_PATH + "/poll" + qs, { cache: "no-store", credentials: "same-origin" });
           if (!resp.ok) return;
           const data = await resp.json();
           if (data && data.viewer_state && (forceInitial || data.seq > lastSeq)) {
@@ -276,7 +329,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
 </html>`
 }
 
-function buildMissingBackendHtml(errorText, installState) {
+export function buildMissingBackendHtml(errorText, installState) {
   const safeErr = String(errorText || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -311,7 +364,7 @@ function buildMissingBackendHtml(errorText, installState) {
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         btn.textContent = "正在启动自动安装...";
-        await fetch("./install-backend", { method: "POST" }).catch(() => {});
+        await fetch("./install-backend", { method: "POST", credentials: "same-origin" }).catch(() => {});
         location.reload();
       });
     }
@@ -327,28 +380,38 @@ function buildMissingBackendHtml(errorText, installState) {
  * Mount same-origin HTTP routes under `/dsh-mcu-docs` on DSH's `webServer` service.
  * Returns a disposer function.
  */
-export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0') {
+export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0', hostCtx = null) {
   const defaultLang = config.language === 'en' ? 'en' : 'zh'
 
   return webServer.register({
     kind: 'prefix',
     path: ROUTE_PREFIX,
+    auth: 'required',
     async handler(req, res) {
       try {
+        const fenceReject = checkHostConnectionFence(hostCtx, req)
+        if (fenceReject !== null) {
+          return sendJson(res, fenceReject, { ok: false, error: fenceReject === 401 ? 'Unauthorized' : 'Forbidden' })
+        }
+
         const method = String(req.method || 'GET').toUpperCase()
         const parsed = new URL(req.url || '/', 'http://127.0.0.1')
         const subPath = parsed.pathname.slice(ROUTE_PREFIX.length) || '/'
 
         if (method !== 'GET' && method !== 'HEAD') {
           const origin = req.headers.origin
-          if (!isAllowedOrigin(origin, req.headers.host)) {
+          const secFetchSite = req.headers['sec-fetch-site']
+          if (!isAllowedOrigin(origin, req.headers.host, secFetchSite)) {
             return sendJson(res, 403, { ok: false, error: 'Forbidden origin' })
           }
+        } else if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+          return sendJson(res, 403, { ok: false, error: 'Forbidden cross-site request' })
         }
 
         // 1. GET /dsh-mcu-docs/status
         if (method === 'GET' && subPath === '/status') {
-          const backend = detectBackend(config)
+          const forceProbe = parsed.searchParams.get('force') === '1'
+          const backend = await bridge.detectBackendCached({ force: forceProbe })
           const installState = bridge.getInstallStatus()
           const updateState = bridge.getUpdateStatus()
           // Non-blocking background update check (returns cached info immediately)
@@ -418,8 +481,18 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
           })
         }
 
-        // 1c. POST /dsh-mcu-docs/self-update (trigger 1-click background engine + plugin upgrade)
+        // 1c. POST /dsh-mcu-docs/self-update (trigger 1-click background engine + plugin upgrade; supports {dryRun: true})
         if (method === 'POST' && subPath === '/self-update') {
+          const body = await readJsonBody(req)
+          if (body && body.dryRun === true) {
+            const updateInfo = await bridge.checkForUpdates(version, { force: Boolean(body.force) })
+            return sendJson(res, 200, {
+              ok: true,
+              dryRun: true,
+              updateInfo,
+              updateState: bridge.getUpdateStatus(),
+            })
+          }
           bridge.runSelfUpdate(version).catch(() => {})
           return sendJson(res, 200, {
             ok: true,
@@ -534,7 +607,11 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
 
         // 4. GET /dsh-mcu-docs/poll
         if (method === 'GET' && subPath === '/poll') {
-          const since = Number(parsed.searchParams.get('since') || '0') || 0
+          const rawSince = parsed.searchParams.get('since')
+          if (rawSince !== null && !/^\d+$/.test(rawSince.trim())) {
+            return sendJson(res, 400, { ok: false, error: "Invalid 'since' parameter: expected non-negative integer." })
+          }
+          const since = rawSince ? Number(rawSince.trim()) : 0
           return sendJson(res, 200, bridge.getViewerUpdate(since))
         }
 
@@ -573,18 +650,28 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
         if (method === 'POST' && subPath === '/focus') {
           const body = await readJsonBody(req)
           const docId = String(body.doc_id || '').trim()
-          const page = Number(body.page || 1) || 1
-          const hl = Array.isArray(body.highlight_lines) ? body.highlight_lines.map(Number).filter(Number.isFinite) : []
-          if (!docId) {
-            return sendJson(res, 400, { ok: false, error: 'Missing doc_id' })
+          const rawPage = body.page === undefined ? 1 : body.page
+          const page = typeof rawPage === 'number' && Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : Number.NaN
+          if (!docId || docId.length > MAX_QUERY_LEN) {
+            return sendJson(res, 400, { ok: false, error: 'Missing or invalid doc_id' })
           }
+          if (!Number.isInteger(page)) {
+            return sendJson(res, 400, { ok: false, error: 'Invalid page: expected positive integer.' })
+          }
+          const hl = Array.isArray(body.highlight_lines)
+            ? body.highlight_lines.filter((x) => typeof x === 'number' && Number.isInteger(x) && x >= 1)
+            : []
           const out = await bridge.callToolRaw('app_render_page', {
             doc_id: docId,
             page,
             highlight_lines: hl,
             include_toc: true,
           })
-          return sendJson(res, 200, { ok: !out.isError, seq: bridge.viewerSeq, text: out.text })
+          if (out.isError) {
+            const isNotFound = /not found|未找到/i.test(out.text || '')
+            return sendJson(res, isNotFound ? 404 : 400, { ok: false, error: out.text })
+          }
+          return sendJson(res, 200, { ok: true, seq: bridge.viewerSeq, text: out.text })
         }
 
         // 7. POST /dsh-mcu-docs/import (import local PDF file or directory)
@@ -614,12 +701,12 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
           })
         }
 
-        // 9. POST /dsh-mcu-docs/fetch-part
+        // 9. POST /dsh-mcu-docs/fetch-part (fetch official STM32 chip SVD & Pin AF data by part number)
         if (method === 'POST' && subPath === '/fetch-part') {
           const body = await readJsonBody(req)
-          const part = String(body.part || '').trim()
-          if (!part) {
-            return sendJson(res, 400, { ok: false, error: '请输入 STM32 芯片型号，例如 STM32G474RETx。' })
+          const part = typeof body.part === 'string' ? body.part.trim() : ''
+          if (!part || part.length > 64) {
+            return sendJson(res, 400, { ok: false, error: '缺少或无效的芯片型号参数 part（用于拉取 STM32 官方 SVD 与引脚复用数据，例如 STM32G474RETx）。' })
           }
           const out = await bridge.callToolRaw('fetch_stm32_data', { part })
           return sendJson(res, 200, {
@@ -633,10 +720,13 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
         // 10. POST /dsh-mcu-docs/quick-query
         if (method === 'POST' && subPath === '/quick-query') {
           const body = await readJsonBody(req)
-          const mode = String(body.mode || 'manual')
-          const query = String(body.query || '').trim()
+          const mode = typeof body.mode === 'string' ? body.mode.trim() : 'manual'
+          const query = typeof body.query === 'string' ? body.query.trim() : ''
           if (!query) {
             return sendJson(res, 400, { ok: false, error: '请输入查询关键词。' })
+          }
+          if (query.length > MAX_QUERY_LEN) {
+            return sendJson(res, 400, { ok: false, error: `查询词过长（上限 ${MAX_QUERY_LEN} 字符）。` })
           }
           let out
           if (mode === 'register') {

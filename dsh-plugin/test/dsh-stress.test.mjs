@@ -13,6 +13,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
+import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import {
   buildSpawnSpec,
@@ -22,10 +23,30 @@ import {
   readInstalledDshPluginVersion,
   resolveDshPluginUpdater,
 } from '../src/mcpBridge.js'
-import { isAllowedOrigin, isValidHttpUrl, mountHttpRoutes } from '../src/httpRoutes.js'
+import {
+  buildMissingBackendHtml,
+  buildViewerHostHtml,
+  isAllowedOrigin,
+  isValidHttpUrl,
+  mountHttpRoutes,
+} from '../src/httpRoutes.js'
+import { buildToolDefinitions, validateToolArgs } from '../src/index.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
+
+function assertInlineScriptsValid(html, label) {
+  const matches = [...String(html).matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)]
+  assert.ok(matches.length >= 1, `${label}: expected at least one inline <script>`)
+  for (let i = 0; i < matches.length; i += 1) {
+    const code = matches[i][1]
+    assert.doesNotThrow(
+      () => new vm.Script(code, { filename: `${label}#script-${i}.js` }),
+      `${label}: inline <script> #${i} has a JS SyntaxError!`,
+    )
+  }
+  return matches.map((m) => m[1])
+}
 
 async function run() {
   // =========================================================================
@@ -201,23 +222,92 @@ async function run() {
     }
 
     // =========================================================================
-    // 5. Origin CSRF & URL scheme security matrix
+    // 4d. Inline HTML <script> JS syntax & DOM execution guard (prevents blank dark-blue viewer!)
     // =========================================================================
-    assert.equal(isAllowedOrigin(undefined, '127.0.0.1:8787'), true)
+    for (const lang of ['zh', 'en']) {
+      const hostHtml = buildViewerHostHtml(lang, '0.9.7')
+      const [scriptCode] = assertInlineScriptsValid(hostHtml, `buildViewerHostHtml(${lang})`)
+      for (const pathname of ['/dsh-mcu-docs/viewer', '/dsh-mcu-docs/viewer/']) {
+        const fakeFrame = { src: '', contentWindow: { postMessage() {} } }
+        const sandbox = {
+          window: {
+            location: { pathname, search: '' },
+            addEventListener() {},
+            matchMedia: () => ({ matches: true }),
+          },
+          document: { getElementById: (id) => (id === 'viewer-frame' ? fakeFrame : null) },
+          URLSearchParams,
+          fetch: async () => ({ ok: true, json: async () => ({ seq: 0, viewer_state: null }) }),
+          setInterval: () => 0,
+        }
+        vm.runInNewContext(scriptCode, sandbox, { filename: `viewer-host-${pathname}.js` })
+        assert.equal(fakeFrame.src, '/dsh-mcu-docs/viewer-frame', `Viewer frame src wrong for ${pathname}`)
+      }
+    }
+    assertInlineScriptsValid(buildMissingBackendHtml('err', { status: 'idle', logs: [] }), 'buildMissingBackendHtml(idle)')
+    assertInlineScriptsValid(buildMissingBackendHtml('', { status: 'installing', logs: ['pip...'] }), 'buildMissingBackendHtml(installing)')
+
+    // MCU-16: cordis.patch.yml tool count comment matches actual registered TOOL_SPECS count
+    const patchYml = fs.readFileSync(path.join(PLUGIN_ROOT, 'cordis.patch.yml'), 'utf8')
+    const actualTools = buildToolDefinitions(new McuMcpBridge({ autoSilentUpdate: false }))
+    assert.ok(patchYml.includes(`${actualTools.length} 个`), `cordis.patch.yml must mention ${actualTools.length} 个工具`)
+
+    // MCU-10: Strict JS argument type validation
+    const calcDef = actualTools.find((t) => t.name === 'mcu_calc_peripheral_timing')
+    await assert.rejects(() => calcDef.execute({ mode: 'tim_deadtime', clk_mhz: '170MHz', target_ns: 500 }, {}), /expected finite number/i)
+    await assert.rejects(() => calcDef.execute({ mode: 123, clk_mhz: { a: 1 } }, {}), /expected string/i)
+    const idxDef = actualTools.find((t) => t.name === 'mcu_index_pdf_manual')
+    await assert.rejects(() => idxDef.execute({ path: { toString: 'x' } }, {}), /expected string/i)
+    const openDef = actualTools.find((t) => t.name === 'mcu_open_manual_viewer')
+    await assert.rejects(() => openDef.execute({ doc_id: 'RM0440', page: '3' }, {}), /expected integer/i)
+    assert.equal(validateToolArgs({ query: { type: 'string', required: true } }, { query: 'A'.repeat(600) }).ok, false)
+
+    // MCU-03: Timeout MUST kill hung child subprocess (zero orphan process leak)
+    const bTimeout = new McuMcpBridge({
+      command: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      timeoutMs: 400,
+    })
+    bTimeout.proc = (await import('node:child_process')).spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    bTimeout.initialized = true
+    const leakedPid = bTimeout.proc.pid
+    assert.ok(leakedPid > 0)
+    await assert.rejects(() => bTimeout._sendRaw('tools/call', { name: 'app_list_docs', arguments: {} }, 300), /超时/)
+    bTimeout.dispose()
+    await new Promise((r) => setTimeout(r, 350))
+    let stillAlive = true
+    try {
+      process.kill(leakedPid, 0)
+    } catch {
+      stillAlive = false
+    }
+    assert.equal(stillAlive, false, `Child PID ${leakedPid} leaked after timeout + dispose!`)
+
+    // =========================================================================
+    // 5. Origin CSRF & URL scheme security matrix (MCU-06)
+    // =========================================================================
+    assert.equal(isAllowedOrigin(undefined, '127.0.0.1:8787'), false, 'Missing Origin must be rejected on state-changing requests')
+    assert.equal(isAllowedOrigin(null, '127.0.0.1:8787'), false, 'Null Origin must be rejected')
+    assert.equal(isAllowedOrigin('null', '127.0.0.1:8787'), false, 'String "null" Origin (sandboxed iframe CSRF) must be rejected')
     assert.equal(isAllowedOrigin('dsh-app://app', '127.0.0.1:8787'), true)
     assert.equal(isAllowedOrigin('http://127.0.0.1:8787', '127.0.0.1:8787'), true)
+    assert.equal(isAllowedOrigin('http://127.0.0.1:9999', '127.0.0.1:8787'), false, 'Different loopback port must be rejected')
     assert.equal(isAllowedOrigin('http://localhost:3000', 'localhost:3000'), true)
     assert.equal(isAllowedOrigin('http://192.168.1.50:8080', '192.168.1.50:8080'), true)
+    assert.equal(isAllowedOrigin('http://127.0.0.1:8787', '127.0.0.1:8787', 'cross-site'), false, 'Sec-Fetch-Site: cross-site must be rejected')
     assert.equal(isAllowedOrigin('', '127.0.0.1:8787'), false, 'Empty Origin string must be rejected')
     assert.equal(isAllowedOrigin('https://evil.example', '127.0.0.1:8787'), false)
     assert.equal(isAllowedOrigin('javascript:alert(1)', '127.0.0.1:8787'), false)
 
-    assert.equal(isValidHttpUrl('https://www.stmcu.com.cn/Designresource/design_resource_detail'), true)
+    assert.equal(isValidHttpUrl('https://www.stmcu.com.cn/Search?keyword=RM0090'), true)
     assert.equal(isValidHttpUrl('file:///C:/Windows/win.ini'), false)
     assert.equal(isValidHttpUrl('cmd://calc'), false)
 
     // =========================================================================
-    // 6. Live HTTP Stress + Huge Workspace Bootstrap Speed + Mid-Session Kill Recovery
+    // 6. Live HTTP Stress + Auth Fence + 413 Body + Cached /status + Mid-Session Kill Recovery
     // =========================================================================
     const bigWs = path.join(tmpRoot, 'huge-ws')
     const decoyDir = path.join(bigWs, 'node_modules', 'deep_pkg', 'sub')
@@ -233,62 +323,190 @@ async function run() {
       workspace: bigWs,
       timeoutMs: 30_000,
     })
+    let registeredRouteMeta = null
     let routeHandler = null
     const mockWebServer = {
       register(r) {
+        registeredRouteMeta = r
         routeHandler = r.handler
         return () => { routeHandler = null }
       },
     }
-    const unmount = mountHttpRoutes(mockWebServer, liveBridge, { language: 'zh', workspace: bigWs }, '0.9.5')
+    let rejectFenceCode = null
+    const mockAuthHostCtx = {
+      get(key) {
+        if (key === 'connection') {
+          return { requestRejection: () => rejectFenceCode }
+        }
+        return undefined
+      },
+    }
+    const unmount = mountHttpRoutes(mockWebServer, liveBridge, { language: 'zh', workspace: bigWs }, '0.9.7', mockAuthHostCtx)
+    assert.equal(registeredRouteMeta.auth, 'required', 'MCU-05: routes must declare auth: "required"')
     const server = http.createServer((req, res) => routeHandler(req, res))
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
     const baseUrl = `http://127.0.0.1:${server.address().port}`
+    const sameOriginHeaders = { Origin: baseUrl }
+    const sameOriginJsonHeaders = { 'Content-Type': 'application/json', Origin: baseUrl }
 
     try {
-      // 6a. Trailing-slash /viewer/ AND /viewer both emit BASE_PATH logic cleanly
+      // MCU-05: When host connection fence rejects unauthenticated request -> 401
+      rejectFenceCode = 401
+      const unauthResp = await fetch(`${baseUrl}/dsh-mcu-docs/status`)
+      assert.equal(unauthResp.status, 401)
+      rejectFenceCode = null
+
+      // 6a. Trailing-slash /viewer/ AND /viewer both emit valid, parseable JS with BASE_PATH
       for (const p of ['/dsh-mcu-docs/viewer', '/dsh-mcu-docs/viewer/']) {
         const html = await (await fetch(`${baseUrl}${p}`)).text()
+        assertInlineScriptsValid(html, p)
         assert.ok(html.includes('BASE_PATH'), `${p} must compute dynamic BASE_PATH`)
         assert.ok(html.includes('BASE_PATH + "/rpc"'))
       }
 
-      // 6b. Malformed JSON, forbidden origin, disallowed RPC tool, bad open-external URL
+      // 6b. CSRF (evil Origin, Origin: null, missing Origin), malformed JSON, disallowed RPC, bad URL, bad poll since, dryRun
       const badOrigin = await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, {
         method: 'POST',
         headers: { Origin: 'https://evil.example' },
       })
       assert.equal(badOrigin.status, 403)
 
-      const badJson = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
+      const nullOrigin = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'null' },
+        body: JSON.stringify({ path: 'C:\\nope.pdf' }),
+      })
+      assert.equal(nullOrigin.status, 403, 'MCU-06: Origin: null must be rejected with 403')
+
+      const missingOrigin = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: 'C:\\nope.pdf' }),
+      })
+      assert.equal(missingOrigin.status, 403, 'MCU-06: Missing Origin must be rejected with 403')
+
+      const badJson = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
+        method: 'POST',
+        headers: sameOriginJsonHeaders,
         body: '{not valid json',
       })
       assert.equal(badJson.status, 400)
 
       const badRpc = await fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: sameOriginJsonHeaders,
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'audit_project' } }),
       })
       assert.equal(badRpc.status, 403)
 
       const badExt = await fetch(`${baseUrl}/dsh-mcu-docs/open-external`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: sameOriginJsonHeaders,
         body: JSON.stringify({ url: 'file:///C:/Windows/System32/calc.exe' }),
       })
       assert.equal(badExt.status, 400)
 
+      // MCU-13: /poll?since=abc -> 400
+      const badSince = await fetch(`${baseUrl}/dsh-mcu-docs/poll?since=abc`)
+      assert.equal(badSince.status, 400)
+      const negSince = await fetch(`${baseUrl}/dsh-mcu-docs/poll?since=-5`)
+      assert.equal(negSince.status, 400)
+
+      // MCU-09: 200 KB query -> 400
+      const hugeQueryResp = await fetch(`${baseUrl}/dsh-mcu-docs/quick-query`, {
+        method: 'POST',
+        headers: sameOriginJsonHeaders,
+        body: JSON.stringify({ mode: 'manual', query: 'A'.repeat(200_000) }),
+      })
+      assert.equal(hugeQueryResp.status, 400)
+
+      // MCU-14: /fetch-part missing part -> 400 with clear STM32 message
+      const badPart = await fetch(`${baseUrl}/dsh-mcu-docs/fetch-part`, {
+        method: 'POST',
+        headers: sameOriginJsonHeaders,
+        body: JSON.stringify({ docId: 'x' }),
+      })
+      assert.equal(badPart.status, 400)
+
+      // MCU-12: /self-update with dryRun: true -> 200, stays idle
+      const dryResp = await fetch(`${baseUrl}/dsh-mcu-docs/self-update`, {
+        method: 'POST',
+        headers: sameOriginJsonHeaders,
+        body: JSON.stringify({ dryRun: true }),
+      })
+      assert.equal(dryResp.status, 200)
+      const dryData = await dryResp.json()
+      assert.equal(dryData.ok, true)
+      assert.equal(dryData.dryRun, true)
+      assert.equal(dryData.updateState.status, 'idle')
+
+      // MCU-08: Real 26 MB body MUST return clean HTTP 413 JSON (not TCP ECONNRESET!)
+      const bigBodyStatus = await new Promise((resolve, reject) => {
+        const req = http.request(
+          `${baseUrl}/dsh-mcu-docs/import`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: baseUrl,
+              'Content-Length': String(26 * 1024 * 1024),
+            },
+          },
+          (res) => {
+            let txt = ''
+            res.on('data', (c) => { txt += c })
+            res.on('end', () => resolve({ status: res.statusCode, body: txt }))
+          },
+        )
+        req.on('error', (err) => {
+          // If client socket errors AFTER server already sent 413, ignore; otherwise reject
+          reject(err)
+        })
+        const chunk = Buffer.alloc(1024 * 1024, 0x61)
+        let sent = 0
+        const writeNext = () => {
+          while (sent < 26) {
+            sent += 1
+            if (!req.write(chunk)) {
+              req.once('drain', writeNext)
+              return
+            }
+          }
+          req.end()
+        }
+        writeNext()
+      })
+      assert.equal(bigBodyStatus.status, 413, `Expected HTTP 413 for 26 MB body, got: ${JSON.stringify(bigBodyStatus)}`)
+      assert.equal(JSON.parse(bigBodyStatus.body).ok, false)
+
       // 6c. Fast bootstrap on workspace containing 400 decoy files inside node_modules/
       const t0 = Date.now()
-      const starterResp = await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST' })
+      const starterResp = await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST', headers: sameOriginHeaders })
       const starterData = await starterResp.json()
       const elapsedMs = Date.now() - t0
       assert.equal(starterData.ok, true, `load-starter failed: ${JSON.stringify(starterData)}`)
       assert.ok(starterData.result?.viewer_state?.doc_id, 'load-starter must produce viewer_state')
       assert.ok(elapsedMs < 15_000, `Bootstrap + starter load took too long: ${elapsedMs}ms`)
+
+      // MCU-01: /focus with non-existent doc MUST return 404 { ok: false }
+      const badFocus = await fetch(`${baseUrl}/dsh-mcu-docs/focus`, {
+        method: 'POST',
+        headers: sameOriginJsonHeaders,
+        body: JSON.stringify({ doc_id: 'NON_EXISTENT_DOC_123', page: 2 }),
+      })
+      assert.equal(badFocus.status, 404, 'MCU-01: /focus for non-existent doc must return 404')
+      const badFocusData = await badFocus.json()
+      assert.equal(badFocusData.ok, false)
+
+      // MCU-07: Warm backend cache -> 8x concurrent /status must be fast (non-blocking)
+      await fetch(`${baseUrl}/dsh-mcu-docs/status`)
+      const tStatus = Date.now()
+      const eightStatuses = await Promise.all(
+        Array.from({ length: 8 }, () => fetch(`${baseUrl}/dsh-mcu-docs/status`).then((r) => r.json())),
+      )
+      const statusBurstMs = Date.now() - tStatus
+      for (const s of eightStatuses) assert.equal(s.ok, true)
+      assert.ok(statusBurstMs < 2000, `MCU-07: 8 concurrent /status took too long (${statusBurstMs}ms)`)
 
       // 6d. 20x concurrent mixed HTTP burst (status + catalog + poll + quick-query + load-starter)
       const storm = await Promise.all([
@@ -298,12 +516,12 @@ async function run() {
         ...Array.from({ length: 3 }, () =>
           fetch(`${baseUrl}/dsh-mcu-docs/quick-query`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: sameOriginJsonHeaders,
             body: JSON.stringify({ mode: 'manual', query: 'TIMx_BDTR' }),
           }).then((r) => r.json()),
         ),
         ...Array.from({ length: 2 }, () =>
-          fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST' }).then((r) => r.json()),
+          fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST', headers: sameOriginHeaders }).then((r) => r.json()),
         ),
       ])
       for (const item of storm) {
@@ -318,7 +536,7 @@ async function run() {
       assert.equal(afterKill.ok, true, `Auto-respawn after unexpected Python crash failed: ${JSON.stringify(afterKill)}`)
       assert.ok(Array.isArray(afterKill.docs) && afterKill.docs.length >= 3)
 
-      console.log(`dsh-stress BRUTAL FAULT-INJECTION PASS: dead button gone, real on-disk update guard, Win-lock detection, ENOENT/stderr/respawn recovery, CSRF/URL guard, 20x storm & starter load (${elapsedMs}ms) verified!`)
+      console.log(`dsh-stress BRUTAL FAULT-INJECTION PASS: viewer JS syntax + DOM verified, MCU-01..16 all passed, 26MB->413 clean, 8x /status (${statusBurstMs}ms), 20x storm & starter load (${elapsedMs}ms)!`)
     } finally {
       server.close()
       unmount()

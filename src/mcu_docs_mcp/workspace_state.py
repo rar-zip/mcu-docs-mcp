@@ -13,7 +13,13 @@ import time
 import uuid
 
 from .manual_catalog import download_pdf_from_url, seed_starter_manuals
-from .pdf_index import ManualIndex
+from .pdf_index import (
+    MAX_DIR_DEPTH,
+    MAX_DIR_FILES,
+    MAX_DIR_SCAN_DIRS,
+    ManualIndex,
+    is_protected_system_path,
+)
 from .pin_af import PinDatabase
 from .svd_index import SvdDatabase
 
@@ -133,6 +139,8 @@ class WorkspaceRegistry:
     ) -> dict:
         """Import and index a local PDF file or an entire folder of PDF manuals."""
         target = self._resolve_user_path(raw_path)
+        if is_protected_system_path(target):
+            raise ValueError("Access to filesystem root or protected system path is not allowed.")
         if not target.exists():
             raise FileNotFoundError(f"Path not found: {target}")
         if target.is_dir():
@@ -144,6 +152,8 @@ class WorkspaceRegistry:
                 "imported": res["indexed"],
                 "cached": res["cached"],
                 "errors": res["errors"],
+                "truncated": res.get("truncated", False),
+                "skipped_count": res.get("skipped_count", 0),
                 "primary_doc_id": all_docs[0]["doc_id"] if all_docs else None,
                 "total_processed": len(all_docs),
             }
@@ -236,29 +246,63 @@ class WorkspaceRegistry:
         """Incrementally discover and index any new/updated PDFs in workspace, docs_dir, and manuals_dir."""
         roots: list[Path] = []
         for cand in (self.docs_dir, self.workspace_dir, self.manuals_dir):
-            if cand and cand.exists():
+            if cand and cand.exists() and not is_protected_system_path(cand):
                 roots.append(cand)
         indexed: list[dict] = []
         cached: list[dict] = []
         errors: list[dict] = []
         seen: set[Path] = set()
-        skip_parts = {".git", "node_modules", ".venv", "venv", "__pycache__"}
+        skip_lower = {
+            ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
+            ".dsh", ".vscode", ".idea", "dist", "build", "appdata", "$recycle.bin",
+            "system volume information",
+        }
         for root in roots:
-            for p in root.rglob("*.pdf"):
-                if not p.is_file() or any(part in skip_parts for part in p.parts):
-                    continue
-                rp = p.resolve()
-                if rp in seen:
-                    continue
-                seen.add(rp)
+            try:
+                root_res = root.resolve()
+            except OSError:
+                continue
+            visited_dirs = 0
+            for dirpath, dirnames, filenames in os.walk(root_res):
+                visited_dirs += 1
+                if visited_dirs > MAX_DIR_SCAN_DIRS or len(seen) >= MAX_DIR_FILES:
+                    dirnames[:] = []
+                    break
+                cur_dir = Path(dirpath)
                 try:
-                    r = self.index.index_pdf(rp)
-                    if r.get("status") == "cached":
-                        cached.append(r)
-                    else:
-                        indexed.append(r)
-                except Exception as exc:
-                    errors.append({"path": str(rp), "error": str(exc)})
+                    depth = len(cur_dir.relative_to(root_res).parts)
+                except ValueError:
+                    depth = 0
+                if depth >= MAX_DIR_DEPTH:
+                    dirnames[:] = []
+                else:
+                    dirnames[:] = sorted(
+                        d for d in dirnames
+                        if d.lower() not in skip_lower and not d.startswith(".")
+                    )
+                for fname in sorted(filenames):
+                    if not fname.lower().endswith(".pdf"):
+                        continue
+                    if len(seen) >= MAX_DIR_FILES:
+                        break
+                    p = cur_dir / fname
+                    try:
+                        if not p.is_file():
+                            continue
+                        rp = p.resolve()
+                    except OSError:
+                        continue
+                    if rp in seen:
+                        continue
+                    seen.add(rp)
+                    try:
+                        r = self.index.index_pdf(rp)
+                        if r.get("status") == "cached":
+                            cached.append(r)
+                        else:
+                            indexed.append(r)
+                    except Exception as exc:
+                        errors.append({"path": str(rp), "error": str(exc)})
         return {
             "indexed": indexed,
             "cached": cached,

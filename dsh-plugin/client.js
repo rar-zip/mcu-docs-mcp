@@ -11,7 +11,7 @@
       const { useState, useEffect, useCallback, useMemo } = React
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.9.6'
+      const PLUGIN_VERSION = '0.9.7'
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 
@@ -906,7 +906,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
       }
 
       async function fetchJson(path, init) {
-        const res = await fetch(apiUrl(path), { cache: 'no-store', ...init })
+        const res = await fetch(apiUrl(path), { cache: 'no-store', credentials: 'same-origin', ...init })
         const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))
         if (!res.ok && !data.error) data.error = `HTTP ${res.status}`
         return data
@@ -1979,11 +1979,11 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                     ? h(
                                         'a',
                                         {
-                                          href: item.cn_url || 'https://www.stmcu.com.cn/Designresource/design_resource_detail',
+                                          href: item.cn_url || 'https://www.stmcu.com.cn/Search?keyword=RM0090',
                                           target: '_blank',
                                           rel: 'noopener noreferrer',
                                           className: 'mcud-btn sm',
-                                          onClick: (e) => handleOpenExternal(e, item.cn_url || 'https://www.stmcu.com.cn/Designresource/design_resource_detail'),
+                                          onClick: (e) => handleOpenExternal(e, item.cn_url || 'https://www.stmcu.com.cn/Search?keyword=RM0090'),
                                         },
                                         h(VectorIcon, { name: 'external', size: 12 }),
                                         'ST 中文网',

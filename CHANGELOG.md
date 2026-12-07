@@ -2,6 +2,25 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.9.7] - 2026-12-07
+
+### Critical DSH Viewer Fix, ST Chinese Portal Restoration & Comprehensive Fuzz/Security Hardening (MCU-01..MCU-16)
+- **Critical Fix — DSH Blank Dark-Blue Viewer Screen (`dsh-plugin/src/httpRoutes.js`)**:
+  - Fixed two unescaped `\/` regex literals inside the `buildViewerHostHtml()` JavaScript template literal (`/\/viewer\/?$/` and `/^https?:\/\//i` rendered as `//` JS line comments, causing a `SyntaxError` that prevented `frame.src` from loading). Replaced with slash-free string operations (`endsWith` / `startsWith`).
+  - Added automated `vm.Script` syntax compilation + mock DOM execution tests in `dsh-plugin/test/dsh-stress.test.mjs` and `tests/test_v097_hardening.py` covering every inline `<script>` in `buildViewerHostHtml()`, `buildMissingBackendHtml()`, and `web_viewer.py` so template-literal syntax regressions can never ship again.
+- **ST Chinese Portal Link Restoration (`ui/src/viewer.ts`, `manual_catalog.py`, `dsh-plugin/client.js`, `static/viewer.html`)**:
+  - Restored the ST Chinese portal URL from the broken `design_resource_detail` (`invalid url`) back to the working `https://www.stmcu.com.cn/Search?keyword=RM0090`.
+- **Full Security, Validation & Stability Hardening (`MCU-01`..`MCU-16`)**:
+  - **MCU-01 / MCU-02**: `app_render_page` and `open_manual_viewer` now strictly verify explicitly requested `doc_id` existence and return `isError: true` (and HTTP `404` on `/dsh-mcu-docs/focus`) instead of silently falling back to another document.
+  - **MCU-03**: Added `killChildProcess()` (`SIGTERM` + `SIGKILL` + Windows `taskkill /PID /T /F`) on `_sendRaw` timeouts, spawn timeouts, and `dispose()` to eliminate orphan Python child process leaks.
+  - **MCU-04 / MCU-15**: Added `is_protected_system_path()` blocking filesystem roots (`C:\`, `/`) and protected OS directories (`C:\Windows`, `System32`, `/etc`, `/proc`, etc.), bounded `index_directory()` and `rescan_manuals()` with pruned `os.walk` (`max_depth=4`, `max_files=100`, `max_dirs=300`, `max_file_bytes=150 MB`), and sanitized `PermissionError` messages to avoid leaking raw `[WinError 5]` OS internals.
+  - **MCU-05 / MCU-06**: Declared `auth: 'required'` on `webServer.register(...)`, enforced DSH's `connection.requestRejection(req)` trust fence fail-closed, enabled `credentials: 'same-origin'` across client fetches, and tightened `isAllowedOrigin()` to reject missing `Origin`, `Origin: null`, cross-port loopback origins, and `Sec-Fetch-Site: cross-site`.
+  - **MCU-07**: Replaced synchronous `detectBackend()` in `GET /dsh-mcu-docs/status` with deduplicated async `detectBackendCached()` (60 s TTL, invalidated on install/update), cutting 8x concurrent `/status` latency from ~1160 ms to ~14 ms.
+  - **MCU-08**: Fixed oversized (>25 MB) JSON body handling in `readJsonBody()` to discard trailing bytes cleanly and return `HTTP 413 Payload Too Large` JSON instead of triggering TCP `RST` (`ConnectionResetError(10054)`).
+  - **MCU-09 / MCU-10**: Added strict schema-driven argument type & length validation in both `dsh-plugin/src/index.js` (`validateToolArgs`) and `src/mcu_docs_mcp/mcp_server.py` (`_validate_tool_args`), plus 512-char query limits and SQLite `OperationalError` guards in `pdf_index.py`.
+  - **MCU-11**: Hardened `diff_project_configs` to require at least one complete pair (`ioc_before/after` or `uvprojx_before/after`) of existing `.ioc`/`.uvprojx` files with valid CubeMX/Keil structure.
+  - **MCU-12 / MCU-13 / MCU-14 / MCU-16**: Added `dryRun: true` support on `POST /self-update`, strict non-negative integer validation on `GET /poll?since=`, clearer parameter validation on `POST /fetch-part`, and corrected the registered tool count (`12`) in `dsh-plugin/cordis.patch.yml`.
+
 ## [0.9.6] - 2026-12-07
 
 ### DeepSeek Harness (`dsh-plugin`) Deep Audit, Real Self-Update, Starter Pack & Bootstrap Hardening

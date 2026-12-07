@@ -938,7 +938,7 @@ function render(): void {
             <input id="import-url-input" type="url" placeholder="${currentLang === "zh" ? "粘贴官方 PDF 直链一键在线导入（如 ESP32 / RP2040 / W25Q128）" : "Paste direct PDF URL to download & index (e.g. ESP32 / RP2040)"}" />
             <button type="submit" class="btn">${currentLang === "zh" ? "URL 导入" : "Import URL"}</button>
           </form>
-          <button type="button" class="btn" data-ext-url="https://www.stmcu.com.cn/Designresource/design_resource_detail">ST 中文</button>
+          <button type="button" class="btn" data-ext-url="https://www.stmcu.com.cn/Search?keyword=RM0090">ST 中文</button>
           <button type="button" class="btn" data-ext-url="https://so.szlcsc.com/">立创查手册</button>
           <button type="button" class="btn" data-ext-url="https://documentation.espressif.com/zh/documentList?eol=false">ESP32</button>
           <button type="button" class="btn" data-ext-url="https://www.gigadevice.com.cn/technical-resource/mcu-resource-center">GD32</button>

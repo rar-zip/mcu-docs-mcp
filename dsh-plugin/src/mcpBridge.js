@@ -56,6 +56,36 @@ export function buildSpawnSpec(cmd, args = []) {
   }
 }
 
+export function killChildProcess(child, { sync = false } = {}) {
+  if (!child) return
+  const pid = Number(child.pid)
+  try {
+    child.kill('SIGTERM')
+  } catch {}
+  try {
+    child.kill('SIGKILL')
+  } catch {}
+  if (process.platform === 'win32' && Number.isInteger(pid) && pid > 0) {
+    try {
+      if (sync) {
+        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          timeout: 3000,
+          windowsHide: true,
+        })
+      } else {
+        const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+          detached: true,
+        })
+        killer.on('error', () => {})
+        killer.unref()
+      }
+    } catch {}
+  }
+}
+
 function commandWorks(cmd, args, env) {
   try {
     const spec = buildSpawnSpec(cmd, args)
@@ -70,6 +100,40 @@ function commandWorks(cmd, args, env) {
   } catch {
     return false
   }
+}
+
+function commandWorksAsync(cmd, args, env, timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    try {
+      const spec = buildSpawnSpec(cmd, args)
+      const child = spawn(spec.command, spec.args, {
+        env,
+        stdio: 'ignore',
+        windowsHide: true,
+        windowsVerbatimArguments: spec.windowsVerbatimArguments,
+      })
+      const timer = setTimeout(() => {
+        killChildProcess(child)
+        finish(false)
+      }, timeoutMs)
+      child.on('error', () => {
+        clearTimeout(timer)
+        finish(false)
+      })
+      child.on('exit', (code) => {
+        clearTimeout(timer)
+        finish(code === 0)
+      })
+    } catch {
+      finish(false)
+    }
+  })
 }
 
 export function proxyEnvForPackageManager(baseEnv = process.env) {
@@ -296,6 +360,82 @@ export function detectBackend(config = {}) {
   }
 }
 
+export async function resolveBackendCommandAsync(config = {}) {
+  const baseEnv = { ...process.env, PYTHONUTF8: '1' }
+  const lang = config.language && config.language !== 'auto' ? String(config.language) : ''
+  if (lang) baseEnv.MCU_DOCS_LANG = lang
+
+  const extraArgs = []
+  if (config.workspace) extraArgs.push('--workspace', String(config.workspace))
+  if (config.docsDir) extraArgs.push('--docs-dir', String(config.docsDir))
+  if (lang) extraArgs.push('--lang', lang)
+
+  if (config.command) {
+    const cfgArgs = Array.isArray(config.args) ? config.args.map(String) : []
+    return { command: String(config.command), args: [...cfgArgs, ...extraArgs], env: baseEnv, source: 'config' }
+  }
+
+  const pyCandidates = []
+  if (config.pythonPath) pyCandidates.push(String(config.pythonPath))
+  pyCandidates.push('python', 'python3', 'py')
+
+  const siblingSrc = path.resolve(PACKAGE_ROOT, '..', 'src')
+  if (fs.existsSync(path.join(siblingSrc, 'mcu_docs_mcp', 'mcp_server.py'))) {
+    const devEnv = {
+      ...baseEnv,
+      PYTHONPATH: baseEnv.PYTHONPATH ? `${siblingSrc}${path.delimiter}${baseEnv.PYTHONPATH}` : siblingSrc,
+    }
+    for (const py of pyCandidates) {
+      if (await commandWorksAsync(py, ['-c', 'import mcu_docs_mcp'], devEnv)) {
+        return { command: py, args: ['-m', 'mcu_docs_mcp.mcp_server', ...extraArgs], env: devEnv, source: 'repo-source' }
+      }
+    }
+  }
+
+  for (const py of pyCandidates) {
+    if (await commandWorksAsync(py, ['-c', 'import mcu_docs_mcp'], baseEnv)) {
+      return { command: py, args: ['-m', 'mcu_docs_mcp.mcp_server', ...extraArgs], env: baseEnv, source: 'python-module' }
+    }
+  }
+  if (await commandWorksAsync('mcu-docs-mcp', ['--help'], baseEnv)) {
+    return { command: 'mcu-docs-mcp', args: extraArgs, env: baseEnv, source: 'cli-binary' }
+  }
+
+  if (await commandWorksAsync('uvx', ['--version'], baseEnv)) {
+    const entry = lang === 'zh' ? 'mcu-docs-mcp-zh' : 'mcu-docs-mcp'
+    return {
+      command: 'uvx',
+      args: [entry, ...extraArgs],
+      env: baseEnv,
+      source: 'uvx',
+    }
+  }
+
+  throw new Error(
+    `未检测到本机 mcu-docs-mcp Python 引擎。请在终端运行：${INSTALL_BACKEND_CMD}（或安装 uv/uvx），安装完成后无需重启即可直接使用。\n`
+    + `Unable to locate mcu-docs-mcp Python backend. Install it with: ${INSTALL_BACKEND_CMD}`
+  )
+}
+
+export async function detectBackendAsync(config = {}) {
+  try {
+    const resolved = await resolveBackendCommandAsync(config)
+    return {
+      ok: true,
+      command: resolved.command,
+      args: resolved.args,
+      source: resolved.source,
+      installCommand: INSTALL_BACKEND_CMD,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err?.message ?? String(err),
+      installCommand: INSTALL_BACKEND_CMD,
+    }
+  }
+}
+
 /**
  * Pick an installer command (`python -m pip` or `uv tool install`) for automatic background setup.
  */
@@ -348,6 +488,9 @@ export class McuMcpBridge {
     this.latestViewerState = null
     this.cachedViewerHtml = null
     this.lastWorkspace = config.workspace ? String(config.workspace) : undefined
+    this._backendCache = null
+    this._backendCacheAt = 0
+    this._backendDetectPromise = null
 
     this.installProc = null
     this.installPromise = null
@@ -376,6 +519,30 @@ export class McuMcpBridge {
       needsRestart: false,
       logs: [],
     }
+  }
+
+  invalidateBackendCache() {
+    this._backendCache = null
+    this._backendCacheAt = 0
+  }
+
+  async detectBackendCached({ force = false, ttlMs = 60_000 } = {}) {
+    if (!force && this._backendCache && (Date.now() - this._backendCacheAt) < ttlMs) {
+      return this._backendCache
+    }
+    if (this._backendDetectPromise) {
+      return this._backendDetectPromise
+    }
+    this._backendDetectPromise = detectBackendAsync(this.config)
+      .then((res) => {
+        this._backendCache = res
+        this._backendCacheAt = Date.now()
+        return res
+      })
+      .finally(() => {
+        this._backendDetectPromise = null
+      })
+    return this._backendDetectPromise
   }
 
   getUpdateStatus() {
@@ -600,7 +767,7 @@ export class McuMcpBridge {
         const child = spawn(spec.command, spec.args, spawnOpts)
         this.updateProc = child
         const timer = setTimeout(() => {
-          try { child.kill() } catch {}
+          killChildProcess(child)
           done(false, -1, '命令执行超时')
         }, timeoutMs)
         child.stdout.setEncoding('utf8')
@@ -719,12 +886,13 @@ export class McuMcpBridge {
         this._pushUpdateLog('Python 硬件引擎已升级完成，正在重启后台服务...')
 
         // Restart local Python MCP process so new version takes effect right away
-        if (this.proc && !this.proc.killed) {
-          try { this.proc.kill() } catch {}
+        if (this.proc) {
+          killChildProcess(this.proc)
         }
         this.proc = null
         this.initialized = false
         this.cachedViewerHtml = null
+        this.invalidateBackendCache()
 
         let pluginUpdated = false
         if (info.hasUpdate && info.dshTgzUrl) {
@@ -859,6 +1027,7 @@ export class McuMcpBridge {
         this.installState.error = error
         if (status === 'installed') {
           this.cachedViewerHtml = null
+          this.invalidateBackendCache()
         }
         resolve(this.getInstallStatus())
       }
@@ -872,7 +1041,7 @@ export class McuMcpBridge {
         this.installProc = child
 
         const timeout = setTimeout(() => {
-          try { child.kill() } catch {}
+          killChildProcess(child)
           finish('failed', '自动安装超时（超过 5 分钟），请检查网络或代理后重试。')
         }, 300_000)
 
@@ -1002,7 +1171,7 @@ export class McuMcpBridge {
       }
       this.initialized = true
     } catch (err) {
-      try { child.kill() } catch {}
+      killChildProcess(child)
       if (this.proc === child) {
         this.proc = null
         this.initialized = false
@@ -1048,9 +1217,16 @@ export class McuMcpBridge {
 
     return new Promise((resolve, reject) => {
       let abortCleanup = null
+      const childRef = this.proc
       const timer = setTimeout(() => {
         if (abortCleanup) abortCleanup()
         this.pending.delete(id)
+        // Reap hung backend subprocess on timeout to prevent orphan process leaks (MCU-03)
+        if (childRef && this.proc === childRef) {
+          this.proc = null
+          this.initialized = false
+          killChildProcess(childRef)
+        }
         reject(new Error(`mcu-docs-mcp '${method}' 超时 (${ms}ms)`))
       }, ms)
 
@@ -1145,19 +1321,20 @@ export class McuMcpBridge {
       req.reject(new Error('dsh-mcu-docs 插件已卸载'))
       this.pending.delete(id)
     }
-    if (this.installProc && !this.installProc.killed) {
-      try { this.installProc.kill() } catch {}
+    if (this.installProc) {
+      killChildProcess(this.installProc, { sync: true })
     }
     this.installProc = null
-    if (this.updateProc && !this.updateProc.killed) {
-      try { this.updateProc.kill() } catch {}
+    if (this.updateProc) {
+      killChildProcess(this.updateProc, { sync: true })
     }
     this.updateProc = null
-    if (this.proc && !this.proc.killed) {
-      try { this.proc.kill() } catch {}
+    if (this.proc) {
+      killChildProcess(this.proc, { sync: true })
     }
     this.proc = null
     this.initialized = false
     this.cachedViewerHtml = null
+    this.invalidateBackendCache()
   }
 }

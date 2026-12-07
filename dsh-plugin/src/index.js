@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.9.6'
+export const PLUGIN_VERSION = '0.9.7'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -47,7 +47,7 @@ const TOOL_SPECS = [
     parameters: {
       query: { type: 'string', required: true, description: '寄存器、位域、外设或勘误关键词（如 "TIMx_BDTR DTG"、"死区时间"、"I2C1 BUSY"）。' },
       doc_id: { type: 'string', description: '可选：限定在某一本已索引手册 doc_id 内检索。' },
-      limit: { type: 'number', description: '可选：最大返回命中条数（默认 5）。' },
+      limit: { type: 'integer', description: '可选：最大返回命中条数（默认 5）。' },
       lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
   },
@@ -65,9 +65,9 @@ const TOOL_SPECS = [
       '将手册阅读器定位到指定文档、页码、行号范围或检索词并高亮对应行。调用后用户可直接点左侧栏「MCU 助手 → 手册阅读器」核对高清原文页。',
     parameters: {
       doc_id: { type: 'string', description: '可选：已索引手册 ID。' },
-      page: { type: 'number', description: '可选：页码（从 1 开始）。' },
-      line_start: { type: 'number', description: '可选：高亮起始行号。' },
-      line_end: { type: 'number', description: '可选：高亮结束行号。' },
+      page: { type: 'integer', description: '可选：页码（从 1 开始）。' },
+      line_start: { type: 'integer', description: '可选：高亮起始行号。' },
+      line_end: { type: 'integer', description: '可选：高亮结束行号。' },
       query: { type: 'string', description: '可选：检索关键词，直接跳转到最佳匹配行。' },
       lang: { type: 'string', enum: ['auto', 'zh', 'en'], description: '输出语言：auto、zh 或 en。' },
     },
@@ -140,15 +140,15 @@ const TOOL_SPECS = [
       },
       clk_mhz: { type: 'number', required: true, description: '外设/定时器输入时钟频率（MHz）。' },
       target_ns: { type: 'number', description: '目标死区时间（ns，用于 tim_deadtime）。' },
-      ckd_div: { type: 'number', description: 'TIMx_CR1.CKD 时钟分频：1、2 或 4。' },
+      ckd_div: { type: 'integer', description: 'TIMx_CR1.CKD 时钟分频：1、2 或 4。' },
       target_freq_hz: { type: 'number', description: '目标 PWM 频率（Hz，用于 tim_pwm）。' },
       duty_percent: { type: 'number', description: 'PWM 占空比 0..100（用于 tim_pwm）。' },
-      baudrate: { type: 'number', description: '目标串口波特率（用于 uart_baud）。' },
-      oversampling: { type: 'number', description: '串口过采样倍数：16 或 8。' },
+      baudrate: { type: 'integer', description: '目标串口波特率（用于 uart_baud）。' },
+      oversampling: { type: 'integer', description: '串口过采样倍数：16 或 8。' },
       bitrate_kbps: { type: 'number', description: '目标 CAN/FDCAN 标称波特率（kbps）。' },
       data_kbps: { type: 'number', description: '目标 FDCAN 数据段波特率（kbps）。' },
       sample_point_pct: { type: 'number', description: '目标 CAN 采样点百分比（默认 87.5）。' },
-      sjw: { type: 'number', description: 'bxCAN SJW（1..4，自动约束 <= TS2）。' },
+      sjw: { type: 'integer', description: 'bxCAN SJW（1..4，自动约束 <= TS2）。' },
     },
   },
   {
@@ -270,6 +270,96 @@ const MCU_SYSTEM_PROMPT = [
   '- 当 `mcu_search_manual` 或 `mcu_audit_project` 返回原文引用时，请在回复中保留精确的 `[DocID §章节, P.页码, L.行号]`，并可提示用户点击左侧栏「MCU 助手 → 手册阅读器」直接查看同步高亮的 PDF 原文页。',
 ].join('\n')
 
+const MAX_STRING_ARG_LEN = 4096
+const MAX_SHORT_ARG_LEN = 512
+const SHORT_ARG_KEYS = new Set([
+  'query', 'doc_id', 'peripheral', 'decode_hex', 'mode', 'lang',
+  'cfsr', 'hfsr', 'bfar', 'mmfar', 'mcu', 'part', 'target_name',
+])
+const HEX_OR_INT_KEYS = new Set(['cfsr', 'hfsr', 'bfar', 'mmfar', 'decode_hex'])
+
+export function validateToolArgs(paramSpecs = {}, rawArgs = {}) {
+  if (rawArgs === null || rawArgs === undefined) {
+    rawArgs = {}
+  }
+  if (typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
+    return { ok: false, error: 'Invalid tool arguments: expected JSON object.' }
+  }
+  const out = {}
+  for (const [key, spec] of Object.entries(paramSpecs)) {
+    if (!spec || typeof spec !== 'object') continue
+    const val = rawArgs[key]
+    if (val === undefined || val === null || val === '') {
+      if (spec.required === true) {
+        return { ok: false, error: `Missing required parameter '${key}'.` }
+      }
+      continue
+    }
+
+    const expected = spec.type || 'string'
+    if (HEX_OR_INT_KEYS.has(key) && typeof val === 'number' && Number.isInteger(val)) {
+      out[key] = `0x${(val >>> 0).toString(16)}`
+      continue
+    }
+
+    if (expected === 'string') {
+      if (typeof val !== 'string') {
+        return { ok: false, error: `Invalid parameter '${key}': expected string, got ${typeof val}.` }
+      }
+      const trimmed = val.trim()
+      if (!trimmed) {
+        if (spec.required === true) {
+          return { ok: false, error: `Missing required parameter '${key}'.` }
+        }
+        continue
+      }
+      const maxLen = SHORT_ARG_KEYS.has(key) ? MAX_SHORT_ARG_LEN : MAX_STRING_ARG_LEN
+      if (trimmed.length > maxLen) {
+        return { ok: false, error: `Invalid parameter '${key}': exceeds max length (${maxLen} chars).` }
+      }
+      if (Array.isArray(spec.enum) && spec.enum.length > 0 && !spec.enum.includes(trimmed)) {
+        return { ok: false, error: `Invalid parameter '${key}': expected one of [${spec.enum.join(', ')}].` }
+      }
+      out[key] = trimmed
+    } else if (expected === 'number') {
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return { ok: false, error: `Invalid parameter '${key}': expected finite number, got ${typeof val}.` }
+      }
+      out[key] = val
+    } else if (expected === 'integer') {
+      if (typeof val !== 'number' || !Number.isInteger(val)) {
+        return { ok: false, error: `Invalid parameter '${key}': expected integer, got ${typeof val}.` }
+      }
+      out[key] = val
+    } else if (expected === 'boolean') {
+      if (typeof val !== 'boolean') {
+        return { ok: false, error: `Invalid parameter '${key}': expected boolean, got ${typeof val}.` }
+      }
+      out[key] = val
+    } else if (expected === 'array') {
+      if (!Array.isArray(val)) {
+        return { ok: false, error: `Invalid parameter '${key}': expected array.` }
+      }
+      const itemType = spec.items && spec.items.type
+      if (itemType === 'string') {
+        const cleanedArr = []
+        for (const item of val) {
+          if (typeof item !== 'string' || item.trim().length > MAX_SHORT_ARG_LEN) {
+            return { ok: false, error: `Invalid parameter '${key}': all items must be strings (max ${MAX_SHORT_ARG_LEN} chars).` }
+          }
+          if (item.trim()) cleanedArr.push(item.trim())
+        }
+        out[key] = cleanedArr
+      } else {
+        out[key] = val
+      }
+    } else {
+      out[key] = val
+    }
+  }
+  return { ok: true, args: out }
+}
+
 function cleanArgs(rawArgs, defaultLang) {
   const out = {}
   if (rawArgs && typeof rawArgs === 'object') {
@@ -322,9 +412,13 @@ export function buildToolDefinitions(bridge, config = {}, ctx = null) {
         }
       },
       async execute(args, exec) {
+        const validated = validateToolArgs(spec.parameters, args)
+        if (!validated.ok) {
+          throw new Error(validated.error)
+        }
         const cwd = await resolveSessionWorkspace(ctx, exec)
         const signal = exec && exec.signal ? exec.signal : undefined
-        const text = await bridge.callTool(spec.mcpName, cleanArgs(args, defaultLang), cwd, signal)
+        const text = await bridge.callTool(spec.mcpName, cleanArgs(validated.args, defaultLang), cwd, signal)
         if (spec.mcpName === 'open_manual_viewer' && text) {
           return `${text}\n提示：已在左侧栏「MCU 助手 → 手册阅读器」同步定位并高亮该页原文。`
         }
@@ -364,7 +458,7 @@ export function apply(ctx, config = {}) {
     ctx.inject(['webServer'], (host) => {
       if (!host.webServer || typeof host.webServer.register !== 'function') return
       host.effect(
-        () => mountHttpRoutes(host.webServer, bridge, config, PLUGIN_VERSION),
+        () => mountHttpRoutes(host.webServer, bridge, config, PLUGIN_VERSION, ctx),
         'dsh-mcu-docs: http routes & viewer bridge',
       )
     })

@@ -29,7 +29,7 @@ VENDOR_PORTALS: list[dict[str, str]] = [
         "vendor": "STMicroelectronics CN",
         "name_zh": "意法半导体中文官网（STM32 中文参考手册）",
         "name_en": "STMicroelectronics China (Chinese Reference Manuals)",
-        "url": "https://www.stmcu.com.cn/Designresource/design_resource_detail",
+        "url": "https://www.stmcu.com.cn/Search?keyword=RM0090",
         "search_template": "https://www.stmcu.com.cn/Search?keyword={query}",
     },
     {

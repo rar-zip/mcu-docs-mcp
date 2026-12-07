@@ -159,6 +159,8 @@ try {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   const baseUrl = `http://127.0.0.1:${port}`
+  const sameOriginHeaders = { Origin: baseUrl }
+  const sameOriginJsonHeaders = { 'Content-Type': 'application/json', Origin: baseUrl }
   try {
     const [st, viewerHtml, frameHtml, pollResp, installResp, rpcOk, rpcDenied, badOrigin, badJson, notFound, ...burst] =
       await Promise.all([
@@ -166,15 +168,15 @@ try {
         fetch(`${baseUrl}/dsh-mcu-docs/viewer?lang=zh`).then((r) => r.text()),
         fetch(`${baseUrl}/dsh-mcu-docs/viewer-frame`).then((r) => r.text()),
         fetch(`${baseUrl}/dsh-mcu-docs/poll?since=0`).then((r) => r.json()),
-        fetch(`${baseUrl}/dsh-mcu-docs/install-backend`, { method: 'POST' }).then((r) => r.json()),
+        fetch(`${baseUrl}/dsh-mcu-docs/install-backend`, { method: 'POST', headers: sameOriginHeaders }).then((r) => r.json()),
         fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: sameOriginJsonHeaders,
           body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'app_list_docs', arguments: {} } }),
         }).then((r) => r.json()),
         fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: sameOriginJsonHeaders,
           body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'fetch_stm32_data', arguments: { part: 'STM32F4' } } }),
         }),
         fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
@@ -184,14 +186,14 @@ try {
         }),
         fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: sameOriginJsonHeaders,
           body: '{broken-json',
         }),
         fetch(`${baseUrl}/dsh-mcu-docs/nonexistent`),
         ...Array.from({ length: 12 }, (_, idx) =>
           fetch(`${baseUrl}/dsh-mcu-docs/quick-query`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: sameOriginJsonHeaders,
             body: JSON.stringify({ mode: idx % 2 === 0 ? 'register' : 'manual', query: idx % 2 === 0 ? 'TIM1_BDTR' : 'DTG' }),
           }).then((r) => r.json()),
         ),
@@ -210,7 +212,7 @@ try {
     const catResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/catalog?q=RM0440`)).json()
     assert.equal(catResp.ok, true)
     assert.ok(catResp.catalog && catResp.catalog.items.some((x) => x.id === 'RM0440'))
-    const starterResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST' })).json()
+    const starterResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST', headers: sameOriginHeaders })).json()
     assert.equal(starterResp.ok, true)
     assert.ok(starterResp.result && starterResp.result.viewer_state)
     assert.ok(viewerHtml.includes('/viewer-frame'))
@@ -421,7 +423,7 @@ try {
     assert.equal(isSameMajorUpdate('0.9.0', '0.9.5'), true)
     assert.equal(isSameMajorUpdate('0.9.0', '1.0.0'), false, 'must NOT silently cross major version boundary')
     assert.equal(isSameMajorUpdate('0.9.1', '0.9.1'), false)
-    assert.equal(isValidHttpUrl('https://www.stmcu.com.cn/Designresource/design_resource_detail'), true)
+    assert.equal(isValidHttpUrl('https://www.stmcu.com.cn/Search?keyword=RM0090'), true)
     assert.equal(isValidHttpUrl('http://localhost:8080/test'), true)
     assert.equal(isValidHttpUrl('javascript:alert(1)'), false)
     assert.equal(isValidHttpUrl('file:///C:/Windows/win.ini'), false)

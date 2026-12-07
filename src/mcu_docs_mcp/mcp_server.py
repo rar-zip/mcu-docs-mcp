@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -27,11 +28,25 @@ from .fetcher import fetch_stm32_open_data
 from .i18n import resolve_lang
 from .ioc_parser import parse_ioc_file
 from .manual_catalog import search_manual_catalog
+from .pdf_index import MAX_QUERY_LEN, is_protected_system_path
 from .pin_af import PinDatabase
 from .semantic_diff import diff_ioc, diff_uvprojx, format_diff_markdown
 from .svd_index import SvdDatabase
 from .uvprojx_parser import parse_uvprojx_file
 from .workspace_state import WorkspaceRegistry
+
+_SHORT_STRING_PARAMS = {
+    "query", "doc_id", "fallback_doc_id", "peripheral", "part", "mcu",
+    "target_name", "decode_hex", "cfsr", "hfsr", "bfar", "mmfar", "vendor",
+    "mode", "lang", "upload_id",
+}
+_PATH_STRING_PARAMS = {
+    "path", "ioc_path", "uvprojx_path", "ioc_before", "ioc_after",
+    "uvprojx_before", "uvprojx_after", "pin_xml_path", "svd_path",
+    "workspace", "filename",
+}
+_INT_OR_STR_HEX_PARAMS = {"cfsr", "hfsr", "bfar", "mmfar", "decode_hex"}
+_UNBOUNDED_STRING_PARAMS = {"chunk_b64", "text"}
 
 APP_URI = "ui://mcu-docs/viewer.html"
 UI_MIME = "text/html;profile=mcp-app"
@@ -644,14 +659,111 @@ class McpDocsServer:
             },
         ]
 
+    def _validate_tool_args(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """Validate tool arguments strictly against inputSchema before execution."""
+        tool_map = getattr(self, "_cached_tool_schemas", None)
+        if tool_map is None:
+            tool_map = {t["name"]: t.get("inputSchema") or {} for t in self._tool_definitions()}
+            self._cached_tool_schemas = tool_map
+        schema = tool_map.get(name)
+        if schema is None:
+            return None, f"Unknown tool: {name}"
+
+        props = schema.get("properties") or {}
+        required = schema.get("required") or []
+        cleaned: dict[str, Any] = {}
+
+        for req_key in required:
+            if req_key not in args or args[req_key] is None:
+                return None, f"Missing required parameter '{req_key}' for tool '{name}'."
+            if isinstance(args[req_key], str) and not args[req_key].strip() and req_key not in _UNBOUNDED_STRING_PARAMS:
+                return None, f"Parameter '{req_key}' must not be empty."
+
+        for k, v in args.items():
+            if v is None:
+                spec = props.get(k)
+                if spec and isinstance(spec.get("type"), list) and "null" in spec["type"]:
+                    cleaned[k] = None
+                continue
+            spec = props.get(k)
+            if spec is None:
+                cleaned[k] = v
+                continue
+
+            expected_raw = spec.get("type")
+            expected_types = expected_raw if isinstance(expected_raw, list) else ([expected_raw] if expected_raw else [])
+
+            if k in _INT_OR_STR_HEX_PARAMS and isinstance(v, int) and not isinstance(v, bool):
+                cleaned[k] = hex(v)
+                continue
+
+            if "string" in expected_types:
+                if not isinstance(v, str):
+                    return None, f"Invalid parameter '{k}': expected string, got {type(v).__name__}."
+                val = v if k in _UNBOUNDED_STRING_PARAMS else v.strip()
+                if k in _SHORT_STRING_PARAMS and len(val) > MAX_QUERY_LEN:
+                    return None, f"Invalid parameter '{k}': exceeds max length ({MAX_QUERY_LEN} chars)."
+                if k in _PATH_STRING_PARAMS and len(val) > 4096:
+                    return None, f"Invalid parameter '{k}': path exceeds max length (4096 chars)."
+                if k not in _UNBOUNDED_STRING_PARAMS and len(val) > 8192:
+                    return None, f"Invalid parameter '{k}': exceeds max length (8192 chars)."
+                if "enum" in spec and val and val not in spec["enum"]:
+                    return None, f"Invalid parameter '{k}': expected one of {spec['enum']}, got '{val}'."
+                cleaned[k] = val
+            elif "integer" in expected_types:
+                if isinstance(v, bool) or not isinstance(v, int):
+                    return None, f"Invalid parameter '{k}': expected integer, got {type(v).__name__}."
+                cleaned[k] = v
+            elif "number" in expected_types:
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                    return None, f"Invalid parameter '{k}': expected finite number, got {type(v).__name__}."
+                cleaned[k] = float(v)
+            elif "boolean" in expected_types:
+                if not isinstance(v, bool):
+                    return None, f"Invalid parameter '{k}': expected boolean, got {type(v).__name__}."
+                cleaned[k] = v
+            elif "array" in expected_types:
+                if not isinstance(v, list):
+                    return None, f"Invalid parameter '{k}': expected array, got {type(v).__name__}."
+                item_type = (spec.get("items") or {}).get("type")
+                if item_type == "integer":
+                    if any(isinstance(x, bool) or not isinstance(x, int) for x in v):
+                        return None, f"Invalid parameter '{k}': all items must be integers."
+                elif item_type == "string":
+                    if any(not isinstance(x, str) or len(x) > MAX_QUERY_LEN for x in v):
+                        return None, f"Invalid parameter '{k}': all items must be strings (max {MAX_QUERY_LEN} chars)."
+                cleaned[k] = v
+            else:
+                cleaned[k] = v
+
+        # Guard protected OS system paths early before any filesystem calls
+        for pk in _PATH_STRING_PARAMS:
+            raw_p = cleaned.get(pk)
+            if isinstance(raw_p, str) and raw_p:
+                if pk == "filename":
+                    continue
+                if is_protected_system_path(raw_p):
+                    return None, f"Invalid parameter '{pk}': access to filesystem root or protected system path is not allowed."
+
+        return cleaned, None
+
     def _call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(args, dict):
             return {"content": [{"type": "text", "text": "Invalid tool arguments: expected JSON object."}], "isError": True}
+        validated, err = self._validate_tool_args(name, args)
+        if err is not None:
+            return {"content": [{"type": "text", "text": err}], "isError": True}
+        assert validated is not None
         try:
-            return self._dispatch_tool(name, args)
+            return self._dispatch_tool(name, validated)
         except KeyError as exc:
             return {
                 "content": [{"type": "text", "text": f"Missing required parameter {exc} for tool '{name}'."}],
+                "isError": True,
+            }
+        except PermissionError:
+            return {
+                "content": [{"type": "text", "text": f"Tool '{name}' error: Access denied for the requested path."}],
                 "isError": True,
             }
         except (ValueError, TypeError, FileNotFoundError, IsADirectoryError, OSError, RuntimeError) as exc:
@@ -667,12 +779,25 @@ class McpDocsServer:
 
         if name == "open_manual_viewer":
             query = str(args.get("query") or "").strip()
-            doc_id = args.get("doc_id")
+            raw_doc_id = args.get("doc_id")
+            doc_id = str(raw_doc_id).strip() if raw_doc_id else None
             page = int(args.get("page") or 1)
             hl_lines: list[int] = []
             hits_data: list[dict] = []
             banner_title = ""
             banner_sub = ""
+
+            if doc_id:
+                existing_doc = self.registry.index.get_document(doc_id)
+                if existing_doc is None:
+                    avail = [d["doc_id"] for d in self._doc_summaries()]
+                    hint = (", ".join(avail[:8]) if avail else ("无" if zh else "none"))
+                    msg = (
+                        f"未找到已索引手册 '{doc_id}'（当前可用手册：{hint}）。"
+                        if zh
+                        else f"Indexed manual '{doc_id}' not found (available: {hint})."
+                    )
+                    return {"content": [{"type": "text", "text": msg}], "isError": True}
 
             if query:
                 hits = self.registry.index.search(query, doc_id=doc_id, limit=6)
@@ -871,16 +996,63 @@ class McpDocsServer:
             return {"content": [{"type": "text", "text": json.dumps(res, indent=2, ensure_ascii=False)}], "structuredContent": res}
 
         if name == "diff_project_configs":
+            ioc_before = args.get("ioc_before")
+            ioc_after = args.get("ioc_after")
+            uv_before = args.get("uvprojx_before")
+            uv_after = args.get("uvprojx_after")
+
+            if bool(ioc_before) != bool(ioc_after):
+                msg = (
+                    "请同时提供 ioc_before 与 ioc_after 两个 .ioc 文件路径。"
+                    if zh
+                    else "Both 'ioc_before' and 'ioc_after' must be provided together."
+                )
+                return {"content": [{"type": "text", "text": msg}], "isError": True}
+            if bool(uv_before) != bool(uv_after):
+                msg = (
+                    "请同时提供 uvprojx_before 与 uvprojx_after 两个 .uvprojx 文件路径。"
+                    if zh
+                    else "Both 'uvprojx_before' and 'uvprojx_after' must be provided together."
+                )
+                return {"content": [{"type": "text", "text": msg}], "isError": True}
+            if not (ioc_before and ioc_after) and not (uv_before and uv_after):
+                msg = (
+                    "请至少提供一组配置对比文件：(ioc_before + ioc_after) 或 (uvprojx_before + uvprojx_after)。"
+                    if zh
+                    else "Provide at least one complete pair: (ioc_before + ioc_after) or (uvprojx_before + uvprojx_after)."
+                )
+                return {"content": [{"type": "text", "text": msg}], "isError": True}
+
+            def _validate_cfg_file(raw_p: str, allowed_exts: tuple[str, ...], label: str) -> Path:
+                p = Path(raw_p).expanduser().resolve()
+                if not p.exists() or not p.is_file():
+                    raise FileNotFoundError(f"{label} file not found: {raw_p}")
+                if p.suffix.lower() not in allowed_exts:
+                    raise ValueError(f"Invalid {label} file '{p.name}': expected {'/'.join(allowed_exts)} file.")
+                return p
+
             ioc_d = None
             uv_d = None
             after_ioc = None
-            if args.get("ioc_before") and args.get("ioc_after"):
-                b_ioc = parse_ioc_file(args["ioc_before"])
-                after_ioc = parse_ioc_file(args["ioc_after"])
+            if ioc_before and ioc_after:
+                p_b = _validate_cfg_file(ioc_before, (".ioc",), "ioc_before")
+                p_a = _validate_cfg_file(ioc_after, (".ioc",), "ioc_after")
+                b_ioc = parse_ioc_file(p_b)
+                after_ioc = parse_ioc_file(p_a)
+                for label_p, parsed_obj in (("ioc_before", b_ioc), ("ioc_after", after_ioc)):
+                    raw_keys = parsed_obj.get("raw") or {}
+                    has_cubemx = bool(parsed_obj.get("mcu", {}).get("name")) or any(
+                        str(k).startswith(("Mcu.", "MxCube.", "ProjectManager.", "RCC.", "NVIC."))
+                        for k in raw_keys
+                    )
+                    if not has_cubemx:
+                        raise ValueError(f"'{label_p}' does not appear to be a valid STM32CubeMX .ioc file.")
                 ioc_d = diff_ioc(b_ioc, after_ioc, lang=eff_lang)
-            if args.get("uvprojx_before") and args.get("uvprojx_after"):
-                b_uv = parse_uvprojx_file(args["uvprojx_before"])
-                a_uv = parse_uvprojx_file(args["uvprojx_after"])
+            if uv_before and uv_after:
+                p_ub = _validate_cfg_file(uv_before, (".uvprojx", ".uvproj"), "uvprojx_before")
+                p_ua = _validate_cfg_file(uv_after, (".uvprojx", ".uvproj"), "uvprojx_after")
+                b_uv = parse_uvprojx_file(p_ub)
+                a_uv = parse_uvprojx_file(p_ua)
                 uv_d = diff_uvprojx(b_uv, a_uv, after_ioc=after_ioc, lang=eff_lang)
             md = format_diff_markdown(ioc_d, uv_d, lang=eff_lang)
             return {"content": [{"type": "text", "text": md}], "structuredContent": {"ioc_diff": ioc_d, "uvprojx_diff": uv_d, "markdown": md}}
@@ -1135,8 +1307,19 @@ class McpDocsServer:
             return {"content": [{"type": "text", "text": json.dumps(docs)}], "structuredContent": {"docs": docs}}
 
         if name == "app_render_page":
+            target_doc_id = str(args["doc_id"]).strip()
+            existing_doc = self.registry.index.get_document(target_doc_id)
+            if existing_doc is None:
+                avail = [d["doc_id"] for d in self._doc_summaries()]
+                hint = ", ".join(avail[:8]) if avail else ("无" if zh else "none")
+                msg = (
+                    f"未找到已索引手册 '{target_doc_id}'（当前可用手册：{hint}）。"
+                    if zh
+                    else f"Indexed manual '{target_doc_id}' not found (available: {hint})."
+                )
+                return {"content": [{"type": "text", "text": msg}], "isError": True}
             viewer = self._build_viewer_state(
-                doc_id=args["doc_id"],
+                doc_id=target_doc_id,
                 page=int(args["page"]),
                 highlight_lines=[int(x) for x in (args.get("highlight_lines") or [])],
                 lang=eff_lang,
@@ -1144,7 +1327,7 @@ class McpDocsServer:
                 dpi=int(args.get("dpi") or 125),
             )
             return {
-                "content": [{"type": "text", "text": f"Rendered {args['doc_id']} page {args['page']}"}],
+                "content": [{"type": "text", "text": f"Rendered {target_doc_id} page {viewer['page']}"}],
                 "structuredContent": {"viewer_state": viewer},
             }
 

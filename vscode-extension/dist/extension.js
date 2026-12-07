@@ -270,7 +270,7 @@ var ManualViewerPanel = class _ManualViewerPanel {
           id,
           result: {
             protocolVersion: "2026-01-26",
-            hostInfo: { name: "mcu-docs-vscode", version: "0.9.6" },
+            hostInfo: { name: "mcu-docs-vscode", version: "0.9.7" },
             hostCapabilities: { message: {}, openLinks: {} },
             hostContext: {
               theme: isLight ? "light" : "dark",

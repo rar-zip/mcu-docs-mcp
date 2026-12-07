@@ -189,7 +189,8 @@ def test_v091_viewer_html_zoom_fab_and_external_links() -> None:
     assert "openLink" in viewer_html
     assert "https://documentation.espressif.com/zh/documentList?eol=false" in viewer_html
     assert "https://www.gigadevice.com.cn/technical-resource/mcu-resource-center" in viewer_html
-    assert "https://www.stmcu.com.cn/Designresource/design_resource_detail" in viewer_html
+    assert "https://www.stmcu.com.cn/Search?keyword=RM0090" in viewer_html
+    assert "design_resource_detail" not in viewer_html
     assert "https://so.szlcsc.com/" in viewer_html
     assert "https://www.wch.cn/downloads/category/67.html" in viewer_html
     assert "ST 官网" not in viewer_html
@@ -199,6 +200,8 @@ def test_v091_manual_catalog_st_cn_only_and_web_viewer_open_link() -> None:
     portal_ids = [p["id"] for p in VENDOR_PORTALS]
     assert "st-mcu-cn" in portal_ids
     assert "st" not in portal_ids
+    st_portal = next(p for p in VENDOR_PORTALS if p["id"] == "st-mcu-cn")
+    assert st_portal["url"] == "https://www.stmcu.com.cn/Search?keyword=RM0090"
     for item in MANUAL_CATALOG:
         if item["vendor"] == "ST":
             assert item.get("cn_url", "").startswith("https://www.stmcu.com.cn/"), f"ST item {item['id']} missing cn_url"

@@ -2,7 +2,7 @@
   "name": "mcu-docs-vscode",
   "displayName": "MCU Docs — STM32 / Keil / CubeMX Manual Viewer & Auditor",
   "description": "Line-level STM32/GD32/ESP32 PDF manual viewer (Ctrl+wheel zoom, drag-to-pan, yellow bbox highlights), CMSIS-SVD register lookup, HardFault decoder, and CubeMX .ioc / Keil .uvprojx hardware auditor & project analyzer inside VS Code.",
-  "version": "0.9.6",
+  "version": "0.9.7",
   "icon": "icon.png",
   "publisher": "rar-zip",
   "license": "MIT",
