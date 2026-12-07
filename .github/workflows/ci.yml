@@ -39,7 +39,7 @@ jobs:
           mcu-docs fault --cfsr 0x00008200 --bfar 0x40010044
           mcu-docs diff --ioc-before examples/stm32f407_motor_drive/motor_ctrl_v1.ioc --ioc-after examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx-before examples/stm32f407_motor_drive/motor_ctrl_v1.uvprojx --uvprojx-after examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
           mcu-docs audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
-          mcu-docs analyze examples/stm32f407_motor_drive
+          mcu-docs analyze --ioc examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
           mcu-docs search "TIMx_BDTR DTG"
           mcu-docs-zh search "死区时间 DTG"
           mcu-docs-zh audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
@@ -65,5 +65,5 @@ jobs:
       - name: Verify VS Code extension build
         working-directory: vscode-extension
         run: |
-          npm ci || npm install
+          npm install --no-save esbuild
           npm run build

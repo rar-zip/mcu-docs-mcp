@@ -5,7 +5,12 @@ import { createRequire } from "node:module";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const esbuild = require(path.resolve(__dirname, "..", "ui", "node_modules", "esbuild"));
+let esbuild;
+try {
+  esbuild = require("esbuild");
+} catch {
+  esbuild = require(path.resolve(__dirname, "..", "ui", "node_modules", "esbuild"));
+}
 
 const outFile = path.resolve(__dirname, "dist", "extension.js");
 fs.mkdirSync(path.dirname(outFile), { recursive: true });

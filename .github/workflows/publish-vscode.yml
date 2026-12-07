@@ -43,7 +43,7 @@ jobs:
       - name: Build VS Code extension
         working-directory: vscode-extension
         run: |
-          npm ci || npm install
+          npm install --no-save esbuild
           npm run build
 
       - name: Package versioned .vsix
@@ -125,7 +125,7 @@ jobs:
 
   github-release:
     needs: gate-and-package
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -156,7 +156,7 @@ jobs:
       - name: Create or update GitHub Release with .vsix and DSH .tgz
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ needs.gate-and-package.outputs.version }}
           VSIX_FILE: ${{ needs.gate-and-package.outputs.vsix_name }}
           TGZ_FILE: ${{ needs.gate-and-package.outputs.tgz_name }}
         run: |
