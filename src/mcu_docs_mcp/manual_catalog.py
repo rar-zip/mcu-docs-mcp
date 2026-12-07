@@ -522,18 +522,19 @@ def seed_starter_manuals(
     indexed: list[dict[str, Any]] = []
     for src in pdfs:
         dst = target_dir / src.name
-        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
-            shutil.copy2(src, dst)
         try:
+            if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+                shutil.copy2(src, dst)
             meta = index.index_pdf(dst, doc_id=dst.stem)
             indexed.append(meta)
-        except Exception:
-            continue
+        except Exception as exc:
+            indexed.append({"doc_id": dst.stem, "status": "error", "error": str(exc)})
 
-    try:
-        marker.write_text("seeded\n", encoding="utf-8")
-    except Exception:
-        pass
+    if any(item.get("status") != "error" for item in indexed):
+        try:
+            marker.write_text("seeded\n", encoding="utf-8")
+        except Exception:
+            pass
     return indexed
 
 

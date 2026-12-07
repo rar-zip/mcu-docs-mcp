@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.9.5'
+export const PLUGIN_VERSION = '0.9.6'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -336,7 +336,7 @@ export function buildToolDefinitions(bridge, config = {}, ctx = null) {
 }
 
 export function apply(ctx, config = {}) {
-  const bridge = new McuMcpBridge(config)
+  const bridge = new McuMcpBridge(config, ctx)
   const defs = buildToolDefinitions(bridge, config, ctx)
 
   if (ctx && ctx.tools && typeof ctx.tools.register === 'function') {

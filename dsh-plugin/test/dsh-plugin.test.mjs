@@ -213,7 +213,7 @@ try {
     const starterResp = await (await fetch(`${baseUrl}/dsh-mcu-docs/load-starter`, { method: 'POST' })).json()
     assert.equal(starterResp.ok, true)
     assert.ok(starterResp.result && starterResp.result.viewer_state)
-    assert.ok(viewerHtml.includes('./viewer-frame'))
+    assert.ok(viewerHtml.includes('/viewer-frame'))
     assert.ok(frameHtml.includes('<!DOCTYPE html>') || frameHtml.includes('<html'))
     assert.ok(frameHtml.includes('pannable'), 'Built viewer.html must include drag-to-pan support')
     assert.ok(frameHtml.includes('border-left: 1px solid'), 'Built viewer.html must place TOC on the right')

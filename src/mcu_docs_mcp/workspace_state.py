@@ -400,19 +400,52 @@ class WorkspaceRegistry:
         svd_files: list[Path] = []
         pin_files: list[Path] = []
 
+        skip_dirs = {
+            ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__",
+            ".mypy_cache", ".pytest_cache", ".dsh", ".vscode", ".idea", "dist", "build",
+            "AppData", "Application Data", "Library", "$RECYCLE.BIN", "System Volume Information",
+        }
+        max_depth = 4
+        max_dirs_per_root = 250
+
         for root in search_roots:
-            for p in root.rglob("*"):
-                if any(part in {".git", "node_modules", ".venv", "venv", "__pycache__"} for part in p.parts):
-                    continue
-                if not p.is_file():
-                    continue
-                suf = p.suffix.lower()
-                if suf == ".pdf":
-                    pdf_files.append(p.resolve())
-                elif suf == ".svd":
-                    svd_files.append(p.resolve())
-                elif suf == ".xml" and ("pin" in p.name.lower() or "stm32" in p.name.lower()):
-                    pin_files.append(p.resolve())
+            visited_dirs = 0
+            try:
+                root_res = root.resolve()
+            except OSError:
+                continue
+            for dirpath, dirnames, filenames in os.walk(root_res):
+                visited_dirs += 1
+                if visited_dirs > max_dirs_per_root:
+                    dirnames[:] = []
+                    break
+                cur_dir = Path(dirpath)
+                try:
+                    depth = len(cur_dir.relative_to(root_res).parts)
+                except ValueError:
+                    depth = 0
+                if depth >= max_depth:
+                    dirnames[:] = []
+                else:
+                    dirnames[:] = [
+                        d for d in dirnames
+                        if d not in skip_dirs and not d.startswith(".")
+                    ]
+                for fname in filenames:
+                    low = fname.lower()
+                    if not (low.endswith(".pdf") or low.endswith(".svd") or (low.endswith(".xml") and ("pin" in low or "stm32" in low))):
+                        continue
+                    p = cur_dir / fname
+                    try:
+                        rp = p.resolve()
+                    except OSError:
+                        continue
+                    if low.endswith(".pdf"):
+                        pdf_files.append(rp)
+                    elif low.endswith(".svd"):
+                        svd_files.append(rp)
+                    else:
+                        pin_files.append(rp)
 
         if self.demo_dir and self.demo_dir.exists():
             if not pdf_files and not self.index.list_documents():

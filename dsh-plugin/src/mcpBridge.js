@@ -37,18 +37,180 @@ export function isSameMajorUpdate(currentVersion, latestVersion) {
   return Number.isFinite(curMajor) && Number.isFinite(latMajor) && curMajor === latMajor
 }
 
+export function buildSpawnSpec(cmd, args = []) {
+  const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(String(cmd || '').trim())
+  if (!isWinBatch) {
+    return { command: cmd, args: [...args], windowsVerbatimArguments: false }
+  }
+  const quote = (a) => {
+    const s = String(a)
+    if (!s) return '""'
+    if (/^[A-Za-z0-9_./:@\\=-]+$/.test(s)) return s
+    return `"${s.replace(/"/g, '""')}"`
+  }
+  const line = [quote(cmd), ...args.map(quote)].join(' ')
+  return {
+    command: process.env.ComSpec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${line}"`],
+    windowsVerbatimArguments: true,
+  }
+}
+
 function commandWorks(cmd, args, env) {
   try {
-    const res = spawnSync(cmd, args, {
+    const spec = buildSpawnSpec(cmd, args)
+    const res = spawnSync(spec.command, spec.args, {
       env,
       stdio: 'ignore',
       timeout: 6000,
       windowsHide: true,
+      windowsVerbatimArguments: spec.windowsVerbatimArguments,
     })
     return res.status === 0
   } catch {
     return false
   }
+}
+
+export function proxyEnvForPackageManager(baseEnv = process.env) {
+  const env = { ...baseEnv }
+  const keys = Object.keys(env)
+  const pick = (...names) => {
+    for (const n of names) {
+      const k = keys.find((x) => x.toLowerCase() === n.toLowerCase())
+      if (k && String(env[k] || '').trim()) return String(env[k]).trim()
+    }
+    return ''
+  }
+  const has = (name) => keys.some((k) => k.toLowerCase() === name.toLowerCase() && String(env[k] || '').trim() !== '')
+  const httpsProxy = pick('https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY')
+  const httpProxy = pick('http_proxy', 'HTTP_PROXY') || httpsProxy
+  const noProxy = pick('no_proxy', 'NO_PROXY')
+  if (httpsProxy && !has('npm_config_https_proxy')) env.npm_config_https_proxy = httpsProxy
+  if (httpProxy && !has('npm_config_proxy')) env.npm_config_proxy = httpProxy
+  if (noProxy && !has('npm_config_noproxy')) env.npm_config_noproxy = noProxy
+  return env
+}
+
+export function findDshProfileDir(hostCtx = null, packageRoot = PACKAGE_ROOT) {
+  try {
+    const profileCtx = hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('profileContext') : null
+    if (profileCtx && typeof profileCtx.dir === 'string' && profileCtx.dir.trim() && fs.existsSync(profileCtx.dir.trim())) {
+      return path.resolve(profileCtx.dir.trim())
+    }
+  } catch {}
+  try {
+    const parent = path.dirname(packageRoot)
+    if (path.basename(parent).toLowerCase() === 'node_modules') {
+      const cand = path.dirname(parent)
+      const pkgPath = path.join(cand, 'package.json')
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
+        const deps = { ...(pkg?.dependencies || {}), ...(pkg?.optionalDependencies || {}) }
+        if ('dsh-mcu-docs' in deps) {
+          return cand
+        }
+      }
+    }
+  } catch {}
+  return null
+}
+
+export function readInstalledDshPluginVersion(profileDir, packageRoot = PACKAGE_ROOT) {
+  const candidates = []
+  if (profileDir) {
+    candidates.push(path.join(profileDir, 'node_modules', 'dsh-mcu-docs', 'package.json'))
+  }
+  candidates.push(path.join(packageRoot, 'package.json'))
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) {
+        const pkg = JSON.parse(fs.readFileSync(p, 'utf8'))
+        if (typeof pkg?.version === 'string' && pkg.version.trim()) {
+          return pkg.version.trim()
+        }
+      }
+    } catch {}
+  }
+  return null
+}
+
+export function resolveDshPluginUpdater(hostCtx = null, baseEnv = process.env, packageRoot = PACKAGE_ROOT) {
+  const env = proxyEnvForPackageManager(baseEnv)
+  const profileDir = findDshProfileDir(hostCtx, packageRoot)
+
+  // Tier 1: Official DSH Desktop host-published package manager (bundled pnpm in profileContext)
+  try {
+    const profileCtx = hostCtx && typeof hostCtx.get === 'function' ? hostCtx.get('profileContext') : null
+    const pm = profileCtx && profileCtx.packageManager
+    if (profileDir && pm && typeof pm.command === 'string' && pm.command.trim() && Array.isArray(pm.args)) {
+      const pmEnv = { ...env }
+      if (pm.env && typeof pm.env === 'object') {
+        for (const [k, v] of Object.entries(pm.env)) {
+          if (typeof v === 'string') pmEnv[k] = v
+        }
+      }
+      return {
+        kind: 'host-pnpm',
+        command: pm.command.trim(),
+        buildArgs: (spec) => [...pm.args.map(String), 'add', spec],
+        cwd: profileDir,
+        env: pmEnv,
+        profileDir,
+      }
+    }
+  } catch {}
+
+  // Tier 2: Direct pnpm on PATH (or alongside node executable) inside the active DSH profile directory
+  if (profileDir) {
+    const isWin = process.platform === 'win32'
+    const pnpmBins = isWin ? ['pnpm.cmd', 'pnpm'] : ['pnpm']
+    for (const bin of pnpmBins) {
+      if (commandWorks(bin, ['--version'], env)) {
+        return {
+          kind: 'pnpm',
+          command: bin,
+          buildArgs: (spec) => ['add', spec],
+          cwd: profileDir,
+          env,
+          profileDir,
+        }
+      }
+    }
+    // Tier 3: npm fallback if profile is not pnpm-locked
+    if (!fs.existsSync(path.join(profileDir, 'pnpm-lock.yaml'))) {
+      const npmBins = isWin ? ['npm.cmd', 'npm'] : ['npm']
+      for (const bin of npmBins) {
+        if (commandWorks(bin, ['--version'], env)) {
+          return {
+            kind: 'npm',
+            command: bin,
+            buildArgs: (spec) => ['install', '--no-audit', '--no-fund', spec],
+            cwd: profileDir,
+            env,
+            profileDir,
+          }
+        }
+      }
+    }
+  }
+
+  // Tier 4: Standalone dsh CLI fallback (for CLI / web profiles where dsh is on PATH)
+  const dshBins = process.platform === 'win32' ? ['dsh.cmd', 'dsh'] : ['dsh']
+  for (const bin of dshBins) {
+    if (commandWorks(bin, ['--version'], env)) {
+      return {
+        kind: 'dsh-cli',
+        command: bin,
+        buildArgs: (spec) => ['plugin', 'add', spec],
+        cwd: profileDir || undefined,
+        env,
+        profileDir,
+      }
+    }
+  }
+
+  return null
 }
 
 /**
@@ -88,22 +250,22 @@ export function resolveBackendCommand(config = {}) {
     }
   }
 
-  // 2. Globally/venv/user installed mcu-docs-mcp binary or python module
-  if (commandWorks('mcu-docs-mcp', ['--help'], baseEnv)) {
-    return { command: 'mcu-docs-mcp', args: extraArgs, env: baseEnv, source: 'cli-binary' }
-  }
+  // 2. Installed Python module (preferred over stale global cli-binary so pip --user upgrades always take effect)
   for (const py of pyCandidates) {
     if (commandWorks(py, ['-c', 'import mcu_docs_mcp'], baseEnv)) {
       return { command: py, args: ['-m', 'mcu_docs_mcp.mcp_server', ...extraArgs], env: baseEnv, source: 'python-module' }
     }
   }
+  if (commandWorks('mcu-docs-mcp', ['--help'], baseEnv)) {
+    return { command: 'mcu-docs-mcp', args: extraArgs, env: baseEnv, source: 'cli-binary' }
+  }
 
-  // 3. Zero-install fallback via uvx
+  // 3. Zero-install fallback via uvx (PyPI package)
   if (commandWorks('uvx', ['--version'], baseEnv)) {
     const entry = lang === 'zh' ? 'mcu-docs-mcp-zh' : 'mcu-docs-mcp'
     return {
       command: 'uvx',
-      args: ['--from', 'git+https://github.com/rar-zip/mcu-docs-mcp', entry, ...extraArgs],
+      args: [entry, ...extraArgs],
       env: baseEnv,
       source: 'uvx',
     }
@@ -147,7 +309,7 @@ export function resolveInstallerCommand(config = {}) {
     if (commandWorks(py, ['-m', 'pip', '--version'], env)) {
       return {
         command: py,
-        args: ['-m', 'pip', 'install', '--user', REPO_GIT_URL],
+        args: ['-m', 'pip', 'install', '--upgrade', '--user', PYPI_PACKAGE_NAME],
         env,
         method: `${py} -m pip`,
       }
@@ -157,7 +319,7 @@ export function resolveInstallerCommand(config = {}) {
   if (commandWorks('uv', ['--version'], env)) {
     return {
       command: 'uv',
-      args: ['tool', 'install', '--upgrade', REPO_GIT_URL],
+      args: ['tool', 'install', '--upgrade', PYPI_PACKAGE_NAME],
       env,
       method: 'uv tool',
     }
@@ -172,13 +334,15 @@ export function resolveInstallerCommand(config = {}) {
  * the latest viewer_state pushed by agent tool calls or UI clicks.
  */
 export class McuMcpBridge {
-  constructor(config = {}) {
+  constructor(config = {}, hostCtx = null) {
     this.config = config
+    this.hostCtx = hostCtx
     this.proc = null
     this.initialized = false
     this.startingPromise = null
     this.nextId = 1
     this.buffer = ''
+    this.lastStderr = ''
     this.pending = new Map()
     this.viewerSeq = 0
     this.latestViewerState = null
@@ -409,24 +573,40 @@ export class McuMcpBridge {
     return this.updateCheckPromise
   }
 
-  _runSpawnStep(cmd, args, env, timeoutMs = 240_000) {
+  _runSpawnStep(cmd, args, env, timeoutMs = 240_000, cwd = undefined) {
     return new Promise((resolve) => {
       let settled = false
+      let combinedOut = ''
+      const appendOut = (chunk) => {
+        const s = String(chunk || '')
+        combinedOut = (combinedOut + s).slice(-12_000)
+        this._pushUpdateLog(s)
+      }
       const done = (ok, code, errMsg = null) => {
         if (settled) return
         settled = true
         this.updateProc = null
-        resolve({ ok, code, error: errMsg })
+        resolve({ ok, code, error: errMsg, output: combinedOut })
       }
       try {
-        const child = spawn(cmd, args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+        const spec = buildSpawnSpec(cmd, args)
+        const spawnOpts = {
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          windowsVerbatimArguments: spec.windowsVerbatimArguments,
+        }
+        if (cwd) spawnOpts.cwd = cwd
+        const child = spawn(spec.command, spec.args, spawnOpts)
         this.updateProc = child
         const timer = setTimeout(() => {
           try { child.kill() } catch {}
           done(false, -1, '命令执行超时')
         }, timeoutMs)
-        child.stdout.on('data', (c) => this._pushUpdateLog(c))
-        child.stderr.on('data', (c) => this._pushUpdateLog(c))
+        child.stdout.setEncoding('utf8')
+        child.stderr.setEncoding('utf8')
+        child.stdout.on('data', appendOut)
+        child.stderr.on('data', appendOut)
         child.on('error', (e) => {
           clearTimeout(timer)
           done(false, -1, e?.message ?? String(e))
@@ -547,24 +727,41 @@ export class McuMcpBridge {
         this.cachedViewerHtml = null
 
         let pluginUpdated = false
-        if (info.dshTgzUrl && commandWorks('dsh', ['--version'], installer.env)) {
-          this._pushUpdateLog(`2/2 正在更新 DSH 插件包 (${info.tagName || 'latest'})...`)
-          const dshRes = await this._runSpawnStep('dsh', ['plugin', 'add', info.dshTgzUrl], installer.env, 120_000)
-          if (dshRes.ok) {
-            pluginUpdated = true
-            this._pushUpdateLog('DSH 插件包已更新完成，请重载或重启 DeepSeek Harness 以启用新版界面。')
-          } else {
-            this._pushUpdateLog(`DSH 插件 CLI 更新未完成（${dshRes.error}），可在 dsh-market 点击更新或手动运行：${info.updateCommand}`)
+        if (info.hasUpdate && info.dshTgzUrl) {
+          const updater = resolveDshPluginUpdater(this.hostCtx, installer.env)
+          if (!updater) {
+            throw new Error(
+              `Python 引擎已更新，但未检测到可用的 DSH 插件包管理器（profileContext / pnpm / dsh CLI）。请在 dsh-market 中点击更新或手动执行：${info.updateCommand}`,
+            )
           }
-        } else if (info.hasUpdate && info.updateCommand) {
-          this._pushUpdateLog(`2/2 Python 引擎已最新；DSH 界面插件请在 dsh-market 点击更新或执行：${info.updateCommand}`)
+          const dshArgs = updater.buildArgs(info.dshTgzUrl)
+          this._pushUpdateLog(`2/2 正在通过 ${updater.kind} 更新 DSH 插件包 (${info.tagName || 'latest'})...`)
+          const dshRes = await this._runSpawnStep(updater.command, dshArgs, updater.env, 180_000, updater.cwd)
+          if (!dshRes.ok) {
+            const isWinLock = /EBUSY|EPERM|EACCES|resource busy|file is locked/i.test(dshRes.output || dshRes.error || '')
+            if (isWinLock) {
+              throw new Error(
+                `DSH 插件文件被当前进程占用（Windows 文件锁），无法覆盖。请完全退出 DSH 后在 profile 目录执行 pnpm add ${info.dshTgzUrl}，或直接在 dsh-market 更新。`,
+              )
+            }
+            throw new Error(`DSH 插件包更新失败（${dshRes.error || '未知错误'}），可在 dsh-market 更新或手动执行：${info.updateCommand}`)
+          }
+          // Strictly verify on disk that the new version actually landed (never report fake success!)
+          const landedVer = updater.profileDir ? readInstalledDshPluginVersion(updater.profileDir) : info.latestVersion
+          if (updater.profileDir && info.latestVersion && (!landedVer || compareSemver(landedVer, info.latestVersion) < 0)) {
+            throw new Error(
+              `包管理器退出码为 0，但磁盘插件版本仍为 v${landedVer || '未知'}（期望 v${info.latestVersion}），更新未生效。请在 dsh-market 更新。`,
+            )
+          }
+          pluginUpdated = true
+          this._pushUpdateLog(`DSH 插件包已验证更新至 v${landedVer || info.latestVersion}，重启 DeepSeek Harness 即可启用新版界面。`)
         } else {
           this._pushUpdateLog('2/2 全部组件已是最新版本！')
         }
 
         this.updateState.status = 'updated'
         this.updateState.pluginUpdated = pluginUpdated
-        this.updateState.needsRestart = pluginUpdated || Boolean(info.hasUpdate)
+        this.updateState.needsRestart = pluginUpdated
         this.updateState.finishedAt = Date.now()
       } catch (err) {
         const msg = err?.message ?? String(err)
@@ -755,34 +952,63 @@ export class McuMcpBridge {
     })
     this.proc = child
     this.buffer = ''
+    this.lastStderr = ''
     this.initialized = false
 
-    child.stdout.setEncoding('utf8')
-    child.stdout.on('data', (chunk) => this._onStdout(chunk))
-
-    child.stderr.setEncoding('utf8')
-    child.stderr.on('data', () => {
-      // Drain stderr so subprocess pipe never blocks
-    })
-
-    child.on('exit', (code) => {
-      const err = new Error(`mcu-docs-mcp 后端进程意外退出 (code=${code})`)
+    const rejectAllPending = (err) => {
       for (const [id, req] of this.pending.entries()) {
         clearTimeout(req.timer)
         if (req.abortCleanup) req.abortCleanup()
         req.reject(err)
         this.pending.delete(id)
       }
-      this.proc = null
-      this.initialized = false
+      if (this.proc === child) {
+        this.proc = null
+        this.initialized = false
+      }
+    }
+
+    child.stdin.on('error', () => {
+      // Prevent unhandled EPIPE crash if Python exits mid-write
     })
 
-    const initResp = await this._sendRaw('initialize', { protocolVersion: '2025-03-26' }, 30_000)
-    if (initResp.error) {
-      throw new Error(`mcu-docs-mcp 初始化失败: ${initResp.error.message}`)
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => this._onStdout(chunk))
+
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk) => {
+      this.lastStderr = (this.lastStderr + String(chunk || '')).slice(-2048)
+    })
+
+    child.on('error', (spawnErr) => {
+      rejectAllPending(new Error(`mcu-docs-mcp 后端启动失败: ${spawnErr?.message ?? String(spawnErr)}`))
+    })
+
+    child.on('exit', (code, sig) => {
+      const tail = this.lastStderr.trim()
+      const detail = tail ? `\n${tail.split(/\r?\n/).slice(-5).join('\n')}` : ''
+      rejectAllPending(new Error(`mcu-docs-mcp 后端进程意外退出 (code=${code ?? sig})${detail}`))
+    })
+
+    try {
+      const initResp = await this._sendRaw('initialize', { protocolVersion: '2025-03-26' }, 30_000)
+      if (initResp.error) {
+        throw new Error(`mcu-docs-mcp 初始化失败: ${initResp.error.message}`)
+      }
+      try {
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+      } catch {
+        // Ignore if exited right after init
+      }
+      this.initialized = true
+    } catch (err) {
+      try { child.kill() } catch {}
+      if (this.proc === child) {
+        this.proc = null
+        this.initialized = false
+      }
+      throw err
     }
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
-    this.initialized = true
   }
 
   _onStdout(chunk) {
@@ -839,14 +1065,21 @@ export class McuMcpBridge {
       }
 
       this.pending.set(id, { resolve, reject, timer, abortCleanup })
-      this.proc.stdin.write(line, 'utf8', (err) => {
-        if (err) {
-          clearTimeout(timer)
-          if (abortCleanup) abortCleanup()
-          this.pending.delete(id)
-          reject(err)
-        }
-      })
+      try {
+        this.proc.stdin.write(line, 'utf8', (err) => {
+          if (err) {
+            clearTimeout(timer)
+            if (abortCleanup) abortCleanup()
+            this.pending.delete(id)
+            reject(err)
+          }
+        })
+      } catch (writeErr) {
+        clearTimeout(timer)
+        if (abortCleanup) abortCleanup()
+        this.pending.delete(id)
+        reject(writeErr)
+      }
     })
   }
 

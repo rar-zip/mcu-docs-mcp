@@ -11,7 +11,7 @@
       const { useState, useEffect, useCallback, useMemo } = React
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.9.5'
+      const PLUGIN_VERSION = '0.9.6'
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 
@@ -32,7 +32,6 @@
           'btn.copyPrompt': '复制示例',
           'btn.openRight': '右侧栏打开阅读器',
           'btn.openViewer': '整页阅读器',
-          'btn.openWindow': '新窗口',
           'btn.import': '导入索引',
           'btn.rescan': '重扫工作区',
           'btn.fetchPart': '拉取官方数据',
@@ -59,7 +58,6 @@
           'btn.copyPrompt': 'Copy Prompt',
           'btn.openRight': 'Open in Right Sidebar',
           'btn.openViewer': 'Full Viewer',
-          'btn.openWindow': 'New Window',
           'btn.import': 'Import & Index',
           'btn.rescan': 'Rescan',
           'btn.fetchPart': 'Fetch Official Data',
@@ -1061,11 +1059,6 @@ body[data-ds-dark-theme] .mcud-right-pane,
                 h(VectorIcon, { name: 'compass', size: 12 }),
                 '工作台',
               ),
-              h(
-                'a',
-                { href: viewerUrl, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm', title: '在新窗口打开' },
-                h(VectorIcon, { name: 'external', size: 12 }),
-              ),
             ),
           ),
           h('iframe', {
@@ -1159,7 +1152,11 @@ body[data-ds-dark-theme] .mcud-right-pane,
           try {
             const res = await fetchJson('/dsh-mcu-docs/update-check?force=1')
             if (res && res.updateInfo) {
-              setStatus((prev) => (prev ? { ...prev, updateInfo: res.updateInfo, updateState: res.updateState || prev.updateState } : prev))
+              setStatus((prev) => ({
+                ...(prev || { ok: false, backendInstalled: false, docs: [], svds: [], pin_files: [] }),
+                updateInfo: res.updateInfo,
+                updateState: res.updateState || (prev && prev.updateState) || null,
+              }))
               if (res.updateInfo.hasUpdate) {
                 setUpdateNotice(`检测到新版本 v${res.updateInfo.latestVersion}，可点击「一键更新」直接升级。`)
               } else if (res.updateInfo.error) {
@@ -1168,6 +1165,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
                 setUpdateNotice(`当前 v${PLUGIN_VERSION} 已是最新版本。`)
                 setTimeout(() => setUpdateNotice(''), 3500)
               }
+            } else {
+              setUpdateNotice(res && res.error ? `版本检测失败：${res.error}` : '版本检测失败，请稍后重试。')
             }
           } catch (err) {
             setUpdateNotice(`检查更新失败：${String(err)}`)
@@ -1179,7 +1178,10 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const handleSelfUpdate = useCallback(async () => {
           setUpdateNotice('')
           try {
-            await fetchJson('/dsh-mcu-docs/self-update', { method: 'POST' })
+            const res = await fetchJson('/dsh-mcu-docs/self-update', { method: 'POST' })
+            if (!res || res.ok === false) {
+              setUpdateNotice(`启动更新失败：${(res && res.error) || '请稍后重试'}`)
+            }
             await loadStatus()
           } catch (err) {
             setUpdateNotice(`启动更新失败：${String(err)}`)
@@ -1188,17 +1190,42 @@ body[data-ds-dark-theme] .mcud-right-pane,
 
         const handleLoadStarter = useCallback(async () => {
           setLibBusy(true)
-          setLibMsg(null)
+          setLibMsg({ ok: true, text: '正在加载内置开箱示例手册（RM0440 / RM0090 / ES0182）...' })
           try {
             const res = await fetchJson('/dsh-mcu-docs/load-starter', { method: 'POST' })
-            if (res.ok) {
+            if (res && res.ok) {
               setLibMsg({ ok: true, text: '已加载内置开箱示例手册（RM0440 STM32G4 §26.4.18 + RM0090 中文节选 + ES0182），已同步高亮到阅读器！' })
+              setViewerReloadKey((k) => k + 1)
               await loadStatus()
-              if (openInRightSidebar()) {
-                // Right sidebar opened directly onto RM0440 highlight
+              if (!openInRightSidebar()) {
+                setTab('viewer')
               }
             } else {
-              setLibMsg({ ok: false, text: res.error || '加载示例手册失败' })
+              setLibMsg({ ok: false, text: (res && res.error) || '加载示例手册失败，请检查后端引擎是否已就绪。' })
+            }
+          } catch (err) {
+            setLibMsg({ ok: false, text: `加载示例手册失败：${String(err)}` })
+          } finally {
+            setLibBusy(false)
+          }
+        }, [loadStatus])
+
+        const handleDeleteDoc = useCallback(async (docId) => {
+          if (!docId) return
+          setLibBusy(true)
+          setLibMsg(null)
+          try {
+            const res = await fetchJson('/dsh-mcu-docs/delete-doc', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ doc_id: docId }),
+            })
+            if (res && res.ok) {
+              setLibMsg({ ok: true, text: `已从索引库移除：${docId}（不删除本地源文件）` })
+              setViewerReloadKey((k) => k + 1)
+              await loadStatus()
+            } else {
+              setLibMsg({ ok: false, text: (res && res.error) || '移除失败' })
             }
           } catch (err) {
             setLibMsg({ ok: false, text: String(err) })
@@ -1222,6 +1249,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
             if (res.ok) {
               setLibMsg({ ok: true, text: `下载并索引完成！可在上方「已索引 PDF 手册库」中直接打开。` })
               if (!urlOverride) setImportUrlInput('')
+              setViewerReloadKey((k) => k + 1)
               await loadStatus()
             } else {
               setLibMsg({ ok: false, text: res.error || res.text || '在线下载失败，请点击「官网下载」后拖入阅读器。' })
@@ -1304,6 +1332,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
             if (res.ok) {
               setLibMsg({ ok: true, text: `已导入并建立行级索引：${p}` })
               setImportPath('')
+              setViewerReloadKey((k) => k + 1)
               await loadStatus()
             } else {
               setLibMsg({ ok: false, text: res.error || res.text || '导入失败' })
@@ -1506,7 +1535,13 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       updateInfo && updateInfo.releaseUrl
                         ? h(
                             'a',
-                            { href: updateInfo.releaseUrl, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
+                            {
+                              href: updateInfo.releaseUrl,
+                              target: '_blank',
+                              rel: 'noopener noreferrer',
+                              className: 'mcud-btn sm',
+                              onClick: (e) => handleOpenExternal(e, updateInfo.releaseUrl),
+                            },
                             h(VectorIcon, { name: 'external', size: 12 }),
                             '更新日志',
                           )
@@ -1746,12 +1781,6 @@ body[data-ds-dark-theme] .mcud-right-pane,
                         h(VectorIcon, { name: 'refresh', size: 12 }),
                         '刷新',
                       ),
-                      h(
-                        'a',
-                        { href: viewerUrl, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
-                        h(VectorIcon, { name: 'external', size: 12 }),
-                        t('btn.openWindow'),
-                      ),
                     ),
                   ),
                   h('iframe', {
@@ -1847,6 +1876,18 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                   h(VectorIcon, { name: 'book', size: 12 }),
                                   '当前页打开',
                                 ),
+                                docs.length > 1
+                                  ? h(
+                                      'button',
+                                      {
+                                        type: 'button',
+                                        className: 'mcud-btn sm',
+                                        disabled: libBusy,
+                                        onClick: () => handleDeleteDoc(d.doc_id),
+                                      },
+                                      '移除',
+                                    )
+                                  : null,
                               ),
                             ),
                           ),

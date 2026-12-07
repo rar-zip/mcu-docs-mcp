@@ -58,17 +58,29 @@ const ALLOWED_RPC_TOOLS = new Set([
   'app_import_url',
 ])
 
-function isAllowedOrigin(origin) {
-  if (!origin) return true
-  if (origin === 'dsh-app://app' || origin === 'null') return true
+export function isAllowedOrigin(origin, hostHeader = '') {
+  if (origin === undefined || origin === null) return true
+  const raw = String(origin).trim()
+  if (!raw) return false
+  if (raw === 'null' || raw.startsWith('dsh-app://') || raw.startsWith('app://')) return true
   try {
-    const u = new URL(origin)
-    return (
+    const u = new URL(raw)
+    if (
       u.hostname === '127.0.0.1'
       || u.hostname === 'localhost'
       || u.hostname === '::1'
       || u.hostname === '[::1]'
-    )
+    ) {
+      return true
+    }
+    const hostStr = String(hostHeader || '').trim().toLowerCase()
+    if (hostStr) {
+      const hUrl = new URL(`http://${hostStr}`)
+      if (u.hostname.toLowerCase() === hUrl.hostname.toLowerCase()) {
+        return true
+      }
+    }
+    return false
   } catch {
     return false
   }
@@ -134,12 +146,14 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
   </style>
 </head>
 <body>
-  <iframe id="viewer-frame" src="./viewer-frame" title="${title}" allow="clipboard-write"></iframe>
+  <iframe id="viewer-frame" title="${title}" allow="clipboard-write"></iframe>
   <script>
     (function () {
       const LOCALE = ${JSON.stringify(locale)};
       const VERSION = ${JSON.stringify(version)};
+      const BASE_PATH = window.location.pathname.replace(/\/viewer\/?$/, "") || "/dsh-mcu-docs";
       const frame = document.getElementById("viewer-frame");
+      if (frame) frame.src = BASE_PATH + "/viewer-frame";
       let lastSeq = 0;
       let viewerReady = false;
 
@@ -188,7 +202,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
 
         if (msg.method === "tools/call") {
           try {
-            const resp = await fetch("./rpc", {
+            const resp = await fetch(BASE_PATH + "/rpc", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(msg),
@@ -210,7 +224,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
           let ok = false;
           if (/^https?:\/\//i.test(url)) {
             try {
-              const resp = await fetch("./open-external", {
+              const resp = await fetch(BASE_PATH + "/open-external", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ url }),
@@ -236,7 +250,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
         if (!viewerReady) return;
         try {
           const qs = forceInitial ? "?since=0" : ("?since=" + lastSeq);
-          const resp = await fetch("./poll" + qs, { cache: "no-store" });
+          const resp = await fetch(BASE_PATH + "/poll" + qs, { cache: "no-store" });
           if (!resp.ok) return;
           const data = await resp.json();
           if (data && data.viewer_state && (forceInitial || data.seq > lastSeq)) {
@@ -327,7 +341,7 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
 
         if (method !== 'GET' && method !== 'HEAD') {
           const origin = req.headers.origin
-          if (!isAllowedOrigin(origin)) {
+          if (!isAllowedOrigin(origin, req.headers.host)) {
             return sendJson(res, 403, { ok: false, error: 'Forbidden origin' })
           }
         }
@@ -427,8 +441,38 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
         // 1e. POST /dsh-mcu-docs/load-starter (load built-in RM0440 + RM0090 ZH starter pack)
         if (method === 'POST' && subPath === '/load-starter') {
           const out = await bridge.callToolRaw('app_load_starter_pack', { lang: defaultLang })
+          const sc = out.structuredContent || null
+          const starter = sc && sc.starter_result ? sc.starter_result : null
+          const seededList = starter && Array.isArray(starter.seeded) ? starter.seeded : []
+          const okCount = seededList.filter((item) => item && item.status !== 'error').length
+          const totalDocs = (starter && Number(starter.total_docs)) || (sc && Array.isArray(sc.docs) ? sc.docs.length : 0)
+          if (out.isError || (okCount === 0 && totalDocs === 0)) {
+            const firstErr = seededList.find((item) => item && item.error)?.error
+            return sendJson(res, 200, {
+              ok: false,
+              error: firstErr || out.text || '未找到内置示例手册 PDF，请先升级本地 mcu-docs-mcp Python 引擎。',
+              result: sc,
+              viewerSeq: bridge.viewerSeq,
+            })
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            result: sc,
+            viewerSeq: bridge.viewerSeq,
+          })
+        }
+
+        // 1h. POST /dsh-mcu-docs/delete-doc (remove an indexed document from SQLite index)
+        if (method === 'POST' && subPath === '/delete-doc') {
+          const body = await readJsonBody(req)
+          const docId = String(body.doc_id || '').trim()
+          if (!docId) {
+            return sendJson(res, 400, { ok: false, error: 'Missing doc_id' })
+          }
+          const out = await bridge.callToolRaw('app_delete_doc', { doc_id: docId, lang: defaultLang })
           return sendJson(res, 200, {
             ok: !out.isError,
+            error: out.isError ? out.text : undefined,
             result: out.structuredContent || null,
             viewerSeq: bridge.viewerSeq,
           })
@@ -553,15 +597,21 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
           const out = await bridge.callToolRaw('app_import_path', { path: targetPath })
           return sendJson(res, 200, {
             ok: !out.isError,
+            error: out.isError ? out.text : undefined,
             text: out.text,
             result: out.structuredContent || null,
+            viewerSeq: bridge.viewerSeq,
           })
         }
 
         // 8. POST /dsh-mcu-docs/rescan
         if (method === 'POST' && subPath === '/rescan') {
           const out = await bridge.callToolRaw('app_rescan_workspace', {})
-          return sendJson(res, 200, { ok: !out.isError, result: out.structuredContent || null })
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            error: out.isError ? out.text : undefined,
+            result: out.structuredContent || null,
+          })
         }
 
         // 9. POST /dsh-mcu-docs/fetch-part
@@ -572,7 +622,12 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
             return sendJson(res, 400, { ok: false, error: '请输入 STM32 芯片型号，例如 STM32G474RETx。' })
           }
           const out = await bridge.callToolRaw('fetch_stm32_data', { part })
-          return sendJson(res, 200, { ok: !out.isError, text: out.text, result: out.structuredContent || null })
+          return sendJson(res, 200, {
+            ok: !out.isError,
+            error: out.isError ? out.text : undefined,
+            text: out.text,
+            result: out.structuredContent || null,
+          })
         }
 
         // 10. POST /dsh-mcu-docs/quick-query
@@ -593,6 +648,7 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
           }
           return sendJson(res, 200, {
             ok: !out.isError,
+            error: out.isError ? out.text : undefined,
             text: out.text,
             result: out.structuredContent || null,
             viewerSeq: bridge.viewerSeq,

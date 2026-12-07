@@ -110,8 +110,9 @@ class ManualIndex:
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA busy_timeout = 10000;")
         self._open_docs: OrderedDict[str, pymupdf.Document] = OrderedDict()
         self._page_img_cache: OrderedDict[tuple[str, int, int], tuple[str, int, int, float, float]] = OrderedDict()
         self._page_lines_cache: OrderedDict[tuple[str, int], list[dict]] = OrderedDict()

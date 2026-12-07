@@ -698,12 +698,19 @@ async function loadStarterPack(): Promise<void> {
       arguments: { lang: currentLang },
     });
     if (seq !== pageReqSeq) return;
+    if (res.isError) {
+      const msg = res.content?.[0]?.type === "text" ? res.content[0].text : "Failed to load starter manuals";
+      throw new Error(msg);
+    }
     const sc = res.structuredContent as { viewer_state?: ViewerState; docs?: DocSummary[] } | undefined;
     statusToast = "";
     if (sc?.viewer_state) {
       applyPayload(sc);
     } else if (sc?.docs && state) {
       state.docs = sc.docs;
+      render();
+    } else {
+      statusToast = currentLang === "zh" ? "未找到内置示例手册文件，请重新安装最新版 mcu-docs-mcp。" : "No built-in starter PDFs found.";
       render();
     }
   } catch (err) {
@@ -793,10 +800,11 @@ function render(): void {
     root.innerHTML = `
       <div class="shell">
         <div class="empty-state">
-          <div>${escapeHtml(t("waiting"))}</div>
-          <div style="margin-top:12px">
+          <div>${escapeHtml(statusToast || t("waiting"))}</div>
+          <div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
             <input id="pdf-file-input" type="file" accept=".pdf,application/pdf" multiple hidden />
-            <button id="btn-choose-pdf" class="btn btn-primary">${escapeHtml(t("chooseFiles"))}</button>
+            <button id="btn-empty-starter" class="btn btn-primary">${currentLang === "zh" ? "加载开箱示例手册 (RM0440/RM0090)" : "Load Starter Manuals"}</button>
+            <button id="btn-choose-pdf" class="btn">${escapeHtml(t("chooseFiles"))}</button>
           </div>
         </div>
         <div id="drop-overlay" class="drop-overlay ${dragDepth > 0 ? "visible" : ""}">
@@ -804,6 +812,9 @@ function render(): void {
         </div>
       </div>`;
     const fileInput = document.getElementById("pdf-file-input") as HTMLInputElement | null;
+    document.getElementById("btn-empty-starter")?.addEventListener("click", () => {
+      void loadStarterPack();
+    });
     document.getElementById("btn-choose-pdf")?.addEventListener("click", () => fileInput?.click());
     fileInput?.addEventListener("change", () => {
       if (fileInput.files && fileInput.files.length > 0) {

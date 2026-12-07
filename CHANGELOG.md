@@ -2,6 +2,22 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.9.6] - 2026-12-07
+
+### DeepSeek Harness (`dsh-plugin`) Deep Audit, Real Self-Update, Starter Pack & Bootstrap Hardening
+- **Real DSH Plugin Self-Update & Zero Fake-Success (`dsh-plugin/src/mcpBridge.js`, `src/index.js`)**:
+  - Wired `hostCtx.get('profileContext')` into `McuMcpBridge` to upgrade DSH plugins natively via DSH Desktop's bundled `packageManager` (`pnpm` in-place overlay), with fallback to `pnpm` / `npm` in the active profile directory and `dsh` CLI.
+  - Added proxy environment translation (`HTTPS_PROXY` → `npm_config_https_proxy`), safe Windows `.cmd`/`.bat` `cmd.exe /d /s /c` spawning (fixing Node 24 CVE-2024-27980 `EINVAL`), mandatory **on-disk `package.json` version verification** (never fakes `'updated'` if disk files didn't change), and Windows file-lock (`EBUSY`) detection.
+  - Preferred `python -m mcu_docs_mcp.mcp_server` over potentially stale global `Scripts/` binaries so `pip install --upgrade --user` upgrades take effect immediately.
+- **Starter Pack & Workspace Bootstrap Freeze Fix (`workspace_state.py`, `pdf_index.py`, `manual_catalog.py`, `ui/src/viewer.ts`, `dsh-plugin/src/httpRoutes.js`, `client.js`)**:
+  - Replaced unpruned `Path.rglob("*")` in `WorkspaceRegistry.ensure_bootstrapped()` with bounded directory-pruning `os.walk` (eliminating multi-minute hangs/timeouts on workspaces containing `node_modules` / `.git` / `AppData`).
+  - Added SQLite `timeout=15.0` + `PRAGMA busy_timeout = 10000` in `ManualIndex` so concurrent Antigravity / DSH / VS Code sessions never silently fail starter-pack seeding due to WAL lock contention; surfaced real errors instead of swallowing exceptions.
+  - Added a direct **"Load Starter Manuals (RM0440/RM0090)"** button to the viewer empty state, bumped viewer reload key after starter/PDF imports, and added document removal (`POST /dsh-mcu-docs/delete-doc`) in the DSH Library tab.
+- **DSH UI & Bridge Hardening (`dsh-plugin/client.js`, `src/httpRoutes.js`, `src/mcpBridge.js`)**:
+  - Removed the useless **`新窗口`** button from both the full-page viewer bar and right-sidebar viewer header.
+  - Fixed trailing-slash `/dsh-mcu-docs/viewer/` 404 via dynamic `BASE_PATH`, aligned `isAllowedOrigin` with DSH Desktop proxy/same-host rules, routed update changelog links through `handleOpenExternal`, added `child.on('error')` / `stdin.on('error')` guards and rolling `stderr` crash diagnostics, and eliminated zombie Python processes on init failure.
+  - Added brutal fault-injection & stress suite (`dsh-plugin/test/dsh-stress.test.mjs`).
+
 ## [0.9.5] - 2026-12-07
 
 ### Full Automated Release Pipeline, VS Code Marketplace Polish & One-Line Onboarding
