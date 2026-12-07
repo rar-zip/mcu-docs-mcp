@@ -140,11 +140,6 @@ flowchart LR
 
 If `mcu-docs-mcp` saved you from a fried MOSFET, a stuck I2C bus, or an hour of `Ctrl+F` in a 2,000-page PDF, please give it a **Star ⭐** and share what MCU or IDE you'd like next in [Issues](https://github.com/rar-zip/mcu-docs-mcp/issues)!
 
-<p align="center">
-  <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp">
-    <img width="380" height="200" src="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp/badge" alt="mcu-docs-mcp MCP server" />
-  </a>
-</p>
 
 ## Star History
 
