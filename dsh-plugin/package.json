@@ -1,6 +1,6 @@
 {
   "name": "dsh-mcu-docs",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "MCU 芯片手册与硬件审计助手：内置左侧栏高清 PDF 行级高亮阅读器、STM32 CMSIS-SVD 寄存器与 HardFault 解析、死区/PWM/CAN/UART 硬件计算器及 CubeMX/Keil 工程审查。· STM32/MCU PDF manual viewer, SVD/HardFault decoder, timing calculators & CubeMX/Keil auditor.",
   "author": "rar-zip",
   "type": "module",

@@ -110,8 +110,8 @@ export class ManualViewerPanel {
           id,
           result: {
             protocolVersion: "2026-01-26",
-            hostInfo: { name: "mcu-docs-vscode", version: "0.4.0" },
-            hostCapabilities: { message: {} },
+            hostInfo: { name: "mcu-docs-vscode", version: "0.9.1" },
+            hostCapabilities: { message: {}, openLinks: {} },
             hostContext: {
               theme: isLight ? "light" : "dark",
               locale: this.locale,
@@ -169,6 +169,28 @@ export class ManualViewerPanel {
         void this.panel.webview.postMessage({
           type: "to-frame",
           payload: { jsonrpc: "2.0", id, result: {} },
+        });
+      }
+      return;
+    }
+
+    if (method === "ui/open-link") {
+      const params = (rpc.params as { url?: string } | undefined) ?? {};
+      const rawUrl = String(params.url || "").trim();
+      let isError = true;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          const opened = await vscode.env.openExternal(vscode.Uri.parse(rawUrl));
+          isError = !opened;
+        }
+      } catch {
+        isError = true;
+      }
+      if (id !== undefined) {
+        void this.panel.webview.postMessage({
+          type: "to-frame",
+          payload: { jsonrpc: "2.0", id, result: isError ? { isError: true } : {} },
         });
       }
       return;

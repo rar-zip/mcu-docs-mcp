@@ -26,7 +26,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// vscode-extension/src/extension.ts
+// src/extension.ts
 var extension_exports = {};
 __export(extension_exports, {
   activate: () => activate,
@@ -37,7 +37,7 @@ var fs2 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
 var vscode2 = __toESM(require("vscode"));
 
-// vscode-extension/src/mcpClient.ts
+// src/mcpClient.ts
 var import_child_process = require("child_process");
 var fs = __toESM(require("fs"));
 var path = __toESM(require("path"));
@@ -181,7 +181,7 @@ var McpStdioClient = class {
   }
 };
 
-// vscode-extension/src/viewerPanel.ts
+// src/viewerPanel.ts
 var vscode = __toESM(require("vscode"));
 var APP_URI = "ui://mcu-docs/viewer.html";
 var ManualViewerPanel = class _ManualViewerPanel {
@@ -270,8 +270,8 @@ var ManualViewerPanel = class _ManualViewerPanel {
           id,
           result: {
             protocolVersion: "2026-01-26",
-            hostInfo: { name: "mcu-docs-vscode", version: "0.4.0" },
-            hostCapabilities: { message: {} },
+            hostInfo: { name: "mcu-docs-vscode", version: "0.9.1" },
+            hostCapabilities: { message: {}, openLinks: {} },
             hostContext: {
               theme: isLight ? "light" : "dark",
               locale: this.locale
@@ -329,6 +329,27 @@ var ManualViewerPanel = class _ManualViewerPanel {
       }
       return;
     }
+    if (method === "ui/open-link") {
+      const params = rpc.params ?? {};
+      const rawUrl = String(params.url || "").trim();
+      let isError = true;
+      try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          const opened = await vscode.env.openExternal(vscode.Uri.parse(rawUrl));
+          isError = !opened;
+        }
+      } catch {
+        isError = true;
+      }
+      if (id !== void 0) {
+        void this.panel.webview.postMessage({
+          type: "to-frame",
+          payload: { jsonrpc: "2.0", id, result: isError ? { isError: true } : {} }
+        });
+      }
+      return;
+    }
     if (id !== void 0) {
       void this.panel.webview.postMessage({
         type: "to-frame",
@@ -379,7 +400,7 @@ var ManualViewerPanel = class _ManualViewerPanel {
   }
 };
 
-// vscode-extension/src/extension.ts
+// src/extension.ts
 function getWorkspaceDir() {
   return vscode2.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }

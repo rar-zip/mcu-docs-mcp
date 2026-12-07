@@ -118,6 +118,10 @@ class TargetIR:
     scatter_file: str
     unsafe_paths: list[str]
     output_name: str = ""
+    output_directory: str = ""
+    listing_path: str = ""
+    resolved_output_directory: str = ""
+    resolved_listing_path: str = ""
     optimization: str = ""
     fpu_mode: str = ""
     groups: dict[str, list[str]] = field(default_factory=dict)
@@ -152,6 +156,10 @@ class TargetIR:
             scatter_file=str(tgt.get("scatter_file", "") or ""),
             unsafe_paths=list(tgt.get("unsafe_paths", [])),
             output_name=str(tgt.get("output_name", "") or ""),
+            output_directory=str(tgt.get("output_directory", "") or ""),
+            listing_path=str(tgt.get("listing_path", "") or ""),
+            resolved_output_directory=str(tgt.get("resolved_output_directory", "") or ""),
+            resolved_listing_path=str(tgt.get("resolved_listing_path", "") or ""),
             optimization=str(tgt.get("optimization", "") or ""),
             fpu_mode=str(tgt.get("fpu_mode", "") or ""),
             groups=dict(tgt.get("groups", {})),

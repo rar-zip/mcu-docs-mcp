@@ -62,7 +62,7 @@ def _build_host_shell_html(token: str, locale: str, title: str) -> str:
             result: {{
               protocolVersion: "2026-01-26",
               hostInfo: {{ name: "mcu-docs-local-companion", version: VERSION }},
-              hostCapabilities: {{}},
+              hostCapabilities: {{ openLinks: {{}} }},
               hostContext: {{
                 theme: isDark ? "dark" : "light",
                 locale: LOCALE,
@@ -133,6 +133,23 @@ def _build_host_shell_html(token: str, locale: str, title: str) -> str:
               id: msg.id,
               error: {{ code: -32603, message: String(err) }},
             }});
+          }}
+          return;
+        }}
+
+        if (msg.method === "ui/open-link") {{
+          const url = String((msg.params && msg.params.url) || "").trim();
+          let ok = false;
+          if (/^https?:\\/\\//i.test(url)) {{
+            try {{
+              const w = window.open(url, "_blank", "noopener,noreferrer");
+              ok = Boolean(w);
+            }} catch {{
+              ok = false;
+            }}
+          }}
+          if (msg.id !== undefined) {{
+            postToFrame({{ jsonrpc: "2.0", id: msg.id, result: ok ? {{}} : {{ isError: true }} }});
           }}
           return;
         }}

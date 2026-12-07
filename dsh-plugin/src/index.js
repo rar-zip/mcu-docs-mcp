@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.9.0'
+export const PLUGIN_VERSION = '0.9.1'
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },
@@ -352,6 +352,11 @@ export function apply(ctx, config = {}) {
   // Auto-install Python reader/engine silently in background on first load if missing
   if (config.autoInstallBackend !== false && !detectBackend(config).ok) {
     void bridge.autoInstallBackend()
+  }
+
+  // Schedule non-blocking silent update check (5s delay, 6h cooldown, same-major only)
+  if (config.autoSilentUpdate !== false) {
+    bridge.scheduleSilentUpdate(PLUGIN_VERSION, { delayMs: 5000 })
   }
 
   // Optional: mount same-origin HTTP routes for the left-sidebar MCU Workbench & right-sidebar PDF Viewer

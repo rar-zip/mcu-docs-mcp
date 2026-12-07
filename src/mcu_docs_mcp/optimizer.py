@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .parsing import resolve_safe_path
+from .parsing import expand_keil_path_vars, resolve_safe_path
 from .pin_af import PinDatabase
 from .project_ir import ProjectIR, TargetIR
 from .rules_uv import _infer_stm32_memory_limits
@@ -25,13 +25,24 @@ _RE_ARMLINK_PROG = re.compile(r"Code=(\d+)\s+RO-data=(\d+)\s+RW-data=(\d+)\s+ZI-
 _FPU_STM32_PREFIXES = ("STM32F3", "STM32F4", "STM32F7", "STM32G4", "STM32H7", "STM32L4", "STM32L5", "STM32U5", "STM32WB")
 
 
-def parse_keil_map_file(project_root: Path, target: TargetIR | None) -> dict:
+def parse_keil_map_file(
+    project_root: Path,
+    target: TargetIR | None,
+    *,
+    uvprojx_file: str | Path | None = None,
+) -> dict:
     """Safely locate and parse a Keil ArmLink .map file strictly inside ``project_root``.
 
+    Discovery priority (NEW-09):
+      P1: ``target.listing_path`` and ``target.output_directory`` (exact ``{output_name}.map`` first,
+          then freshest ``*.map`` by mtime).
+      P2: ``uvprojx_dir/Listings``, ``uvprojx_dir/Objects``, and ``uvprojx_dir``.
+      P3: ``project_root/Listings``, ``project_root/Objects``, ``project_root/MDK-ARM``, and ``project_root``.
+
     Reads only the final 16 KB of the .map file (fast even on multi-megabyte maps) and validates
-    all candidate paths through ``resolve_safe_path()``.
+    all candidate paths through ``resolve_safe_path()``. Always returns ``searched_paths``.
     """
-    out_default = {
+    out_default: dict[str, Any] = {
         "map_available": False,
         "map_file": None,
         "flash_used_bytes": None,
@@ -40,6 +51,7 @@ def parse_keil_map_file(project_root: Path, target: TargetIR | None) -> dict:
         "ram_max_bytes": None,
         "flash_pct": None,
         "ram_pct": None,
+        "searched_paths": [],
     }
     if target is None:
         return out_default
@@ -49,36 +61,116 @@ def parse_keil_map_file(project_root: Path, target: TargetIR | None) -> dict:
     out_default["flash_max_bytes"] = max_flash
     out_default["ram_max_bytes"] = max_ram
 
-    # Build priority candidate list: exact OutputName.map in Listings/ or Objects/ first
-    candidates: list[str] = []
-    out_name = (target.output_name or "").strip()
-    if out_name:
-        for sub in ("Listings", "Objects", "MDK-ARM", ""):
-            rel = f"{sub}/{out_name}.map" if sub else f"{out_name}.map"
-            candidates.append(rel)
-    for sub in ("Listings", "Objects"):
-        sub_dir = root_res / sub
-        if sub_dir.is_dir():
-            try:
-                with os.scandir(sub_dir) as it:
-                    for entry in sorted(it, key=lambda e: e.name.lower()):
-                        if entry.name.lower().endswith(".map") and entry.is_file():
-                            rel = f"{sub}/{entry.name}"
-                            if rel not in candidates:
-                                candidates.append(rel)
-            except OSError:
-                continue
+    uv_dir: Path | None = None
+    if uvprojx_file:
+        try:
+            cand_uv_dir = Path(uvprojx_file).resolve().parent
+            cand_uv_dir.relative_to(root_res)
+            uv_dir = cand_uv_dir
+        except (OSError, ValueError):
+            uv_dir = None
 
-    chosen: Path | None = None
-    for rel in candidates:
-        resolved, reason = resolve_safe_path(root_res, rel, root_dir=root_res, allow_root=False)
-        if reason is None and resolved is not None and resolved.is_file():
+    # Build deduplicated ordered list of safe search directories (P1 -> P2 -> P3)
+    search_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    searched_rel: list[str] = []
+
+    def _add_search_dir(dir_path: Path | None) -> None:
+        if dir_path is None:
+            return
+        try:
+            rel = dir_path.relative_to(root_res).as_posix()
+        except ValueError:
+            return
+        res_dir, reason = resolve_safe_path(root_res, rel or ".", root_dir=root_res, allow_root=True)
+        if reason is not None or res_dir is None:
+            return
+        if res_dir in seen_dirs:
+            return
+        seen_dirs.add(res_dir)
+        search_dirs.append(res_dir)
+        searched_rel.append(rel if rel else ".")
+
+    def _add_raw_keil_dir(raw_dir: str, resolved_hint: str) -> None:
+        if resolved_hint:
             try:
-                if 0 < resolved.stat().st_size <= _MAX_MAP_FILE_BYTES:
-                    chosen = resolved
-                    break
+                _add_search_dir(Path(resolved_hint).resolve())
+                return
             except OSError:
+                pass
+        if not raw_dir:
+            return
+        exp_dir, unres = expand_keil_path_vars(raw_dir, target_name=target.name)
+        if unres:
+            return
+        base = uv_dir or root_res
+        res_dir, reason = resolve_safe_path(base, exp_dir, root_dir=root_res, allow_root=True)
+        if reason is None and res_dir is not None:
+            _add_search_dir(res_dir)
+
+    # P1: Keil TargetCommonOption <ListingPath> and <OutputDirectory>
+    _add_raw_keil_dir(target.listing_path, target.resolved_listing_path)
+    _add_raw_keil_dir(target.output_directory, target.resolved_output_directory)
+
+    # P2: .uvprojx sibling Listings/, Objects/, and uv_dir itself
+    if uv_dir is not None:
+        _add_search_dir(uv_dir / "Listings")
+        _add_search_dir(uv_dir / "Objects")
+        _add_search_dir(uv_dir)
+
+    # P3: project_root Listings/, Objects/, MDK-ARM/, and project_root itself
+    _add_search_dir(root_res / "Listings")
+    _add_search_dir(root_res / "Objects")
+    _add_search_dir(root_res / "MDK-ARM")
+    _add_search_dir(root_res)
+
+    out_default["searched_paths"] = searched_rel
+
+    out_name = (target.output_name or "").strip()
+    chosen: Path | None = None
+
+    for sdir in search_dirs:
+        if not sdir.is_dir():
+            continue
+        # Exact {OutputName}.map inside this priority directory wins first
+        if out_name:
+            try:
+                rel_exact = (sdir / f"{out_name}.map").relative_to(root_res).as_posix()
+                resolved, reason = resolve_safe_path(root_res, rel_exact, root_dir=root_res, allow_root=False)
+                if reason is None and resolved is not None and resolved.is_file():
+                    if 0 < resolved.stat().st_size <= _MAX_MAP_FILE_BYTES:
+                        chosen = resolved
+                        break
+            except (OSError, ValueError):
+                pass
+        # Otherwise pick the freshest (newest mtime) *.map inside this directory
+        map_entries: list[tuple[float, str, Path]] = []
+        try:
+            with os.scandir(sdir) as it:
+                for entry in it:
+                    if not entry.name.lower().endswith(".map") or not entry.is_file():
+                        continue
+                    try:
+                        st = entry.stat()
+                    except OSError:
+                        continue
+                    if not (0 < st.st_size <= _MAX_MAP_FILE_BYTES):
+                        continue
+                    map_entries.append((st.st_mtime, entry.name.lower(), Path(entry.path)))
+        except OSError:
+            continue
+        map_entries.sort(key=lambda item: (-item[0], item[1]))
+        for _mtime, _lname, cand_path in map_entries:
+            try:
+                rel_cand = cand_path.relative_to(root_res).as_posix()
+            except ValueError:
                 continue
+            resolved, reason = resolve_safe_path(root_res, rel_cand, root_dir=root_res, allow_root=False)
+            if reason is None and resolved is not None and resolved.is_file():
+                chosen = resolved
+                break
+        if chosen is not None:
+            break
 
     if chosen is None:
         return out_default
@@ -132,6 +224,7 @@ def parse_keil_map_file(project_root: Path, target: TargetIR | None) -> dict:
         "ram_max_bytes": max_ram,
         "flash_pct": flash_pct,
         "ram_pct": ram_pct,
+        "searched_paths": searched_rel,
     }
 
 
@@ -164,16 +257,36 @@ def run_optimization_diagnostics(
     primary_target = ir.targets[0] if ir.targets else None
 
     # Optional read-only .map parsing
-    memory_usage = parse_keil_map_file(ir.project_root, primary_target) if include_map else {
-        "map_available": False,
-        "map_file": None,
-        "flash_used_bytes": None,
-        "ram_used_bytes": None,
-        "flash_max_bytes": _infer_stm32_memory_limits(primary_target.device)[0] if primary_target else None,
-        "ram_max_bytes": _infer_stm32_memory_limits(primary_target.device)[1] if primary_target else None,
-        "flash_pct": None,
-        "ram_pct": None,
-    }
+    memory_usage = (
+        parse_keil_map_file(ir.project_root, primary_target, uvprojx_file=ir.uvprojx_file)
+        if include_map
+        else {
+            "map_available": False,
+            "map_file": None,
+            "flash_used_bytes": None,
+            "ram_used_bytes": None,
+            "flash_max_bytes": _infer_stm32_memory_limits(primary_target.device)[0] if primary_target else None,
+            "ram_max_bytes": _infer_stm32_memory_limits(primary_target.device)[1] if primary_target else None,
+            "flash_pct": None,
+            "ram_pct": None,
+            "searched_paths": [],
+        }
+    )
+    if include_map and primary_target is not None and not memory_usage.get("map_available"):
+        searched = memory_usage.get("searched_paths", [])
+        ir.diagnostics.append(
+            {
+                "code": "MAP_NOT_FOUND",
+                "severity": "INFO",
+                "target": primary_target.name,
+                "searched": searched,
+                "message": (
+                    f"未在已查目录找到 Keil .map 文件（{', '.join(searched) or '.'}）；请先在 Keil 中编译一次以解锁精确 Flash/RAM 占用评估。"
+                    if zh
+                    else f"No Keil .map file found in searched directories ({', '.join(searched) or '.'}); build once in Keil to unlock exact Flash/RAM usage analysis."
+                ),
+            }
+        )
 
     # 1. OPT_COMPILER_LEVEL_O0
     for tgt in ir.targets:

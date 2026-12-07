@@ -1,7 +1,47 @@
+import { spawn } from 'node:child_process'
 import { detectBackend, INSTALL_BACKEND_CMD } from './mcpBridge.js'
 
 const ROUTE_PREFIX = '/dsh-mcu-docs'
 const MAX_BODY_BYTES = 25 * 1024 * 1024
+
+export function isValidHttpUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim())
+    return u.protocol === 'http:' || u.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function openExternalBrowser(rawUrl) {
+  if (!isValidHttpUrl(rawUrl)) return false
+  const url = String(rawUrl).trim()
+  try {
+    let cmd
+    let args
+    if (process.platform === 'win32') {
+      cmd = 'rundll32'
+      args = ['url.dll,FileProtocolHandler', url]
+    } else if (process.platform === 'darwin') {
+      cmd = 'open'
+      args = [url]
+    } else {
+      cmd = 'xdg-open'
+      args = [url]
+    }
+    const child = spawn(cmd, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      shell: false,
+    })
+    child.on('error', () => {})
+    child.unref()
+    return true
+  } catch {
+    return false
+  }
+}
 
 const ALLOWED_RPC_TOOLS = new Set([
   'app_list_docs',
@@ -130,7 +170,7 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
             result: {
               protocolVersion: "2026-01-26",
               hostInfo: { name: "dsh-mcu-docs", version: VERSION },
-              hostCapabilities: {},
+              hostCapabilities: { openLinks: {} },
               hostContext: {
                 theme: detectTheme(),
                 locale: LOCALE,
@@ -161,6 +201,28 @@ function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
               id: msg.id,
               error: { code: -32603, message: String(err) },
             });
+          }
+          return;
+        }
+
+        if (msg.method === "ui/open-link") {
+          const url = String((msg.params && msg.params.url) || "").trim();
+          let ok = false;
+          if (/^https?:\/\//i.test(url)) {
+            try {
+              const resp = await fetch("./open-external", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url }),
+              });
+              const data = await resp.json();
+              ok = Boolean(data && data.ok);
+            } catch {
+              ok = false;
+            }
+          }
+          if (msg.id !== undefined) {
+            postToFrame({ jsonrpc: "2.0", id: msg.id, result: ok ? {} : { isError: true } });
           }
           return;
         }
@@ -391,6 +453,17 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
             result: out.structuredContent || null,
             viewerSeq: bridge.viewerSeq,
           })
+        }
+
+        // 1g. POST /dsh-mcu-docs/open-external (open verified http/https URL in OS browser)
+        if (method === 'POST' && subPath === '/open-external') {
+          const body = await readJsonBody(req)
+          const targetUrl = String(body.url || '').trim()
+          if (!isValidHttpUrl(targetUrl)) {
+            return sendJson(res, 400, { ok: false, error: '仅允许打开 http:// 或 https:// 外部链接。' })
+          }
+          const opened = openExternalBrowser(targetUrl)
+          return sendJson(res, 200, { ok: opened })
         }
 
         // 1b. POST /dsh-mcu-docs/install-backend (trigger/retry background Python engine auto-install)

@@ -927,11 +927,11 @@ function render(): void {
             <input id="import-url-input" type="url" placeholder="${currentLang === "zh" ? "粘贴官方 PDF 直链一键在线导入（如 ESP32 / RP2040 / W25Q128）" : "Paste direct PDF URL to download & index (e.g. ESP32 / RP2040)"}" />
             <button type="submit" class="btn">${currentLang === "zh" ? "URL 导入" : "Import URL"}</button>
           </form>
-          <a class="btn" href="https://www.stmcu.com.cn/Search?keyword=RM0090" target="_blank" rel="noopener noreferrer">ST 中文</a>
-          <a class="btn" href="https://so.szlcsc.com/" target="_blank" rel="noopener noreferrer">立创查手册</a>
-          <a class="btn" href="https://documentation.espressif.com/zh/documentList?eol=false" target="_blank" rel="noopener noreferrer">ESP32</a>
-          <a class="btn" href="https://www.gigadevice.com.cn/technical-resource/mcu-resource-center" target="_blank" rel="noopener noreferrer">GD32</a>
-          <a class="btn" href="https://www.wch.cn/downloads/category/67.html" target="_blank" rel="noopener noreferrer">CH32V</a>
+          <button type="button" class="btn" data-ext-url="https://www.stmcu.com.cn/Designresource/design_resource_detail">ST 中文</button>
+          <button type="button" class="btn" data-ext-url="https://so.szlcsc.com/">立创查手册</button>
+          <button type="button" class="btn" data-ext-url="https://documentation.espressif.com/zh/documentList?eol=false">ESP32</button>
+          <button type="button" class="btn" data-ext-url="https://www.gigadevice.com.cn/technical-resource/mcu-resource-center">GD32</button>
+          <button type="button" class="btn" data-ext-url="https://www.wch.cn/downloads/category/67.html">CH32V</button>
         </div>
         <div class="library-strip">
           <span class="library-label">${escapeHtml(t("libraryHdr"))} (${docs.length}):</span>
@@ -983,12 +983,6 @@ function render(): void {
         <button id="btn-next" class="btn" ${state.page >= state.page_count ? "disabled" : ""} title="→">&rsaquo;</button>
         <button id="btn-ruler" class="btn ${showRuler ? "btn-active" : ""}">${escapeHtml(t("ruler"))}</button>
         <button id="btn-box" class="btn ${boxMode ? "btn-active" : ""}" title="${escapeHtml(t("regionHint"))}">${escapeHtml(t("region"))}</button>
-        <div class="zoom-group" title="${escapeHtml(t("zoomTip"))}">
-          <button id="btn-zoom-out" class="btn btn-icon">&minus;</button>
-          <button id="btn-zoom" class="btn btn-zoom-val">${zoomPct}%</button>
-          <button id="btn-zoom-in" class="btn btn-icon">+</button>
-          <button id="btn-zoom-fit" class="btn">${escapeHtml(t("fit"))}</button>
-        </div>
         <button id="btn-lang" class="btn" title="Switch Chinese / English">${escapeHtml(t("langToggle"))}</button>
       </div>
 
@@ -1000,16 +994,24 @@ function render(): void {
       ${importDrawerHtml}
 
       <div class="workspace">
-        <div id="viewport" class="viewport">
-          <div id="page-card" class="page-card" style="width:${pageWidthPx}px;height:${pageHeightPx}px;">
-            <img id="page-img" src="${state.image_data_url}" alt="${escapeHtml(state.doc_id)} Page ${state.page}" draggable="false" />
-            <svg id="overlay-svg" class="overlay-svg ${boxMode ? "box-mode" : ""}" viewBox="0 0 1000 ${(1000 * aspectRatio).toFixed(2)}" preserveAspectRatio="none">
-              ${svgRects}
-              ${selRect}
-              ${regionRect}
-              ${boxMode ? "" : lineBands}
-              <rect id="draft-region" class="region-rect-draft" x="0" y="0" width="0" height="0" rx="2" style="display:none" />
-            </svg>
+        <div class="viewport-stage">
+          <div id="viewport" class="viewport">
+            <div id="page-card" class="page-card" style="width:${pageWidthPx}px;height:${pageHeightPx}px;">
+              <img id="page-img" src="${state.image_data_url}" alt="${escapeHtml(state.doc_id)} Page ${state.page}" draggable="false" />
+              <svg id="overlay-svg" class="overlay-svg ${boxMode ? "box-mode" : ""}" viewBox="0 0 1000 ${(1000 * aspectRatio).toFixed(2)}" preserveAspectRatio="none">
+                ${svgRects}
+                ${selRect}
+                ${regionRect}
+                ${boxMode ? "" : lineBands}
+                <rect id="draft-region" class="region-rect-draft" x="0" y="0" width="0" height="0" rx="2" style="display:none" />
+              </svg>
+            </div>
+          </div>
+          <div class="zoom-fab" title="${escapeHtml(t("zoomTip"))}">
+            <button id="btn-zoom-out" class="btn btn-icon">&minus;</button>
+            <button id="btn-zoom" class="btn btn-zoom-val">${zoomPct}%</button>
+            <button id="btn-zoom-in" class="btn btn-icon">+</button>
+            <button id="btn-zoom-fit" class="btn">${escapeHtml(t("fit"))}</button>
           </div>
         </div>
 
@@ -1129,6 +1131,13 @@ function render(): void {
     if (inp && inp.value.trim()) {
       void importPdfUrl(inp.value);
     }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-ext-url]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const url = btn.dataset.extUrl || "";
+      if (url) void openExternalUrl(url);
+    });
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-open-doc]").forEach((btn) => {
@@ -1471,6 +1480,44 @@ window.addEventListener("keydown", (e) => {
     void loadPage(state.doc_id, state.page + 1, []);
   }
 });
+
+async function openExternalUrl(rawUrl: string): Promise<void> {
+  const url = String(rawUrl || "").trim();
+  if (!/^https?:\/\//i.test(url)) return;
+
+  try {
+    const res = await Promise.race([
+      app.openLink({ url }),
+      new Promise<{ isError: boolean }>((resolve) =>
+        window.setTimeout(() => resolve({ isError: true }), 2500)
+      ),
+    ]);
+    if (!res || !res.isError) {
+      return;
+    }
+  } catch {
+    // Fallback below if host does not implement ui/open-link
+  }
+
+  try {
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    if (win) return;
+  } catch {
+    // Blocked by sandboxed iframe
+  }
+
+  const copied = await copyTextReliable(url);
+  setTransientToast(
+    currentLang === "zh"
+      ? copied
+        ? `宿主禁止直接跳转，已复制链接到剪贴板：${url}`
+        : `宿主禁止直接跳转，请手动访问：${url}`
+      : copied
+        ? `Host blocked direct navigation; link copied to clipboard: ${url}`
+        : `Host blocked direct navigation; open manually: ${url}`,
+    5000
+  );
+}
 
 app.ontoolinput = ({ arguments: args }) => {
   const q = args && typeof args === "object" ? String((args as Record<string, unknown>).query ?? "") : "";

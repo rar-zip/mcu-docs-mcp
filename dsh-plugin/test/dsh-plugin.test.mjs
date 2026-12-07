@@ -5,7 +5,8 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { apply, compileParameters } from '../src/index.js'
-import { compareSemver, McuMcpBridge, parseTagFromReleaseUrl } from '../src/mcpBridge.js'
+import { compareSemver, isSameMajorUpdate, McuMcpBridge, parseTagFromReleaseUrl } from '../src/mcpBridge.js'
+import { isValidHttpUrl } from '../src/httpRoutes.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
@@ -414,6 +415,59 @@ try {
     }
     const r4 = await updateBridge.checkForUpdates('0.9.0', { force: true })
     assert.ok(r4.error && r4.error.includes('403'))
+
+    // 8. Silent update guards + URL scheme validation
+    assert.equal(isSameMajorUpdate('0.9.0', '0.9.1'), true)
+    assert.equal(isSameMajorUpdate('0.9.0', '0.9.5'), true)
+    assert.equal(isSameMajorUpdate('0.9.0', '1.0.0'), false, 'must NOT silently cross major version boundary')
+    assert.equal(isSameMajorUpdate('0.9.1', '0.9.1'), false)
+    assert.equal(isValidHttpUrl('https://www.stmcu.com.cn/Designresource/design_resource_detail'), true)
+    assert.equal(isValidHttpUrl('http://localhost:8080/test'), true)
+    assert.equal(isValidHttpUrl('javascript:alert(1)'), false)
+    assert.equal(isValidHttpUrl('file:///C:/Windows/win.ini'), false)
+
+    // Disabled config must skip silent update
+    const disabledBridge = new McuMcpBridge({ autoSilentUpdate: false })
+    assert.equal(disabledBridge.scheduleSilentUpdate('0.9.0', { delayMs: 10 }), false)
+    const skipDisabled = await disabledBridge.maybeRunSilentUpdate('0.9.0')
+    assert.equal(skipDisabled.triggered, false)
+    assert.equal(skipDisabled.reason, 'disabled')
+    disabledBridge.dispose()
+
+    // Major bump must NOT trigger silent update
+    const majorBridge = new McuMcpBridge({ autoSilentUpdate: true })
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('releases/latest')) {
+        return { ok: false, status: 302, url: '', headers: new Headers({ location: 'https://github.com/rar-zip/mcu-docs-mcp/releases/tag/v1.0.0' }) }
+      }
+      throw new Error('unexpected')
+    }
+    const skipMajor = await majorBridge.maybeRunSilentUpdate('0.9.0')
+    assert.equal(skipMajor.triggered, false)
+    assert.equal(skipMajor.reason, 'no-same-major-update')
+    majorBridge.dispose()
+
+    // Same-major update triggers runSelfUpdate({ silent: true }) without popping error on failure
+    const silentBridge = new McuMcpBridge({ autoSilentUpdate: true })
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('releases/latest')) {
+        return { ok: false, status: 302, url: '', headers: new Headers({ location: 'https://github.com/rar-zip/mcu-docs-mcp/releases/tag/v0.9.2' }) }
+      }
+      throw new Error('unexpected')
+    }
+    let spawnedCalls = []
+    silentBridge._runSpawnStep = async (cmd, args) => {
+      spawnedCalls.push({ cmd, args })
+      return { ok: false, code: 1, error: 'offline' }
+    }
+    const silentFailRes = await silentBridge.maybeRunSilentUpdate('0.9.0')
+    assert.equal(silentFailRes.triggered, true)
+    assert.equal(silentBridge.getUpdateStatus().status, 'idle', 'silent offline failure must stay idle, not failed')
+    assert.equal(silentBridge.getUpdateStatus().error, null)
+    assert.equal(spawnedCalls.length, 2, 'must try PyPI first then fall back to GitHub git URL')
+    assert.ok(spawnedCalls[0].args.includes('mcu-docs-mcp'))
+    assert.ok(spawnedCalls[1].args.some((a) => a.includes('github.com')))
+    silentBridge.dispose()
   } finally {
     globalThis.fetch = origFetch
     updateBridge.dispose()

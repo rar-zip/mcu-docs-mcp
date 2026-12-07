@@ -4,8 +4,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+export const PYPI_PACKAGE_NAME = 'mcu-docs-mcp'
 export const REPO_GIT_URL = 'git+https://github.com/rar-zip/mcu-docs-mcp.git'
-export const INSTALL_BACKEND_CMD = `pip install ${REPO_GIT_URL}`
+export const INSTALL_BACKEND_CMD = `pip install -U ${PYPI_PACKAGE_NAME}`
 const GITHUB_LATEST_RELEASE_WEB = 'https://github.com/rar-zip/mcu-docs-mcp/releases/latest'
 const GITHUB_RAW_PACKAGE_JSON = 'https://raw.githubusercontent.com/rar-zip/mcu-docs-mcp/main/dsh-plugin/package.json'
 const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest'
@@ -26,6 +27,14 @@ export function compareSemver(a, b) {
     if (va !== vb) return va > vb ? 1 : -1
   }
   return 0
+}
+
+export function isSameMajorUpdate(currentVersion, latestVersion) {
+  if (!currentVersion || !latestVersion) return false
+  if (compareSemver(latestVersion, currentVersion) <= 0) return false
+  const curMajor = parseInt(String(currentVersion).replace(/^v/i, '').split('.')[0], 10)
+  const latMajor = parseInt(String(latestVersion).replace(/^v/i, '').split('.')[0], 10)
+  return Number.isFinite(curMajor) && Number.isFinite(latMajor) && curMajor === latMajor
 }
 
 function commandWorks(cmd, args, env) {
@@ -189,10 +198,13 @@ export class McuMcpBridge {
 
     this.updateCache = null
     this.updateCheckPromise = null
+    this.silentUpdateTimer = null
     this.updateProc = null
     this.updatePromise = null
     this.updateState = {
       status: 'idle', // 'idle' | 'updating' | 'updated' | 'failed'
+      silent: false,
+      targetVersion: null,
       startedAt: null,
       finishedAt: null,
       error: null,
@@ -205,6 +217,8 @@ export class McuMcpBridge {
   getUpdateStatus() {
     return {
       status: this.updateState.status,
+      silent: Boolean(this.updateState.silent),
+      targetVersion: this.updateState.targetVersion,
       startedAt: this.updateState.startedAt,
       finishedAt: this.updateState.finishedAt,
       error: this.updateState.error,
@@ -428,28 +442,75 @@ export class McuMcpBridge {
   }
 
   /**
-   * Idempotent background 1-click updater: upgrades Python mcu-docs-mcp engine +
-   * restarts local stdio child + upgrades DSH plugin tarball via `dsh plugin add` if CLI available.
+   * Non-blocking background silent updater (enabled by default; disable via config.autoSilentUpdate = false).
+   * Delays check by `delayMs` (default 5s), reuses the 6h zero-rate-limit update cache, and silently
+   * upgrades same-major patch/minor releases while the bridge is idle. Offline/network errors never pop alerts.
    */
-  runSelfUpdate(currentPluginVersion) {
+  scheduleSilentUpdate(currentPluginVersion, { delayMs = 5000 } = {}) {
+    if (this.config.autoSilentUpdate === false) return false
+    if (this.silentUpdateTimer) {
+      clearTimeout(this.silentUpdateTimer)
+      this.silentUpdateTimer = null
+    }
+    const timer = setTimeout(() => {
+      this.silentUpdateTimer = null
+      void this.maybeRunSilentUpdate(currentPluginVersion)
+    }, Math.max(0, Number(delayMs) || 0))
+    if (typeof timer.unref === 'function') timer.unref()
+    this.silentUpdateTimer = timer
+    return true
+  }
+
+  async maybeRunSilentUpdate(currentPluginVersion) {
+    if (this.config.autoSilentUpdate === false) {
+      return { triggered: false, reason: 'disabled' }
+    }
+    if (this.updatePromise || this.installState.status === 'installing' || this.pending.size > 0) {
+      return { triggered: false, reason: 'busy' }
+    }
+    try {
+      const info = await this.checkForUpdates(currentPluginVersion, { force: false })
+      if (info.error || !info.hasUpdate || !isSameMajorUpdate(currentPluginVersion, info.latestVersion)) {
+        return { triggered: false, reason: info.error ? 'check-error' : 'no-same-major-update', info }
+      }
+      if (this.pending.size > 0 || this.updatePromise) {
+        return { triggered: false, reason: 'busy' }
+      }
+      const st = await this.runSelfUpdate(currentPluginVersion, { silent: true })
+      return { triggered: true, status: st }
+    } catch {
+      return { triggered: false, reason: 'exception' }
+    }
+  }
+
+  /**
+   * Idempotent background 1-click / silent updater: upgrades Python mcu-docs-mcp engine
+   * (PyPI fast path with automatic GitHub git fallback) + restarts local stdio child +
+   * upgrades DSH plugin tarball via `dsh plugin add` if CLI available.
+   */
+  runSelfUpdate(currentPluginVersion, { silent = false } = {}) {
     if (this.updatePromise) {
       return this.updatePromise
     }
 
+    const isSilent = Boolean(silent)
     this.updateState = {
       status: 'updating',
+      silent: isSilent,
+      targetVersion: null,
       startedAt: Date.now(),
       finishedAt: null,
       error: null,
       pluginUpdated: false,
       needsRestart: false,
-      logs: ['正在检查最新版本信息...'],
+      logs: [isSilent ? '后台静默检查更新中...' : '正在检查最新版本信息...'],
     }
 
     this.updatePromise = (async () => {
       try {
-        const info = await this.checkForUpdates(currentPluginVersion, { force: true })
+        const info = await this.checkForUpdates(currentPluginVersion, { force: !isSilent })
         if (info.latestVersion) {
+          this.updateState.targetVersion = info.latestVersion
           this._pushUpdateLog(`当前插件版本 v${currentPluginVersion}，最新线上版本 v${info.latestVersion}`)
         }
 
@@ -458,12 +519,20 @@ export class McuMcpBridge {
           throw new Error('未检测到本机 Python (pip) 或 uv，无法自动升级 Python 引擎。')
         }
 
-        const upArgs = installer.method.includes('pip')
+        const isPip = installer.method.includes('pip')
+        const pypiArgs = isPip
+          ? ['-m', 'pip', 'install', '--upgrade', '--user', PYPI_PACKAGE_NAME]
+          : ['tool', 'install', '--upgrade', '--force', PYPI_PACKAGE_NAME]
+        const gitArgs = isPip
           ? ['-m', 'pip', 'install', '--upgrade', '--user', REPO_GIT_URL]
           : ['tool', 'install', '--upgrade', '--force', REPO_GIT_URL]
 
         this._pushUpdateLog(`1/2 正在升级本地 Python 硬件引擎 (${installer.method})...`)
-        const pyRes = await this._runSpawnStep(installer.command, upArgs, installer.env, 300_000)
+        let pyRes = await this._runSpawnStep(installer.command, pypiArgs, installer.env, 180_000)
+        if (!pyRes.ok) {
+          this._pushUpdateLog('PyPI 暂未命中或不可达，自动回退 GitHub 源升级...')
+          pyRes = await this._runSpawnStep(installer.command, gitArgs, installer.env, 300_000)
+        }
         if (!pyRes.ok) {
           throw new Error(`Python 引擎升级失败：${pyRes.error || '请检查网络连接'}`)
         }
@@ -498,10 +567,17 @@ export class McuMcpBridge {
         this.updateState.needsRestart = pluginUpdated || Boolean(info.hasUpdate)
         this.updateState.finishedAt = Date.now()
       } catch (err) {
-        this.updateState.status = 'failed'
-        this.updateState.error = err?.message ?? String(err)
+        const msg = err?.message ?? String(err)
+        this._pushUpdateLog(`升级失败：${msg}`)
+        if (isSilent) {
+          // Silent background update failures must never pop intrusive error banners when offline
+          this.updateState.status = 'idle'
+          this.updateState.error = null
+        } else {
+          this.updateState.status = 'failed'
+          this.updateState.error = msg
+        }
         this.updateState.finishedAt = Date.now()
-        this._pushUpdateLog(`升级失败：${this.updateState.error}`)
       } finally {
         this.updatePromise = null
       }
@@ -826,6 +902,10 @@ export class McuMcpBridge {
   }
 
   dispose() {
+    if (this.silentUpdateTimer) {
+      clearTimeout(this.silentUpdateTimer)
+      this.silentUpdateTimer = null
+    }
     for (const [id, req] of this.pending.entries()) {
       clearTimeout(req.timer)
       if (req.abortCleanup) req.abortCleanup()

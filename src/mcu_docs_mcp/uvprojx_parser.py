@@ -196,6 +196,47 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
         unresolved_var_paths: list[dict] = []
 
         scatter_raw = _find_text(lads, "ScatterFile").replace("\\", "/")
+        output_dir_raw = _find_text(t_comm, "OutputDirectory").replace("\\", "/")
+        listing_path_raw = _find_text(t_comm, "ListingPath").replace("\\", "/")
+        resolved_output_dir = ""
+        resolved_listing_path = ""
+        for kind_name, raw_dir in (("output_directory", output_dir_raw), ("listing_path", listing_path_raw)):
+            if not raw_dir:
+                continue
+            exp_dir, unres_dir = expand_keil_path_vars(raw_dir, target_name=target_name)
+            if unres_dir:
+                sec_reason = check_unresolved_var_path_security(exp_dir)
+                if sec_reason is not None:
+                    target_unsafe.append(raw_dir)
+                    all_unsafe_paths.append(raw_dir)
+                    all_unsafe_details.append(
+                        {"target": target_name, "kind": kind_name, "path": raw_dir, "reason": sec_reason.value}
+                    )
+                else:
+                    unresolved_var_paths.append(
+                        {"kind": kind_name, "raw_path": raw_dir, "tokens": unres_dir}
+                    )
+                continue
+            res_dir, dir_reason = resolve_safe_path(
+                proj_dir,
+                exp_dir,
+                root_dir=boundary_root,
+                allow_root=True,
+                _pre_resolved_roots=True,
+                _verified_dirs=verified_dirs,
+            )
+            if dir_reason is not None:
+                target_unsafe.append(raw_dir)
+                all_unsafe_paths.append(raw_dir)
+                all_unsafe_details.append(
+                    {"target": target_name, "kind": kind_name, "path": raw_dir, "reason": dir_reason.value}
+                )
+            elif res_dir is not None:
+                if kind_name == "output_directory":
+                    resolved_output_dir = str(res_dir)
+                else:
+                    resolved_listing_path = str(res_dir)
+
         if scatter_raw:
             exp_scatter, unres_scatter = expand_keil_path_vars(scatter_raw, target_name=target_name)
             if unres_scatter:
@@ -318,6 +359,10 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
                 "device": _find_text(t_comm, "Device"),
                 "vendor": _find_text(t_comm, "Vendor"),
                 "output_name": _find_text(t_comm, "OutputName"),
+                "output_directory": output_dir_raw,
+                "listing_path": listing_path_raw,
+                "resolved_output_directory": resolved_output_dir,
+                "resolved_listing_path": resolved_listing_path,
                 "optimization": _find_text(cads, "Optim"),
                 "defines": sorted(defines),
                 "include_paths": include_paths,

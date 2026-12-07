@@ -11,7 +11,7 @@
       const { useState, useEffect, useCallback, useMemo } = React
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.9.0'
+      const PLUGIN_VERSION = '0.9.1'
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 
@@ -1240,6 +1240,26 @@ body[data-ds-dark-theme] .mcud-right-pane,
           setTimeout(() => setCopiedKey((cur) => (cur === key ? '' : cur)), 1800)
         }, [])
 
+        const handleOpenExternal = useCallback(async (e, rawUrl) => {
+          if (e && typeof e.preventDefault === 'function') e.preventDefault()
+          const url = String(rawUrl || '').trim()
+          if (!/^https?:\/\//i.test(url)) return
+          try {
+            const res = await fetchJson('/dsh-mcu-docs/open-external', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url }),
+            })
+            if (res && res.ok) return
+          } catch {}
+          try {
+            const win = window.open(url, '_blank', 'noopener,noreferrer')
+            if (win) return
+          } catch {}
+          await copyText(url)
+          setLibMsg({ ok: true, text: `宿主禁止直接跳转，已复制链接到剪贴板：${url}` })
+        }, [])
+
         const handleAutoInstall = useCallback(async () => {
           try {
             await fetchJson('/dsh-mcu-docs/install-backend', { method: 'POST' })
@@ -1379,6 +1399,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const installLogs = (status && status.installState && Array.isArray(status.installState.logs)) ? status.installState.logs : []
         const updateInfo = (status && status.updateInfo) || null
         const updateState = (status && status.updateState) || null
+        const isSilentUpdating = isUpdating && Boolean(updateState && updateState.silent)
+        const isSilentUpdated = Boolean(updateState && updateState.status === 'updated' && updateState.silent)
         const updateLogs = (updateState && Array.isArray(updateState.logs)) ? updateState.logs : []
         const hasNewVersion = Boolean(updateInfo && updateInfo.hasUpdate)
         const hasRightSidebar = Boolean(services.sidebarRight)
@@ -1451,7 +1473,15 @@ body[data-ds-dark-theme] .mcud-right-pane,
               ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, updateNotice)
               : null,
 
-            (hasNewVersion || isUpdating || (updateState && (updateState.status === 'updated' || updateState.status === 'failed')))
+            isSilentUpdated
+              ? h(
+                  'div',
+                  { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } },
+                  `已后台静默更新至 v${updateState.targetVersion || (updateInfo && updateInfo.latestVersion) || PLUGIN_VERSION}，重启 DeepSeek Harness 后生效。`,
+                )
+              : null,
+
+            ((hasNewVersion && !isSilentUpdated && !isSilentUpdating) || (isUpdating && !isSilentUpdating) || (updateState && ((updateState.status === 'updated' && !updateState.silent) || updateState.status === 'failed')))
               ? h(
                   'div',
                   { className: 'mcud-update-bar' },
@@ -1904,20 +1934,31 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                         downloadingId === item.id ? '导入中...' : '一键在线导入',
                                       )
                                     : null,
-                                  item.cn_url
+                                  item.cn_url || item.vendor === 'ST' || String(item.official_url || '').includes('st.com')
                                     ? h(
                                         'a',
-                                        { href: item.cn_url, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
+                                        {
+                                          href: item.cn_url || 'https://www.stmcu.com.cn/Designresource/design_resource_detail',
+                                          target: '_blank',
+                                          rel: 'noopener noreferrer',
+                                          className: 'mcud-btn sm',
+                                          onClick: (e) => handleOpenExternal(e, item.cn_url || 'https://www.stmcu.com.cn/Designresource/design_resource_detail'),
+                                        },
                                         h(VectorIcon, { name: 'external', size: 12 }),
                                         'ST 中文网',
                                       )
-                                    : null,
-                                  h(
-                                    'a',
-                                    { href: item.official_url, target: '_blank', rel: 'noopener noreferrer', className: 'mcud-btn sm' },
-                                    h(VectorIcon, { name: 'external', size: 12 }),
-                                    '官网下载',
-                                  ),
+                                    : h(
+                                        'a',
+                                        {
+                                          href: item.official_url,
+                                          target: '_blank',
+                                          rel: 'noopener noreferrer',
+                                          className: 'mcud-btn sm',
+                                          onClick: (e) => handleOpenExternal(e, item.official_url),
+                                        },
+                                        h(VectorIcon, { name: 'external', size: 12 }),
+                                        '官网下载',
+                                      ),
                                 ),
                               ),
                             ),
@@ -1938,6 +1979,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                 rel: 'noopener noreferrer',
                                 className: 'mcud-btn sm',
                                 title: p.name_zh,
+                                onClick: (e) => handleOpenExternal(e, p.resolved_url || p.url),
                               },
                               h(VectorIcon, { name: 'external', size: 11 }),
                               p.vendor,
