@@ -177,47 +177,57 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  // 5. Audit .ioc (+ sibling .uvprojx), populate VS Code Problems panel & open highlighted manual page
+  // 5. Audit .ioc and/or Keil .uvprojx, populate VS Code Problems panel & open highlighted manual page
   context.subscriptions.push(
     vscode.commands.registerCommand("mcuDocs.auditIoc", async (uri?: vscode.Uri) => {
-      let iocUri = uri;
-      if (!iocUri && vscode.window.activeTextEditor?.document.uri.fsPath.endsWith(".ioc")) {
-        iocUri = vscode.window.activeTextEditor.document.uri;
-      }
-      if (!iocUri) {
-        const found = await vscode.workspace.findFiles("**/*.ioc", "**/node_modules/**", 10);
-        if (found.length === 0) {
-          void vscode.window.showWarningMessage("No CubeMX .ioc file found in workspace.");
-          return;
+      let targetUri = uri;
+      if (!targetUri) {
+        const activePath = vscode.window.activeTextEditor?.document.uri.fsPath || "";
+        if (activePath.endsWith(".ioc") || activePath.endsWith(".uvprojx")) {
+          targetUri = vscode.window.activeTextEditor!.document.uri;
         }
-        iocUri = found[0];
+      }
+      if (!targetUri) {
+        const foundIoc = await vscode.workspace.findFiles("**/*.ioc", "**/node_modules/**", 10);
+        if (foundIoc.length > 0) {
+          targetUri = foundIoc[0];
+        } else {
+          const foundUv = await vscode.workspace.findFiles("**/*.uvprojx", "**/node_modules/**", 10);
+          if (foundUv.length === 0) {
+            void vscode.window.showWarningMessage("No CubeMX .ioc or Keil .uvprojx file found in workspace.");
+            return;
+          }
+          targetUri = foundUv[0];
+        }
       }
 
-      const iocPath = iocUri.fsPath;
-      const dir = path.dirname(iocPath);
-      const stem = path.basename(iocPath, ".ioc");
-      let uvPath: string | undefined;
-      const exactUv = path.join(dir, `${stem}.uvprojx`);
-      if (fs.existsSync(exactUv)) {
-        uvPath = exactUv;
+      const targetPath = targetUri.fsPath;
+      const isUv = targetPath.toLowerCase().endsWith(".uvprojx");
+      const auditArgs: Record<string, unknown> = { lang: langSetting };
+      if (isUv) {
+        auditArgs.uvprojx_path = targetPath;
       } else {
-        const siblingUv = fs.readdirSync(dir).find((f) => f.endsWith(".uvprojx"));
-        if (siblingUv) uvPath = path.join(dir, siblingUv);
+        auditArgs.ioc_path = targetPath;
+        const dir = path.dirname(targetPath);
+        const stem = path.basename(targetPath, ".ioc");
+        const exactUv = path.join(dir, `${stem}.uvprojx`);
+        if (fs.existsSync(exactUv)) {
+          auditArgs.uvprojx_path = exactUv;
+        } else {
+          const siblingUv = fs.readdirSync(dir).find((f) => f.endsWith(".uvprojx"));
+          if (siblingUv) auditArgs.uvprojx_path = path.join(dir, siblingUv);
+        }
       }
 
       try {
-        const resp = await client.callTool("audit_project", {
-          ioc_path: iocPath,
-          uvprojx_path: uvPath,
-          lang: langSetting,
-        });
+        const resp = await client.callTool("audit_project", auditArgs);
         const sc = (resp.result?.structuredContent as { findings?: AuditFinding[]; viewer_state?: Record<string, unknown> } | undefined) ?? {};
         const findings = sc.findings ?? [];
-        const iocLines = fs.readFileSync(iocPath, "utf8").split(/\r?\n/);
+        const fileLines = fs.readFileSync(targetPath, "utf8").split(/\r?\n/);
 
         const diags = findings.map((f) => {
-          const lineIdx = findIocLine(iocLines, f);
-          const lineLen = Math.max(1, (iocLines[lineIdx] || "").length);
+          const lineIdx = isUv ? 0 : findIocLine(fileLines, f);
+          const lineLen = Math.max(1, (fileLines[lineIdx] || "").length);
           const sev =
             f.severity === "CRITICAL"
               ? vscode.DiagnosticSeverity.Error
@@ -233,10 +243,10 @@ export function activate(context: vscode.ExtensionContext): void {
           d.source = "mcu-docs-mcp";
           return d;
         });
-        diagnostics.set(iocUri, diags);
+        diagnostics.set(targetUri, diags);
 
         out.clear();
-        out.appendLine(`=== MCU Hardware Audit: ${path.basename(iocPath)} ===`);
+        out.appendLine(`=== MCU Hardware Audit: ${path.basename(targetPath)} ===`);
         for (const f of findings) {
           out.appendLine(`[${f.severity}] ${f.title} ${f.citation?.citation || ""}`);
           out.appendLine(`  ${f.detail}`);
@@ -248,6 +258,48 @@ export function activate(context: vscode.ExtensionContext): void {
         }
       } catch (err) {
         void vscode.window.showErrorMessage(`MCU Docs audit failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })
+  );
+
+  // 5b. Panoramic project analysis (.ioc / .uvprojx / workspace folder)
+  context.subscriptions.push(
+    vscode.commands.registerCommand("mcuDocs.analyzeProject", async (uri?: vscode.Uri) => {
+      let targetPath = uri?.fsPath;
+      if (!targetPath) {
+        const activePath = vscode.window.activeTextEditor?.document.uri.fsPath || "";
+        if (activePath.endsWith(".ioc") || activePath.endsWith(".uvprojx")) {
+          targetPath = activePath;
+        } else {
+          targetPath = getWorkspaceDir();
+        }
+      }
+      if (!targetPath) {
+        void vscode.window.showWarningMessage("Open a CubeMX .ioc, Keil .uvprojx, or workspace folder first.");
+        return;
+      }
+
+      try {
+        await vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title: `Analyzing ${path.basename(targetPath)}...` },
+          async () => {
+            const resp = await client.callTool("analyze_project", {
+              path: targetPath,
+              lang: langSetting,
+            });
+            const text = (resp.result?.content as Array<{ text?: string }> | undefined)?.[0]?.text || "";
+            const sc = (resp.result?.structuredContent as { viewer_state?: Record<string, unknown> } | undefined) ?? {};
+            out.clear();
+            out.appendLine(`=== MCU Panoramic Project Analysis: ${path.basename(targetPath)} ===`);
+            out.appendLine(text);
+            out.show(true);
+            if (sc.viewer_state) {
+              await ManualViewerPanel.show(client, locale, resp.result);
+            }
+          }
+        );
+      } catch (err) {
+        void vscode.window.showErrorMessage(`MCU Docs analysis failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     })
   );

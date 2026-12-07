@@ -20,7 +20,7 @@ def _default_server_command(use_uvx: bool, lang: str, workspace: Path | None) ->
     if use_uvx:
         cmd = "uvx"
         entry = "mcu-docs-mcp-zh" if lang == "zh" else "mcu-docs-mcp"
-        args = ["--from", "git+https://github.com/rar-zip/mcu-docs-mcp", entry]
+        args = [entry]
     else:
         cmd = sys.executable
         args = ["-m", "mcu_docs_mcp.mcp_server"]

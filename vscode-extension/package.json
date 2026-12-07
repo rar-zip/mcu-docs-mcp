@@ -1,34 +1,44 @@
 {
   "name": "mcu-docs-vscode",
-  "displayName": "MCU Docs & CubeMX Manual Viewer",
-  "description": "Line-level STM32/MCU PDF manual viewer (Ctrl+wheel zoom, drag-to-pan, drag-drop PDF import, yellow bbox highlights), CMSIS-SVD register lookup, HardFault decoder, and CubeMX .ioc / Keil .uvprojx hardware auditor inside VS Code.",
-  "version": "0.9.1",
+  "displayName": "MCU Docs — STM32 / Keil / CubeMX Manual Viewer & Auditor",
+  "description": "Line-level STM32/GD32/ESP32 PDF manual viewer (Ctrl+wheel zoom, drag-to-pan, yellow bbox highlights), CMSIS-SVD register lookup, HardFault decoder, and CubeMX .ioc / Keil .uvprojx hardware auditor & project analyzer inside VS Code.",
+  "version": "0.9.5",
   "icon": "icon.png",
   "publisher": "rar-zip",
   "license": "MIT",
+  "homepage": "https://github.com/rar-zip/mcu-docs-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/rar-zip/mcu-docs-mcp/issues"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/rar-zip/mcu-docs-mcp"
+  },
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
   },
   "engines": {
     "vscode": "^1.85.0"
   },
   "categories": [
-    "Other",
     "Programming Languages",
     "Linters",
-    "Visualization"
+    "Visualization",
+    "Other"
   ],
   "keywords": [
     "stm32",
-    "mcu",
-    "embedded",
-    "cubemx",
     "keil",
+    "cubemx",
     "svd",
     "datasheet",
     "pdf",
-    "mcp"
+    "hardfault",
+    "mcp",
+    "embedded",
+    "gd32",
+    "esp32"
   ],
   "activationEvents": [
     "onCommand:mcuDocs.openViewer",
@@ -36,6 +46,7 @@
     "onCommand:mcuDocs.searchSelection",
     "onCommand:mcuDocs.importManual",
     "onCommand:mcuDocs.auditIoc",
+    "onCommand:mcuDocs.analyzeProject",
     "onCommand:mcuDocs.decodeFault",
     "onCommand:mcuDocs.configureMcp",
     "workspaceContains:**/*.ioc",
@@ -62,7 +73,11 @@
       },
       {
         "command": "mcuDocs.auditIoc",
-        "title": "MCU Docs: Audit CubeMX .ioc & Keil .uvprojx Project"
+        "title": "MCU Docs: Audit CubeMX .ioc / Keil .uvprojx Project"
+      },
+      {
+        "command": "mcuDocs.analyzeProject",
+        "title": "MCU Docs: Analyze Keil / CubeMX Project (Architecture, Memory & Optimization)"
       },
       {
         "command": "mcuDocs.decodeFault",
@@ -82,20 +97,30 @@
         },
         {
           "command": "mcuDocs.auditIoc",
-          "when": "resourceExtname == .ioc",
+          "when": "resourceExtname == .ioc || resourceExtname == .uvprojx",
           "group": "navigation@101"
+        },
+        {
+          "command": "mcuDocs.analyzeProject",
+          "when": "resourceExtname == .ioc || resourceExtname == .uvprojx",
+          "group": "navigation@102"
         }
       ],
       "explorer/context": [
         {
           "command": "mcuDocs.auditIoc",
-          "when": "resourceExtname == .ioc",
+          "when": "resourceExtname == .ioc || resourceExtname == .uvprojx",
           "group": "navigation@100"
+        },
+        {
+          "command": "mcuDocs.analyzeProject",
+          "when": "resourceExtname == .ioc || resourceExtname == .uvprojx",
+          "group": "navigation@101"
         },
         {
           "command": "mcuDocs.importManual",
           "when": "resourceExtname == .pdf || explorerResourceIsFolder",
-          "group": "navigation@101"
+          "group": "navigation@102"
         }
       ]
     },

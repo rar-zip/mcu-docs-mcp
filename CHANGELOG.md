@@ -2,6 +2,38 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.9.5] - 2026-12-07
+
+### Full Automated Release Pipeline, VS Code Marketplace Polish & One-Line Onboarding
+- **Single-Source Version Automation (`scripts/bump_version.py`)**:
+  - Synchronizes and verifies all 7 version declarations (`pyproject.toml`, `__init__.py`, `dsh-plugin/package.json`, `dsh-plugin/src/index.js`, `dsh-plugin/client.js`, `vscode-extension/package.json`, `vscode-extension/src/viewerPanel.ts`) with `--verify` and CI tag gate `--check-tag`.
+- **Push-Tag Automated Five-Target Publishing (`.github/workflows/publish-pypi.yml`, `publish-vscode.yml`, `ci.yml`)**:
+  - Pushing `vX.Y.Z` runs the unified gate (version consistency, prebuilt `viewer.html`, full `pytest`, `dsh-plugin` E2E tests), builds & verifies PyPI wheel/sdist, publishes to **PyPI** (Trusted Publishing OIDC + `PYPI_API_TOKEN` fallback), **VS Code Marketplace** (`VSCE_PAT`), and **Open VSX** (`OVSX_PAT`), and automatically creates/updates the **GitHub Release** with CHANGELOG notes, versioned `.vsix`, and `dsh-mcu-docs-*.tgz`.
+- **VS Code Marketplace & Keil `.uvprojx` UX Upgrade (`vscode-extension/`)**:
+  - Added right-click Explorer/Editor context menus on **`.uvprojx`** (and `.ioc`) for both **Hardware Audit** (`mcuDocs.auditIoc`) and **Panoramic Project Analysis** (`mcuDocs.analyzeProject`).
+  - Optimized Marketplace metadata (`displayName`, curated high-weight `keywords` for STM32/Keil/CubeMX/SVD/Datasheet/PDF/HardFault/MCP/Embedded/GD32/ESP32, dark `galleryBanner`, and hero GIF/screenshot `README.md`).
+- **One-Line Installation & Comprehensive Documentation Refresh**:
+  - Switched `installers.py` (`use_uvx=True`) and `cli.py` (`mcu-docs update`) to PyPI-first (`uvx mcu-docs-mcp` / `pip install -U mcu-docs-mcp` with GitHub fallback).
+  - Refreshed `README.md`, `README.zh-CN.md`, `vscode-extension/README.md`, `dsh-plugin/README.md`, and `dsh-plugin/README.zh-CN.md` with PyPI/VS Code/Open VSX badges, all 12 tools, dual-source zero-`.ioc` Keil workflow, and one-line setup commands.
+
+## [0.9.1] - 2026-12-07
+
+### Quality Polish & Cross-Platform Alignment (NEW-09, Floating Zoom, External Link Bridges & Silent Updates)
+- **NEW-09 Keil `.map` Path Discovery (`uvprojx_parser.py`, `project_ir.py`, `optimizer.py`)**:
+  - Extracted `<OutputDirectory>` and `<ListingPath>` from Keil `<TargetCommonOption>`, expanded `$(PROJ_DIR)` / `$PROJ_DIR$` macros, and validated paths strictly inside `project_root`.
+  - Upgraded `parse_keil_map_file()` with P1 (`<ListingPath>` / `<OutputDirectory>`, exact `{OutputName}.map` then newest `mtime`) → P2 (`.uvprojx` sibling `Listings/` / `Objects/`) → P3 (`project_root` fallbacks), always returning `searched_paths` and emitting transparent `INFO MAP_NOT_FOUND` diagnostics when absent.
+- **Floating Bottom-Left Zoom Pill (`ui/src/viewer.ts`, `ui/src/styles.css`, `static/viewer.html`)**:
+  - Moved zoom controls (`-` / `100%` / `+` / `Fit`) out of the top toolbar into a frosted-glass `.zoom-fab` pinned to the bottom-left of `.viewport-stage` (light & dark adaptive) across Antigravity, DSH, VS Code, and standalone browser viewers.
+- **Cross-Platform External Link Bridge & ST CN-Only Alignment (`ui/src/viewer.ts`, `web_viewer.py`, `vscode-extension/src/viewerPanel.ts`, `dsh-plugin/src/httpRoutes.js`, `dsh-plugin/client.js`, `manual_catalog.py`)**:
+  - Replaced sandbox-blocked `<a target="_blank">` in the viewer with `openExternalUrl()` (`app.openLink({ url })` → `window.open` → clipboard toast fallback).
+  - Added `ui/open-link` handling in `web_viewer.py`, `vscode-extension/src/viewerPanel.ts` (`vscode.env.openExternal`), and `dsh-plugin/src/httpRoutes.js` (`POST /dsh-mcu-docs/open-external` OS browser launcher).
+  - Aligned all ST entries in `manual_catalog.py` to `stmcu.com.cn` and removed the redundant `st.com` button from `dsh-plugin/client.js`.
+- **DSH Background Silent Auto-Update (`dsh-plugin/src/mcpBridge.js`, `src/index.js`, `client.js`)**:
+  - Added non-blocking 5s-delayed silent update check (6h cooldown, same-major only, `autoSilentUpdate: true` by default, PyPI-first with GitHub git fallback, silent on offline errors, subtle completion notice on restart).
+- **Zero-Rate-Limit 3-Tier Update Checker (`dsh-plugin/src/mcpBridge.js`, `cli.py`)**:
+  - Replaced anonymous `api.github.com` polling with `github.com/.../releases/latest` 302 redirect → `raw.githubusercontent.com` manifest → optional token-authenticated API fallback.
+- **Verification**: `255 passed` in `pytest`, `4/4` `mapdir.py` green, `dsh-plugin` E2E green, `0` crashes across all fuzz harnesses.
+
 ## [0.9.0] - 2026-12-06
 
 ### Panoramic Dual-Source Project Analyzer, 8-Rule Optimizer & Privacy-Safe GitHub Reference Kit

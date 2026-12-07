@@ -278,3 +278,29 @@ def test_v091_dsh_and_vscode_open_link_bridges_aligned() -> None:
     assert 'method === "ui/open-link"' in vscode_panel
     assert "openExternal" in vscode_panel
 
+
+def test_v095_vscode_marketplace_manifest_and_version_sync() -> None:
+    import json
+    import subprocess
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[1]
+    vsc_pkg = json.loads((repo_root / "vscode-extension" / "package.json").read_text(encoding="utf-8"))
+    assert vsc_pkg.get("galleryBanner", {}).get("color")
+    kw = set(vsc_pkg.get("keywords", []))
+    for required in ("stm32", "keil", "cubemx", "svd", "datasheet", "pdf", "hardfault", "mcp", "embedded", "gd32", "esp32"):
+        assert required in kw, f"Missing high-weight VS Code Marketplace keyword: {required}"
+
+    exp_menus = vsc_pkg["contributes"]["menus"]["explorer/context"]
+    assert any(m["command"] == "mcuDocs.auditIoc" and ".uvprojx" in m["when"] for m in exp_menus)
+    assert any(m["command"] == "mcuDocs.analyzeProject" and ".uvprojx" in m["when"] for m in exp_menus)
+
+    proc = subprocess.run(
+        [sys.executable, str(repo_root / "scripts" / "bump_version.py"), "--verify"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+

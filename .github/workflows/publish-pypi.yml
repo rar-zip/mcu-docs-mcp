@@ -1,6 +1,9 @@
 name: Publish to PyPI
 
 on:
+  push:
+    tags:
+      - "v*.*.*"
   release:
     types: [published]
   workflow_dispatch:
@@ -10,28 +13,53 @@ permissions:
   contents: read
 
 jobs:
-  test-and-build:
+  gate-and-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install package and test dependencies
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify version consistency (and tag match if triggered by tag)
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            python scripts/bump_version.py --check-tag "${{ github.ref_name }}"
+          else
+            python scripts/bump_version.py --verify
+          fi
+
+      - name: Verify prebuilt viewer.html bundle
+        run: |
+          test -s src/mcu_docs_mcp/static/viewer.html
+          grep -q "zoom-fab" src/mcu_docs_mcp/static/viewer.html
+
+      - name: Install package and build tools
         run: pip install -e ".[dev]" build twine
+
       - name: Run full pytest suite
         run: pytest -q
+
+      - name: Run DSH plugin E2E tests
+        working-directory: dsh-plugin
+        run: npm test
+
       - name: Build wheel and sdist
         run: python -m build
+
       - name: Verify distribution metadata
         run: twine check dist/*
+
       - uses: actions/upload-artifact@v4
         with:
           name: python-package-distributions
           path: dist/
 
   publish-pypi:
-    needs: test-and-build
+    needs: gate-and-build
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -41,6 +69,7 @@ jobs:
         with:
           name: python-package-distributions
           path: dist/
+
       - name: Detect PYPI_API_TOKEN secret
         id: auth
         env:
@@ -51,11 +80,16 @@ jobs:
           else
             echo "has_token=false" >> "$GITHUB_OUTPUT"
           fi
+
       - name: Publish via PyPI Trusted Publishing (OIDC)
         if: steps.auth.outputs.has_token == 'false'
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
+
       - name: Publish via PYPI_API_TOKEN fallback
         if: steps.auth.outputs.has_token == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true

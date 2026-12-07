@@ -1,23 +1,67 @@
-# MCU Docs & CubeMX Manual Viewer — VS Code Extension
+# MCU Docs — STM32 / Keil / CubeMX Manual Viewer & Auditor
 
-Native VS Code integration for `mcu-docs-mcp` — works **with or without** an AI subscription!
+<p align="center">
+  <b>Line-level STM32 / GD32 / ESP32 PDF Manual Viewer, CMSIS-SVD Register Lookup, Cortex-M HardFault Decoder, and CubeMX <code>.ioc</code> / Keil <code>.uvprojx</code> Hardware Auditor &amp; Panoramic Project Analyzer inside VS Code.</b><br/>
+  Works <b>with or without</b> an AI subscription!
+</p>
 
-## Features
-- **Interactive MCU Manual Viewer inside VS Code (`Ctrl+Shift+P` → `MCU Docs: Open Interactive Manual Viewer`)**:
-  - Hosts the exact SEP-1865 `viewer.html` with `Ctrl + Scroll` smooth cursor-anchored zoom (auto HD DPI), drag-and-drop PDF import, folder batch import, cross-document search (`All Docs` / `This Doc`), clickable `L1..LN` ruler, and diagram box-select (`Region`).
-- **Right-Click C/C++ Register Lookup**: Select `TIM1->BDTR` or `SPI_SR_BSY` in `main.c` → right-click → **Lookup Selected Register / Symbol in Manual** to jump directly to the exact PDF chapter, page, and highlighted line.
-- **CubeMX `.ioc` & Keil `.uvprojx` Hardware Audit → Native VS Code Problems Panel**: Right-click any `.ioc` file → **Audit CubeMX .ioc & Keil .uvprojx Project** to get inline diagnostics in the Problems tab + automatic highlighted Errata/Reference Manual opening.
-- **Cortex-M HardFault Decoder**: Decode `SCB->CFSR`/`HFSR`/`BFAR` and resolve faulting peripheral addresses directly against CMSIS-SVD.
-- **One-Click Copilot / Agent Mode MCP Config**: Run `MCU Docs: Write Workspace .vscode/mcp.json` (or `mcu-docs install vscode`).
+<p align="center">
+  <a href="https://marketplace.visualstudio.com/items?itemName=rar-zip.mcu-docs-vscode"><img src="https://img.shields.io/visual-studio-marketplace/v/rar-zip.mcu-docs-vscode?color=007ACC&label=VS%20Code%20Marketplace" alt="VS Code Marketplace" /></a>
+  <a href="https://open-vsx.org/extension/rar-zip/mcu-docs-vscode"><img src="https://img.shields.io/open-vsx/v/rar-zip/mcu-docs-vscode?color=A855F7&label=Open%20VSX" alt="Open VSX" /></a>
+  <a href="https://pypi.org/project/mcu-docs-mcp/"><img src="https://img.shields.io/pypi/v/mcu-docs-mcp?color=3776AB&label=PyPI%20Engine" alt="PyPI" /></a>
+  <a href="https://github.com/rar-zip/mcu-docs-mcp/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="MIT License" /></a>
+</p>
 
-## Development & Packaging
-```bash
-# 1. Install the Python backend
-pip install -e ..
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rar-zip/mcu-docs-mcp/main/docs/assets/hero-demo.gif" alt="MCU Docs live demo inside IDE: exact TIM1_BDTR dead-time math, hardware audit, and RM0090 line-level PDF highlight" width="900" />
+</p>
 
-# 2. Build extension bundle (uses repo's esbuild, zero extra install)
-node build.mjs
+## Quick Start (2 Steps)
 
-# 3. Press F5 in VS Code (open vscode-extension/ folder) to launch Extension Development Host,
-#    or package a .vsix with: npx @vscode/vsce package
-```
+1. **Install this extension** from VS Code Marketplace / Open VSX (`code --install-extension rar-zip.mcu-docs-vscode`).
+2. **Install the local Python hardware engine** (once):
+   ```bash
+   pip install -U mcu-docs-mcp
+   ```
+3. Press `Ctrl+Shift+P` → **`MCU Docs: Open Interactive Manual Viewer`** (or right-click any `.ioc`, `.uvprojx`, or C register symbol!).
+
+---
+
+## Key Features
+
+- **Right-Click Keil `.uvprojx` & CubeMX `.ioc` Hardware Audit (`Problems` Panel)**:
+  - Right-click any **`.uvprojx`** or **`.ioc`** file in Explorer or Editor → **`MCU Docs: Audit CubeMX .ioc / Keil .uvprojx Project`**.
+  - Works **even without a `.ioc` file** (pure Keil MDK projects with single-pass C source scanning!): catches zero-deadtime complementary PWM shoot-through, STM32 `F0..H7/U5` bus overclocking, CAN/FDCAN `SJW<=TS2`, `HSE_VALUE` mismatches, missing Keil `.c` files, startup/C99/AC6/MicroLIB traps, and family-gated Errata—displayed directly in VS Code's native **Problems** tab + auto-opening the highlighted Errata/Reference Manual page.
+- **Right-Click Panoramic Project Analysis (Architecture, `.map` Memory & 8-Rule Optimizer)**:
+  - Right-click any **`.uvprojx`** or **`.ioc`** file → **`MCU Docs: Analyze Keil / CubeMX Project`**.
+  - Generates hardware/toolchain profile, test readiness verdict, ArmLink `.map` Flash/RAM usage %, Mermaid module dependency graph, and 8 evidence-backed optimization diagnostics (blocking ISR calls, unused FPU, `-O0` optimization, missing DMA, untracked C files).
+- **Right-Click C/C++ Register → Exact PDF Line**:
+  - Highlight `TIM1->BDTR`, `SPI_SR_BSY`, or `0x40010044` in `main.c` → right-click → **`MCU Docs: Lookup Selected Register / Symbol in Manual`** to decode CMSIS-SVD bitfields and jump directly to the highlighted Reference Manual page.
+- **Interactive High-Res PDF Manual Viewer**:
+  - Bottom-left floating zoom pill (`Ctrl + Scroll` auto-HD up to 225 DPI), click-and-drag panning, right-docked collapsible TOC, cross-document search (`All Docs` / `This Doc`), clickable `L1..LN` line ruler, diagram box-select (`Region`), and drag-and-drop import for **any** MCU/sensor PDF (STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic, MPU6050, W25Q128...).
+- **Cortex-M HardFault Decoder**:
+  - Run **`MCU Docs: Decode Cortex-M HardFault`** to decode `SCB->CFSR`/`HFSR`/`BFAR` and reverse-resolve faulting peripheral addresses via SVD.
+- **One-Click Copilot / Agent Mode MCP Wiring**:
+  - Run **`MCU Docs: Write Workspace .vscode/mcp.json`** to expose all **12 deterministic MCP tools** to GitHub Copilot Agent Mode, Cline, Roo Code, or Cursor.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/rar-zip/mcu-docs-mcp/main/dsh-plugin/assets/screenshots/02-right-viewer-highlight.png" alt="Side-by-side PDF manual highlight viewer" width="880" />
+</p>
+
+## Extension Settings
+
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| `mcuDocs.pythonPath` | `"python"` | Python executable with `mcu-docs-mcp` installed. |
+| `mcuDocs.language` | `"auto"` | Output language for the viewer and audit reports (`auto`, `zh`, `en`). |
+| `mcuDocs.docsDir` | `""` | Optional extra local folder containing MCU/sensor PDF manuals to auto-index. |
+
+## Links
+
+- **GitHub Repository & Issues**: https://github.com/rar-zip/mcu-docs-mcp
+- **PyPI Package**: https://pypi.org/project/mcu-docs-mcp/
+- **License**: MIT

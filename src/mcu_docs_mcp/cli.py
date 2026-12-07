@@ -368,8 +368,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if latest == __version__:
             print("Already up to date!")
             return 0
-        print("Upgrading mcu-docs-mcp from GitHub...")
-        proc = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "git+https://github.com/rar-zip/mcu-docs-mcp.git"])
+        print("Upgrading mcu-docs-mcp from PyPI...")
+        proc = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "mcu-docs-mcp"])
+        if proc.returncode != 0:
+            print("PyPI upgrade unavailable; falling back to GitHub source...")
+            proc = subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "git+https://github.com/rar-zip/mcu-docs-mcp.git"])
         return proc.returncode
 
     if args.cmd == "install":

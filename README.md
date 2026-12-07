@@ -1,23 +1,22 @@
 # mcu-docs-mcp
 
 <p align="center">
-  <b>Stop letting AI guess STM32 registers or miscalculate dead-time and fry MOSFETs.<br/>Install once, chat with your AI normally—get deterministic register math, hardware audits, and the original PDF manual highlighted to exact Chapter, Page &amp; Line right inside your AI client or VS Code.</b>
+  <b>Stop letting AI guess STM32 registers or miscalculate dead-time and fry MOSFETs.<br/>Install with one line, chat with your AI normally—get deterministic register math, zero-<code>.ioc</code> Keil/CubeMX audits, panoramic project analysis, and the original PDF manual highlighted to exact Chapter, Page &amp; Line right inside your AI client or VS Code.</b>
 </p>
 
 <p align="center">
+  <a href="https://pypi.org/project/mcu-docs-mcp/"><img src="https://img.shields.io/pypi/v/mcu-docs-mcp?color=3776AB&label=PyPI" alt="PyPI Version" /></a>
+  <a href="https://pypi.org/project/mcu-docs-mcp/"><img src="https://img.shields.io/pypi/dm/mcu-docs-mcp?color=2563EB&label=Downloads" alt="PyPI Downloads" /></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=rar-zip.mcu-docs-vscode"><img src="https://img.shields.io/visual-studio-marketplace/v/rar-zip.mcu-docs-vscode?color=007ACC&label=VS%20Code%20Marketplace" alt="VS Code Marketplace" /></a>
+  <a href="https://open-vsx.org/extension/rar-zip/mcu-docs-vscode"><img src="https://img.shields.io/open-vsx/v/rar-zip/mcu-docs-vscode?color=A855F7&label=Open%20VSX" alt="Open VSX" /></a>
   <a href="https://github.com/rar-zip/mcu-docs-mcp/actions/workflows/ci.yml"><img src="https://github.com/rar-zip/mcu-docs-mcp/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="./pyproject.toml"><img src="https://img.shields.io/badge/Python-3.10%2B-3776AB.svg" alt="Python 3.10+" /></a>
-  <a href="https://github.com/modelcontextprotocol/ext-apps"><img src="https://img.shields.io/badge/MCP%20Apps-SEP--1865-8B5CF6.svg" alt="MCP Apps SEP-1865" /></a>
   <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp"><img src="https://img.shields.io/badge/Glama-MCP%20Directory-111827.svg" alt="Glama MCP Directory" /></a>
-  <a href="./vscode-extension/"><img src="https://img.shields.io/badge/VS%20Code-Native%20Extension-007ACC.svg" alt="VS Code Extension" /></a>
-  <a href="./dsh-plugin/"><img src="https://img.shields.io/badge/DeepSeek%20Harness-dsh%20Desktop-4D6BFE.svg" alt="DeepSeek Harness" /></a>
-  <a href="./integrations/codex/config.toml"><img src="https://img.shields.io/badge/OpenAI-Codex%20CLI-10A37F.svg" alt="Codex CLI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
 </p>
 
-> **中文用户**: 原生支持 **简体中文版**（含中文 PDF 原生全文检索引擎、中文硬件审计/Diff 报告、阅读器 `中/EN` 实时切换、DeepSeek Harness (`dsh`) 桌面端、VS Code 原生扩展与 `mcu-docs-mcp-zh` 一键启动）👉 [查看完整简体中文文档](./README.zh-CN.md)
+> **中文用户**: 原生支持 **简体中文版**（中文 PDF 原生全文检索、中文硬件审计/全景分析报告、阅读器 `中/EN` 实时切换、DeepSeek Harness (`dsh`) 原生插件、VS Code 官方商店扩展与 `uvx mcu-docs-mcp-zh` 一行启动）👉 [查看完整简体中文文档](./README.zh-CN.md)
 
-[简体中文文档](./README.zh-CN.md) · [VS Code Extension](./vscode-extension/README.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
+[简体中文文档](./README.zh-CN.md) · [VS Code Extension](./vscode-extension/README.md) · [DeepSeek Harness Plugin](./dsh-plugin/README.md) · [Changelog](./CHANGELOG.md) · [Contributing](./CONTRIBUTING.md)
 
 ---
 
@@ -25,93 +24,41 @@
   <img src="./docs/assets/hero-demo.gif" alt="mcu-docs-mcp live demo: AI calculates exact TIM1_BDTR dead-time and audits hardware configs while opening RM0090 highlighted at the exact page and line" width="960" />
 </p>
 
-## How You Actually Use It (No CLI Commands to Memorize!)
+## Why `mcu-docs-mcp`? (Dual-Source Hardware Engine + Highlighted PDF Viewer)
 
-`mcu-docs-mcp` is an **MCP hardware brain + interactive PDF manual viewer** that plugs into your AI agent or VS Code. Set it up once, then **just talk to your AI normally**—it calls the deterministic tools automatically behind the scenes:
+`mcu-docs-mcp` plugs a **deterministic hardware engine** and an **interactive line-level PDF viewer** into your AI agent or VS Code. Install once, then just talk to your AI normally:
 
-| What you ask your AI | What `mcu-docs-mcp` executes automatically | What you get back |
+- **Zero-`.ioc` Pure Keil `.uvprojx` Auditing & Panoramic Analysis**: No CubeMX `.ioc` file? No problem. Point it at any Keil MDK project folder—single-pass O(N) C source scanning + 9 `UV_*` build rules + 3 cross-source rules + ArmLink `.map` Flash/RAM analysis + Mermaid module architecture graph + 8 evidence-backed optimization diagnostics + privacy-sanitized GitHub open-source reference search (`~85 ms`/project, 100% offline).
+- **Exact Hardware Math & SVD Grounding**: Never lets an LLM do mental math on `TIMx_BDTR.DTG[7:0]` 4-range dead-time, PWM `PSC/ARR/CCR`, `USART_BRR`, `bxCAN`/`FDCAN` bit timing, or Cortex-M `CFSR`/`HFSR`/`BFAR` HardFault registers.
+- **Line-BBox PDF Manual Viewer**: Auto-jumps to `[DocID §Section, P.Page, L.Line]` with yellow bounding-box highlights, bottom-left floating zoom pill (`Ctrl + Scroll` auto-HD up to 225 DPI), drag-to-pan, right-docked TOC, diagram box-select, and drag-and-drop import for **any** MCU or sensor datasheet (STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic, MPU6050, W25Q128...).
+
+| What you ask your AI | What `mcu-docs-mcp` runs automatically | What you get back |
 | :--- | :--- | :--- |
-| *"Compute `TIM1_BDTR.DTG[7:0]` for 200 ns dead-time at 168 MHz and show me the RM0090 formula."* | Runs the exact 4-range dead-time solver + line-bbox PDF locator (zero mental math!) | Exact `DTG=0x22` (`202.38 ns`) + **RM0090 Page 3 opens automatically with the formula line highlighted in yellow** |
-| *"Audit my updated `motor_ctrl.ioc` and Keil `.uvprojx` before I flash the board."* | Cross-checks clocks, Pin XML, SVD, CAN/FDCAN timing, Keil files & Errata PDFs | Catches **zero-deadtime shoot-through, APB1 CAN bitrate drift, dropped Keil `.c` files & `HSE_VALUE` mismatch** with exact Errata citations |
-| *"My MCU hit HardFault: `CFSR=0x00008200, BFAR=0x40010044`. What crashed?"* | Decodes Cortex-M fault bits + reverse-resolves `0x40010044` against CMSIS-SVD | Pinpoints `PRECISERR` hitting **`TIM1_BDTR`** and tells you to verify `RCC` peripheral clock enable |
-
-> **Need another chip or sensor datasheet?** Simply **drag and drop any PDF** (STM32H7, GD32, CH32V, ESP32, MPU6050, W25Q128, TMC2209...) directly onto the viewer—or paste a folder path—to index your whole library with cross-doc search, `Ctrl + Scroll` auto-HD zoom (up to 225 DPI), diagram box-select, and 1-click OS clipboard citation copy.
+| *"Compute `TIM1_BDTR.DTG[7:0]` for 1.2 us dead-time at 170 MHz and open RM0440."* | Exact 4-range dead-time solver + line-bbox PDF locator | Exact `DTG=0x95` + **RM0440 §26.4.18 opens automatically with the formula line highlighted** |
+| *"Analyze my Keil project before bench testing and suggest optimizations."* | `analyze_project`: dual-source audit + C scanner + `.map` Flash/RAM + Mermaid arch + 8 optimizer rules + sanitized GitHub query kit | Test readiness verdict (`BLOCKED_BUILD` / `HIGH_HW_RISK` / `READY_FOR_TEST`), exact Flash/RAM %, blocking ISR/DMA/FPU/-O0 fixes & module diagram |
+| *"HardFault: `CFSR=0x00008200, BFAR=0x40010044`. What crashed?"* | Cortex-M fault bitfield decoder + CMSIS-SVD address reverse lookup | Pinpoints `PRECISERR` hitting **`TIM1_BDTR`** and checks `RCC` clock enable |
 
 ---
 
-## Works With Your Favorite AI Client & IDE
+## One-Line Setup Across Every AI Client & IDE
 
-| Environment | Integration | What You Get |
+### Universal Zero-Effort Option (Let Your AI Install It)
+Paste this single sentence into Antigravity, Claude Code, Cursor, Codex, VS Code Copilot, or DeepSeek Harness:
+
+> `Please install mcu-docs-mcp (pip install -U mcu-docs-mcp) and configure it in your current AI client, then verify that its tools respond cleanly.`
+
+### Direct One-Line Commands
+
+| Environment | One-Line Command | What You Get |
 | :--- | :--- | :--- |
-| **Antigravity / Claude / Cursor** | Native MCP + SEP-1865 MCP Apps | Embedded side-pane PDF viewer auto-jumping to highlighted lines during chat |
-| **DeepSeek Harness (`dsh`) Desktop** | Install **`dsh-mcu-docs`** from `dsh-market` | Monochrome SVG **left-sidebar MCU Workbench + native right-sidebar docked PDF highlight viewer** (with drag-to-pan & automatic background Python engine install) + 10 JSON-Schema tools |
-| **VS Code** | **Native Extension** (`vscode-extension/`) + `mcu-docs install vscode` | Works **with OR without AI**: right-click `TIM1->BDTR` in C code to jump straight to the PDF, right-click `.ioc` for native **Problems Panel** diagnostics, plus Copilot/Cline MCP |
-| **OpenAI Codex CLI** | `mcu-docs install codex` | Safely merges `~/.codex/config.toml` + installs 4 `SKILL.md` workflows + `AGENTS.md` |
-| **Standalone Browser Viewer** | `mcu-docs viewer` | Local `127.0.0.1` companion PDF viewer alongside Keil, CubeIDE, or any terminal |
+| **Python / CLI (Global)** | `pip install -U mcu-docs-mcp` | Full CLI (`mcu-docs`, `mcu-docs-zh`) + MCP server (`mcu-docs-mcp`) |
+| **Claude Code (Zero-Install)** | `claude mcp add mcu-docs --scope user -- uvx mcu-docs-mcp` | Instant MCP + SEP-1865 side-pane viewer (use `mcu-docs-mcp-zh` for Chinese) |
+| **VS Code / Cursor / Windsurf** | `code --install-extension rar-zip.mcu-docs-vscode` | Native extension (VS Code Marketplace & Open VSX): right-click C registers, `.ioc` & `.uvprojx` audit/analysis + embedded PDF viewer |
+| **DeepSeek Harness (`dsh`)** | `dsh plugin add dsh-mcu-docs` | Left-sidebar MCU Workbench + right-sidebar docked PDF viewer + silent background engine & plugin updates + 12 tools |
+| **OpenAI Codex CLI** | `uvx mcu-docs-mcp install codex` | Merges `~/.codex/config.toml` + installs 4 `SKILL.md` workflows |
+| **Standalone PDF Viewer** | `uvx mcu-docs-mcp viewer` | Local `127.0.0.1` highlight viewer alongside Keil or CubeIDE |
+| **Instant Project Analysis** | `uvx mcu-docs-mcp analyze ./your-project` | Full offline architecture, readiness, `.map` memory & optimization report in `< 120 ms` |
 
----
-
-## 1-Minute Setup (Easiest Way: Let Your AI Install It!)
-
-### Universal Zero-Effort Setup (Works for Every AI Client)
-Don't want to hand-edit JSON, TOML, or YAML? **Just paste this single sentence into your AI client (Antigravity, Claude, Cursor, Codex, VS Code Copilot, or DeepSeek Harness)** and let your AI download, install, and wire it up automatically:
-
-> `Please install https://github.com/rar-zip/mcu-docs-mcp and configure it in your current AI client (as an MCP server or native plugin), then verify that its tools respond cleanly.`
-
----
-
-### 1. DeepSeek Harness (`dsh`) Desktop (Listed in `dsh-market`, Right-Sidebar PDF Viewer + Auto-Install)
-
-Ships a native Cordis bundle [`dsh-plugin/`](./dsh-plugin/README.md) with a monochrome SVG **left-sidebar MCU Workbench**, a **native right-sidebar docked PDF highlight viewer** (alongside chat, with `Ctrl+Wheel` zoom and drag-to-pan), automatic background Python engine installation, and 10 strict JSON-Schema hardware tools:
-
-```bash
-# Install from dsh-market (search dsh-mcu-docs) or via CLI (auto-installs Python engine on first activation):
-dsh plugin add https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.9.0/dsh-mcu-docs-0.9.0.tgz
-```
-<p align="center">
-  <img src="./dsh-plugin/assets/screenshots/02-right-viewer-highlight.png" alt="DeepSeek Harness chat alongside docked right-sidebar PDF manual viewer highlighting RM0090 TIMx_BDTR dead-time formulas" width="900" />
-</p>
-<details>
-<summary>More screenshots (Monochrome Dark &amp; Light Workbench) or manual MCP attach</summary>
-
-<p align="center">
-  <img src="./dsh-plugin/assets/screenshots/01-workbench-dark.png" alt="Monochrome minimalist MCU Workbench (Dark)" width="440" />
-  <img src="./dsh-plugin/assets/screenshots/04-workbench-light.png" alt="Monochrome minimalist MCU Workbench (Light)" width="440" />
-</p>
-
-```bash
-mcu-docs install dsh --workspace /path/to/your/firmware-repo
-# Restart DeepSeek Harness so the mounted MCP tools appear in the tool list
-```
-
-</details>
-
-### 2. VS Code (Native `.vsix` Extension + Copilot / Agent Mode)
-
-```bash
-# 1) Install the pre-built VS Code extension (.vsix) directly from GitHub Releases:
-#    https://github.com/rar-zip/mcu-docs-mcp/releases/download/v0.9.0/mcu-docs-vscode-0.9.0.vsix
-code --install-extension mcu-docs-vscode-0.9.0.vsix
-
-# 2) Install the Python hardware engine & wire workspace .vscode/mcp.json:
-pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
-mcu-docs install vscode --workspace /path/to/your/firmware-repo
-```
-Also includes source for the standalone **VS Code Extension** ([`vscode-extension/`](./vscode-extension/README.md)) with C/C++ right-click register lookup, `.ioc` Problems Panel diagnostics, and built-in interactive PDF Manual Viewer.
-
-### 3. OpenAI Codex CLI
-
-```bash
-pip install git+https://github.com/rar-zip/mcu-docs-mcp.git
-mcu-docs install codex --workspace /path/to/your/firmware-repo
-```
-
-### 4. Antigravity / Claude Code / Claude Desktop / Cursor
-
-```bash
-# Claude Code zero-install one-liner:
-claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zip/mcu-docs-mcp mcu-docs-mcp --workspace .
-```
 <details>
 <summary>Antigravity / Claude Desktop / Cursor (<code>mcp_config.json</code>)</summary>
 
@@ -120,17 +67,24 @@ claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zi
   "mcpServers": {
     "mcu_docs_mcp": {
       "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/rar-zip/mcu-docs-mcp",
-        "mcu-docs-mcp",
-        "--workspace",
-        "/path/to/your/firmware-repo"
-      ]
+      "args": ["mcu-docs-mcp", "--workspace", "/path/to/your/firmware-repo"]
     }
   }
 }
 ```
+
+</details>
+
+<details>
+<summary>DeepSeek Harness (<code>dsh</code>) Screenshots</summary>
+
+<p align="center">
+  <img src="./dsh-plugin/assets/screenshots/02-right-viewer-highlight.png" alt="DeepSeek Harness chat alongside docked right-sidebar PDF manual viewer" width="900" />
+</p>
+<p align="center">
+  <img src="./dsh-plugin/assets/screenshots/01-workbench-dark.png" alt="Monochrome MCU Workbench (Dark)" width="440" />
+  <img src="./dsh-plugin/assets/screenshots/04-workbench-light.png" alt="Monochrome MCU Workbench (Light)" width="440" />
+</p>
 
 </details>
 
@@ -140,57 +94,51 @@ claude mcp add mcu-docs --scope user -- uvx --from git+https://github.com/rar-zi
 
 ```mermaid
 flowchart LR
-    A["Firmware Repo<br/>.ioc · .uvprojx · .svd · PDFs"] --> B["mcu-docs-mcp Server<br/>(Python · PyMuPDF · SQLite FTS5)"]
-    B --> C["Deterministic Hardware Engines<br/>SVD (&lt;dim&gt;/&lt;cluster&gt;) · Pin AF · 5x Timing Calcs<br/>HardFault Decoder · F0..H7/U5 Profiles"]
-    B --> D["Line-BBox Manual Index<br/>(section, page, line_no, x0..y1)<br/>LRU Cache + EN/CJK Full-Text"]
-    D --> E["Unified SEP-1865 Viewer (viewer.html)<br/>Ctrl+Scroll HD Zoom · Drag-Drop PDF Import<br/>Cross-Doc Search · Region Box-Select"]
-    E --> F["Antigravity · Claude · VS Code Extension<br/>DeepSeek Harness (dsh) · Codex CLI"]
-    A --> G["GitHub PR Diff Bot &amp; git textconv<br/>mcu-docs diff / git-install"]
+    A["Firmware Repo<br/>.uvprojx · .ioc · .c/.h · .map · PDFs"] --> B["mcu-docs-mcp Engine<br/>(Python · PyMuPDF · SQLite FTS5)"]
+    B --> C["Dual-Source Audit & Analyzer<br/>31 Audit Rules · O(N) C Scanner<br/>ArmLink .map · 8 Optimizer Rules<br/>Mermaid Arch · Sanitized GitHub Kit"]
+    B --> D["Deterministic Silicon Engines<br/>SVD (&lt;dim&gt;/&lt;cluster&gt;) · Pin AF<br/>5x Timing Calcs · HardFault Decoder"]
+    B --> E["Unified SEP-1865 Viewer (viewer.html)<br/>Floating Zoom Pill · Drag-to-Pan<br/>app.openLink · Drag-Drop PDF Import"]
+    E --> F["VS Code · Open VSX · Antigravity<br/>Claude · Cursor · DeepSeek Harness · Codex"]
 ```
 
 ---
 
-## MCP Tools Reference (10 Model Tools + Interactive Viewer)
+## Complete MCP Tools Reference (12 Deterministic Tools)
 
 | Tool | Purpose | Interactive Viewer? |
 | :--- | :--- | :---: |
-| `open_manual_viewer` | Opens the SEP-1865 PDF viewer (`Ctrl+Scroll` auto-HD zoom, drag-drop PDF import, `All Docs`/`This Doc` search, `Region` box-select, reliable OS clipboard copy) | ✅ |
-| `search_manual` | FTS5 hardware-token + CJK search returning `[DocID §Sec, P.x, L.y]` citations + multi-line span highlight | ✅ |
-| `index_pdf_manual` | Indexes any local PDF manual **or entire folder of PDFs** (STM32, GD32, CH32V, ESP32, TI, sensors) | — |
+| `open_manual_viewer` | Opens the SEP-1865 PDF viewer (bottom-left floating zoom pill, `Ctrl+Scroll` HD zoom, drag-to-pan, drag-drop/URL PDF import, `All Docs`/`This Doc` search, `Region` box-select) | ✅ |
+| `search_manual` | FTS5 hardware-token + CJK search returning `[DocID §Sec, P.x, L.y]` citations + multi-line yellow bbox highlight | ✅ |
+| `index_pdf_manual` | Indexes any local PDF manual **or entire folder of PDFs** (STM32, GD32, CH32V, ESP32, RP2040, TI, NXP, sensors) | — |
 | `lookup_register` | CMSIS-SVD lookup (multi-hop `derivedFrom`, `<dim>`, `<cluster>`, reverse hex `0x40010044`) + 32-bit hex bitfield decoder | ✅ |
 | `lookup_pin_af` | Queries `STM32_open_pin_data` XML for valid alternate functions (`PA9` ↔ `USART1_TX AF7`, CubeMX suffix-safe) | — |
 | `calc_peripheral_timing` | Deterministic solver for `TIMx_BDTR.DTG[7:0]`, PWM `PSC/ARR/CCR`, `USART_BRR`, `bxCAN`, and `FDCAN` `NBTP/DBTP` | — |
 | `decode_fault_registers` | Decodes Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` and resolves faulting peripheral addresses via SVD | — |
 | `diff_project_configs` | Semantic `.ioc` & `.uvprojx` diff with derived CAN/FDCAN/UART drift and dropped-file alerts | — |
-| `audit_project` | Full hardware audit against silicon bus limits (`F0..H7/U5`), shoot-through, `CAN1..3`/`FDCAN1..3` `SJW<=TS2` & family-gated Errata | ✅ |
-| `fetch_stm32_data` | Downloads & caches official `STM32_open_pin_data` XML and `cmsis-svd-data` `.svd` via Git Trees API | — |
+| `audit_project` | Dual-source & pure Keil `.uvprojx` hardware audit (31 rules: `F0..H7/U5` clocks, zero-deadtime shoot-through, `UV_*` build/startup/C99/AC6/MicroLIB, cross-source GPIO conflicts, family-gated Errata) | ✅ |
+| `analyze_project` | Single-pass panoramic analyzer: hardware/toolchain profile, clock/pin topology, Mermaid module graph, test readiness verdict, ArmLink `.map` Flash/RAM %, 8 optimization rules & privacy-sanitized GitHub query kit | ✅ |
+| `search_similar_github_projects` | Optional privacy-safe GitHub search using strictly whitelisted MCU/peripheral/library fingerprints (24h cache + graceful offline degradation) | — |
+| `fetch_stm32_data` | Downloads & caches official `STM32_open_pin_data` XML (bundled 2,282-file index, zero GitHub API quota) and `cmsis-svd-data` `.svd` | — |
 
 ---
 
-## Optional Power Tools: GitHub PR Bot & Local `git diff`
+## GitHub PR Bot & Local `git diff`
 
 <p align="center">
   <img src="./docs/assets/pr-diff-preview.svg" alt="GitHub PR semantic diff comment preview" width="840" />
 </p>
 
-- **GitHub PR Bot**: Copy [`.github/workflows/mcu-config-diff.yml`](./.github/workflows/mcu-config-diff.yml) into your firmware repo to post sticky semantic diff warnings on every `.ioc` / `.uvprojx` PR.
+- **GitHub PR Bot**: Copy [`.github/workflows/mcu-config-diff.yml`](./.github/workflows/mcu-config-diff.yml) into your firmware repo for automatic semantic diff comments on `.ioc` / `.uvprojx` PRs.
 - **Local `git diff` Driver**: Run `mcu-docs git-install` once in any firmware repo to turn noisy `.ioc` diffs into clean sorted hardware summaries.
-- **Try the Included STM32F407 Motor Drive Demo**:
-  ```bash
-  git clone https://github.com/rar-zip/mcu-docs-mcp.git && cd mcu-docs-mcp
-  pip install -e ".[dev]"
-  mcu-docs audit examples/stm32f407_motor_drive/motor_ctrl_v2.ioc --uvprojx examples/stm32f407_motor_drive/motor_ctrl_v2.uvprojx
-  mcu-docs viewer
-  ```
 
 ---
 
 ## Supported Silicon & Vendor Manuals
 
 - **Built-in STM32 Bus Profiles** (`silicon_profiles.py`): `STM32F0`, `F1`, `F3`, `F401/411/405/407/429/446`, `F7`, `G0`, `G4`, `L4`, `H7`, `U5`.
-- **Vendor-Agnostic PDF Viewer**: Works with **any** vector PDF manual — **STM32, GD32, WCH CH32V, ESP32, NXP, TI, Nordic**, plus external ICs & sensors (**MPU6050, ADS1256, W25Q128, TMC2209**).
+- **Vendor-Agnostic PDF Viewer**: Works with **any** vector PDF manual — **STM32, GD32, WCH CH32V, ESP32, RP2040/RP2350, NXP, TI, Nordic**, plus sensors & drivers (**MPU6050, ICM-42688-P, ADS1256, W25Q128, TMC2209, DRV8323**).
 
-If `mcu-docs-mcp` saved you from a fried MOSFET, a stuck I2C bus, or an hour of `Ctrl+F` in a 2,000-page PDF, please consider giving it a **Star ⭐** — and tell us which MCU family (GD32, CH32V, ESP32, NXP, TI...) or IDE you want next in [Issues](https://github.com/rar-zip/mcu-docs-mcp/issues)!
+If `mcu-docs-mcp` saved you from a fried MOSFET, a stuck I2C bus, or an hour of `Ctrl+F` in a 2,000-page PDF, please give it a **Star ⭐** and share what MCU or IDE you'd like next in [Issues](https://github.com/rar-zip/mcu-docs-mcp/issues)!
 
 <p align="center">
   <a href="https://glama.ai/mcp/servers/@rar-zip/mcu-docs-mcp">
