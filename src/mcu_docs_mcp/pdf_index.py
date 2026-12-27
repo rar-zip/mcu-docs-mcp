@@ -5,12 +5,14 @@ from __future__ import annotations
 import base64
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import wraps
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sqlite3
+import threading
 
 import pymupdf
 
@@ -40,9 +42,11 @@ _POSIX_PROTECTED_PREFIXES = (
     "/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/var", "/usr", "/bin", "/sbin",
 )
 
+_SENSITIVE_CREDENTIAL_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".kube"})
+
 
 def is_protected_system_path(path: str | Path) -> bool:
-    """Return True if path is a filesystem root or OS-protected system directory/file."""
+    """Return True if path is a filesystem root, OS-protected system directory, or credential dir."""
     try:
         p = Path(path).expanduser().resolve()
     except OSError:
@@ -53,6 +57,9 @@ def is_protected_system_path(path: str | Path) -> bool:
         return True
 
     parts = p.parts
+    for seg in parts:
+        if seg.lower() in _SENSITIVE_CREDENTIAL_DIRS:
+            return True
     if os.name == "nt":
         # parts[0] is drive anchor like 'C:\\', parts[1] is top-level directory
         if len(parts) <= 1:
@@ -155,12 +162,21 @@ class ManualHit:
         }
 
 
+def _locked(fn):
+    @wraps(fn)
+    def _wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return _wrapper
+
+
 class ManualIndex:
     """SQLite FTS5 index mapping PDF manuals down to section, page, visual line number, and bbox."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA busy_timeout = 10000;")
@@ -169,6 +185,7 @@ class ManualIndex:
         self._page_lines_cache: OrderedDict[tuple[str, int], list[dict]] = OrderedDict()
         self._init_schema()
 
+    @_locked
     def close(self) -> None:
         for doc in self._open_docs.values():
             try:
@@ -180,6 +197,7 @@ class ManualIndex:
         self._page_lines_cache.clear()
         self._conn.close()
 
+    @_locked
     def _get_open_doc(self, doc_id: str, file_path: str) -> pymupdf.Document:
         doc = self._open_docs.get(doc_id)
         if doc is not None:
@@ -197,6 +215,7 @@ class ManualIndex:
                 pass
         return doc
 
+    @_locked
     def _invalidate_doc_cache(self, doc_id: str) -> None:
         old = self._open_docs.pop(doc_id, None)
         if old is not None:
@@ -262,6 +281,7 @@ class ManualIndex:
         )
         self._conn.commit()
 
+    @_locked
     def list_document_summaries(self) -> list[dict]:
         """Fast lightweight listing skipping TOC JSON deserialization."""
         rows = self._conn.execute(
@@ -277,6 +297,7 @@ class ManualIndex:
             for r in rows
         ]
 
+    @_locked
     def list_documents(self) -> list[dict]:
         rows = self._conn.execute(
             "SELECT doc_id, title, file_path, page_count, toc_json FROM documents ORDER BY doc_id"
@@ -294,6 +315,7 @@ class ManualIndex:
             )
         return docs
 
+    @_locked
     def delete_document(self, doc_id: str) -> bool:
         """Remove an indexed manual from SQLite + FTS5 and evict its in-memory caches."""
         existing = self._conn.execute(
@@ -393,6 +415,7 @@ class ManualIndex:
             "limits": {"max_depth": max_depth, "max_files": max_files, "max_dirs": max_dirs},
         }
 
+    @_locked
     def get_document(self, doc_id: str) -> dict | None:
         r = self._conn.execute(
             "SELECT doc_id, title, file_path, page_count, toc_json FROM documents WHERE doc_id = ?",
@@ -408,6 +431,7 @@ class ManualIndex:
             "toc": json.loads(r["toc_json"]),
         }
 
+    @_locked
     def index_pdf(
         self,
         pdf_path: str | Path,
@@ -669,6 +693,7 @@ class ManualIndex:
         tokens, _ = ManualIndex._extract_query_terms(query)
         return tokens
 
+    @_locked
     def search(self, query: str, doc_id: str | None = None, limit: int = 6) -> list[ManualHit]:
         clean_query = str(query or "").strip()
         if len(clean_query) > MAX_QUERY_LEN:
@@ -848,6 +873,7 @@ class ManualIndex:
         except sqlite3.OperationalError:
             return []
 
+    @_locked
     def get_page_lines(self, doc_id: str, page: int) -> list[dict]:
         cache_key = (doc_id, page)
         cached_lines = self._page_lines_cache.get(cache_key)
@@ -885,6 +911,7 @@ class ManualIndex:
             self._page_lines_cache.popitem(last=False)
         return out
 
+    @_locked
     def render_page(
         self,
         doc_id: str,

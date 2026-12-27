@@ -6,7 +6,7 @@
 
 ## 核心亮点
 
-- **对话右侧栏原生 PDF 高亮阅读器**：在左侧正常用中文跟 AI 聊天，右侧栏直接并排翻开原厂 PDF 手册并黄框高亮到精确的 `[DocID §章节, P.页码, L.行号]`；**左下角悬浮缩放控件**（`Ctrl+滚轮` 自动升 225 DPI 无级高清缩放）、放大后鼠标拖拽平移、右侧折叠目录，外链一键走系统默认浏览器打开。
+- **对话右侧栏原生 PDF 高亮阅读器**：在左侧正常用中文跟 AI 聊天，右侧栏直接并排翻开原厂 PDF 手册并黄框高亮到精确的 `[DocID §章节, P.页码, L.行号]`；支持**页码直跳输入**、**章节目录即时筛选**、`↑`/`↓` 键盘逐行切换、**左下角悬浮缩放控件**（`Ctrl+滚轮` 自动升 225 DPI 无级高清缩放）、放大后拖拽平移与窄栏抽屉目录，深浅模式切换实时无刷新同步（不重载 PDF），外链一键走系统默认浏览器打开。
 - **双源工程全景分析（纯 Keil `.uvprojx` 零 `.ioc` 也能直接审）**：
   - 只需提供工程目录或 `.uvprojx`，单遍全离线输出硬件画像、时钟/引脚拓扑、Mermaid 模块架构图、上板就绪度评级、ArmLink `.map` 精确 Flash/RAM 占用、8 维实证优化建议（中断阻塞、未开 FPU、`-O0` 等级、缺 DMA、未编译源码）及隐私脱敏 GitHub 同类参考检索。
 - **开箱即用 + 主流芯片手册中心**：
@@ -41,7 +41,7 @@ dsh plugin add dsh-mcu-docs
 
 ## English Overview
 
-Native **DeepSeek Harness (`dsh`)** plugin for STM32 / MCU embedded engineers: monochrome pure-SVG **left-sidebar MCU Workbench**, **native right-sidebar docked PDF highlight viewer** (floating bottom-left zoom pill, right-docked TOC, `Ctrl+Wheel` auto-HD zoom, drag-to-pan, OS browser external links), dual-source & zero-`.ioc` pure Keil `.uvprojx` panoramic analyzer, built-in starter manuals, zero-rate-limit silent background updates (PyPI-first), and **12 strict JSON-Schema hardware tools**.
+Native **DeepSeek Harness (`dsh`)** plugin for STM32 / MCU embedded engineers: monochrome pure-SVG **left-sidebar MCU Workbench**, **native right-sidebar docked PDF highlight viewer** (zero-flicker persistent DOM, direct page-jump, TOC filter, floating bottom-left zoom pill, `Ctrl+Wheel` auto-HD zoom, drag-to-pan, live theme sync without iframe reload, OS browser external links), dual-source & zero-`.ioc` pure Keil `.uvprojx` panoramic analyzer, built-in starter manuals, zero-rate-limit silent background updates (PyPI-first), and **12 strict JSON-Schema hardware tools**.
 
 - **Repository & Issues**: https://github.com/rar-zip/mcu-docs-mcp
 - **License**: MIT

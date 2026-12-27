@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
+from .parsing import safe_parse_xml
+
 
 def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[-1]
@@ -94,8 +96,7 @@ class PinDatabase:
         if not p.is_file():
             raise FileNotFoundError(f"STM32 Pin XML file not found: {p}")
         try:
-            tree = ET.parse(str(p))
-            root = tree.getroot()
+            root = safe_parse_xml(p)
         except ET.ParseError as err:
             raise ValueError(f"Corrupted or invalid STM32 Pin XML file '{p}': {err}") from err
         mcu_name = root.attrib.get("RefName", p.stem)

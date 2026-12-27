@@ -19,7 +19,7 @@
 ---
 
 <p align="center">
-  <img src="./docs/assets/hero-demo-zh.gif" alt="mcu-docs-mcp 中文版演示：左侧零幻觉算出 TIM1_BDTR 死区并审出工程隐患，右侧实时弹开中文版 RM0090 精确高亮对应页和行" width="960" />
+  <img src="./docs/assets/hero-demo-zh.gif" alt="mcu-docs-mcp 四场景中文演示：TIM1_BDTR 死区计算与 RM0090 缩放高亮、双源工程审计与 ES0182 勘误目录筛选、纯 Keil 全景架构与 .map 内存分析、Cortex-M HardFault SVD 反查" width="960" />
 </p>
 
 ## 30 秒搞懂核心能力（不再强依赖 `.ioc`，纯 Keil 也能直接审！）
@@ -28,7 +28,7 @@
 
 - **双源引擎突破（纯 Keil `.uvprojx` 零 `.ioc` 也能审）**：不管工程有没有 CubeMX `.ioc`，把工程目录或 `.uvprojx` 丢给 AI，即可通过单遍 O(N) C 源码扫描 + 9 条 `UV_*` 规则 + 3 条跨源规则 + ArmLink `.map` Flash/RAM 占用解析 + Mermaid 架构依赖图 + 8 维确定性优化建议 + 隐私脱敏 GitHub 同类参考检索，在 **~85 ms** 内完成全离线体检。
 - **杜绝 AI 幻觉与心算死区**：`TIMx_BDTR.DTG[7:0]` 四段非线性死区、PWM `PSC/ARR/CCR`、`USART_BRR`、`bxCAN`/`FDCAN` 位时序、Cortex-M `CFSR`/`HFSR`/`BFAR` 死机诊断全部由本地确定性引擎求解。
-- **全端统一的高清 PDF 行级高亮阅读器**：自动跳转到 `[DocID §章节, P.页码, L.行号]` 并黄框高亮；**左下角悬浮缩放控件**（`Ctrl+滚轮` 自动升 225 DPI 高清缩放）、放大后拖拽平移、右侧折叠目录、框选波形图追问、拖放导入任意品牌 PDF（STM32 / GD32 / CH32V / ESP32 / 传感器手册）。
+- **全端统一的高清 PDF 行级高亮阅读器（持久化零闪烁架构）**：自动跳转到 `[DocID §章节, P.页码, L.行号]` 并黄框高亮；支持**页码直跳输入**、**章节目录即时筛选**、`↑`/`↓` 键盘逐行切换、**左下角悬浮缩放控件**（`Ctrl+滚轮` 自动升 225 DPI 高清缩放）、放大后拖拽平移（框选模式下按住 `Space` 平移）、窄侧栏自适应抽屉、亮/暗主题无刷新实时同步、Antigravity 引用气泡附加与删除二次确认，拖放或 URL 导入任意品牌 PDF（STM32 / GD32 / CH32V / ESP32 / 传感器手册）。
 
 | 你平时直接这样问 AI | AI 在后台自动帮你干什么 | 你立刻得到什么 |
 | :--- | :--- | :--- |
@@ -92,7 +92,7 @@
 
 | 工具名 | 解决什么痛点 | 联动高亮阅读器 |
 | :--- | :--- | :---: |
-| `open_manual_viewer` | 打开高清 PDF 阅读器（左下角悬浮缩放控件、`Ctrl+滚轮` 自动升 225 DPI、放大拖拽平移、拖放/URL 导入 PDF、全库搜索、图示框选） | ✅ |
+| `open_manual_viewer` | 打开零闪烁高清 PDF 阅读器（页码直跳、章节筛选、`↑`/`↓` 逐行切换、左下角悬浮缩放控件、`Ctrl+滚轮` 自动升 225 DPI、拖拽/`Space` 平移、拖放/URL 导入 PDF、全库搜索、图示框选、亮暗主题实时同步） | ✅ |
 | `search_manual` | 中英文原厂 PDF 全文 FTS5 检索，返回 `[DocID §章节, P.页码, L.行号]` 多行黄框高亮 | ✅ |
 | `index_pdf_manual` | 秒级索引任意本地单个 PDF 或**整个芯片手册目录**（STM32/GD32/CH32V/ESP32/传感器） | — |
 | `lookup_register` | CMSIS-SVD 完整解析（多级 `derivedFrom`、`<dim>`、`<cluster>`、Hex 地址反查 `0x40010044`）与 32 位 Hex 逐位解码 | ✅ |
@@ -101,9 +101,17 @@
 | `decode_fault_registers` | 一键解码 Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` 死机现场并反查 SVD 故障外设 | — |
 | `diff_project_configs` | `.ioc` / `.uvprojx` 语义级对比，自动预警 `APB1` 改频导致的 CAN/FDCAN/UART 波特率漂移与 Keil 丢失源文件 | — |
 | `audit_project` | 双源联合 + 纯 Keil `.uvprojx` 硬件审计（31 条规则：`F0..H7/U5` 超频、零死区炸管、`UV_*` 编译/启动文件/C99/AC6/MicroLIB、跨源引脚冲突与勘误表联动） | ✅ |
-| `analyze_project` | 单遍全离线全景分析：硬件与工具链画像、时钟/引脚拓扑、Mermaid 模块架构图、上板就绪评级、ArmLink `.map` Flash/RAM 占用、8 维确定性优化建议与脱敏 GitHub 检索包 | ✅ |
+| `analyze_project` | 单遍全离线全景分析：硬件与工具链画像、时钟/引脚拓扑、Mermaid 模块架构图、上板就绪评级、ArmLink `.map` Flash/RAM 占用、8 维确定性优化建议与脱敏 GitHub 检索包 | — |
 | `search_similar_github_projects` | 严格白名单脱敏的 GitHub 同类开源工程检索（零本地路径/私有名泄露，24h 磁盘缓存，离线优雅降级） | — |
 | `fetch_stm32_data` | 内置 2,282 份 ST 官方 Pin XML 索引零 API 配额直下，自动拉取并缓存 `.svd` 与引脚复用库 | — |
+
+---
+
+## 安全与可靠性加固
+
+- **防 XXE / 实体炸弹与路径越界**：`.uvprojx`、CMSIS-SVD 与 Pin AF XML 统一接入 `safe_parse_xml`（拦截 `<!DOCTYPE` / `<!ENTITY` 与超大文件）；Keil 路径解析严格执行根边界白名单，阻断目录穿越、符号链接逃逸与 Windows ADS。
+- **防 SSRF 与敏感目录隔离**：PDF 直链下载在初始请求与每一跳 HTTP 重定向均执行 DNS 解析与公网 IP 校验（阻断回环/私网/链路本地绕过）；系统目录与敏感凭证目录（`.ssh` / `.aws` / `.gnupg` / `.kube`）均在索引前直接拦截。
+- **多端宿主隔离与并发安全**：本地伴随阅读器与 DSH HTTP 桥接均强制回环 `Host`/`Origin`/`Sec-Fetch-Site`/Token 校验与 `app_*` 工具白名单；VS Code Webview 启用每面板随机 nonce CSP；SEP-1865 模型侧响应内置 `< 1 MiB` 载荷预算，SQLite FTS5 与页面缓存由可重入锁保护。
 
 ---
 

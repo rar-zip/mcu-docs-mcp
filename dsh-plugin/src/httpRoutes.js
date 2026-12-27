@@ -121,6 +121,7 @@ function sendHtml(res, status, html) {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Length': String(body.length),
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   })
   res.end(body)
 }
@@ -206,10 +207,11 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
       if (frame) frame.src = BASE_PATH + "/viewer-frame";
       let lastSeq = 0;
       let viewerReady = false;
+      let currentTheme = detectTheme();
 
       function postToFrame(msg) {
         if (frame && frame.contentWindow) {
-          frame.contentWindow.postMessage(msg, "*");
+          frame.contentWindow.postMessage(msg, window.location.origin);
         }
       }
 
@@ -222,7 +224,27 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
         return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
       }
 
+      function notifyTheme(theme) {
+        if (theme !== "dark" && theme !== "light") return;
+        currentTheme = theme;
+        if (!viewerReady) return;
+        postToFrame({
+          jsonrpc: "2.0",
+          method: "ui/notifications/host-context-changed",
+          params: { theme: currentTheme },
+        });
+      }
+
+      const darkMql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+      if (darkMql && typeof darkMql.addEventListener === "function") {
+        darkMql.addEventListener("change", (ev) => notifyTheme(ev.matches ? "dark" : "light"));
+      }
+
       window.addEventListener("message", async (event) => {
+        if (event.source === window.parent && event.data && event.data.type === "dsh-theme-change") {
+          notifyTheme(event.data.theme);
+          return;
+        }
         if (!frame || event.source !== frame.contentWindow) return;
         const msg = event.data;
         if (!msg || msg.jsonrpc !== "2.0") return;
@@ -236,7 +258,7 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
               hostInfo: { name: "dsh-mcu-docs", version: VERSION },
               hostCapabilities: { openLinks: {} },
               hostContext: {
-                theme: detectTheme(),
+                theme: currentTheme,
                 locale: LOCALE,
               },
             },
@@ -542,7 +564,14 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
           if (!docId) {
             return sendJson(res, 400, { ok: false, error: 'Missing doc_id' })
           }
-          const out = await bridge.callToolRaw('app_delete_doc', { doc_id: docId, lang: defaultLang })
+          const delArgs = { doc_id: docId, lang: defaultLang }
+          if (typeof body.active_doc_id === 'string' && body.active_doc_id.trim()) {
+            delArgs.active_doc_id = body.active_doc_id.trim()
+          }
+          if (typeof body.active_page === 'number' && Number.isInteger(body.active_page) && body.active_page >= 1) {
+            delArgs.active_page = body.active_page
+          }
+          const out = await bridge.callToolRaw('app_delete_doc', delArgs)
           return sendJson(res, 200, {
             ok: !out.isError,
             error: out.isError ? out.text : undefined,

@@ -26,7 +26,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
-// src/extension.ts
+// vscode-extension/src/extension.ts
 var extension_exports = {};
 __export(extension_exports, {
   activate: () => activate,
@@ -37,15 +37,17 @@ var fs2 = __toESM(require("fs"));
 var path2 = __toESM(require("path"));
 var vscode2 = __toESM(require("vscode"));
 
-// src/mcpClient.ts
+// vscode-extension/src/mcpClient.ts
 var import_child_process = require("child_process");
 var fs = __toESM(require("fs"));
 var path = __toESM(require("path"));
+var MAX_STDOUT_BUFFER_BYTES = 32 * 1024 * 1024;
 var McpStdioClient = class {
   constructor(opts) {
     this.opts = opts;
   }
   proc = null;
+  startingPromise = null;
   nextId = 1;
   buffer = "";
   initialized = false;
@@ -63,53 +65,85 @@ var McpStdioClient = class {
     }
     return env3;
   }
+  rejectAllPending(err) {
+    for (const [id, req] of this.pending.entries()) {
+      clearTimeout(req.timer);
+      req.reject(err);
+      this.pending.delete(id);
+    }
+  }
   async ensureStarted() {
     if (this.proc && !this.proc.killed && this.initialized) {
       return;
     }
-    const args = ["-m", "mcu_docs_mcp.mcp_server"];
-    if (this.opts.workspaceDir) {
-      args.push("--workspace", this.opts.workspaceDir);
+    if (this.startingPromise) {
+      return this.startingPromise;
     }
-    if (this.opts.docsDir) {
-      args.push("--docs-dir", this.opts.docsDir);
-    }
-    if (this.opts.language && this.opts.language !== "auto") {
-      args.push("--lang", this.opts.language);
-    }
-    const child = (0, import_child_process.spawn)(this.opts.pythonPath || "python", args, {
-      env: this.buildEnv(),
-      stdio: ["pipe", "pipe", "pipe"]
-    });
-    this.proc = child;
-    this.buffer = "";
-    this.initialized = false;
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => this.handleStdout(chunk));
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
-      this.opts.onLog?.(`[stderr] ${chunk.trimEnd()}`);
-    });
-    child.on("exit", (code, signal) => {
-      this.opts.onLog?.(`[exit] mcu-docs-mcp exited (code=${code}, signal=${signal})`);
-      const err = new Error(`mcu-docs-mcp process exited unexpectedly (code=${code})`);
-      for (const [id, req] of this.pending.entries()) {
-        clearTimeout(req.timer);
-        req.reject(err);
-        this.pending.delete(id);
+    this.startingPromise = (async () => {
+      const args = ["-m", "mcu_docs_mcp.mcp_server"];
+      if (this.opts.workspaceDir) {
+        args.push("--workspace", this.opts.workspaceDir);
       }
-      this.proc = null;
+      if (this.opts.docsDir) {
+        args.push("--docs-dir", this.opts.docsDir);
+      }
+      if (this.opts.language && this.opts.language !== "auto") {
+        args.push("--lang", this.opts.language);
+      }
+      const child = (0, import_child_process.spawn)(this.opts.pythonPath || "python", args, {
+        env: this.buildEnv(),
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+      this.proc = child;
+      this.buffer = "";
       this.initialized = false;
+      child.on("error", (spawnErr) => {
+        const err = new Error(`Failed to launch mcu-docs-mcp (${this.opts.pythonPath || "python"}): ${spawnErr.message}`);
+        this.opts.onLog?.(`[spawn-error] ${err.message}`);
+        this.rejectAllPending(err);
+        if (this.proc === child) {
+          this.proc = null;
+          this.initialized = false;
+        }
+      });
+      child.stdin.on("error", (stdinErr) => {
+        const err = new Error(`mcu-docs-mcp stdin error: ${stdinErr.message}`);
+        this.opts.onLog?.(`[stdin-error] ${err.message}`);
+        this.rejectAllPending(err);
+      });
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk) => this.handleStdout(chunk));
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        this.opts.onLog?.(`[stderr] ${chunk.trimEnd()}`);
+      });
+      child.on("exit", (code, signal) => {
+        this.opts.onLog?.(`[exit] mcu-docs-mcp exited (code=${code}, signal=${signal})`);
+        const err = new Error(`mcu-docs-mcp process exited unexpectedly (code=${code})`);
+        this.rejectAllPending(err);
+        if (this.proc === child) {
+          this.proc = null;
+          this.initialized = false;
+        }
+      });
+      const initResp = await this.sendRaw("initialize", { protocolVersion: "2025-03-26" }, 3e4);
+      if (initResp.error) {
+        throw new Error(`MCP initialize failed: ${initResp.error.message}`);
+      }
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      this.initialized = true;
+    })().finally(() => {
+      this.startingPromise = null;
     });
-    const initResp = await this.sendRaw("initialize", { protocolVersion: "2025-03-26" }, 3e4);
-    if (initResp.error) {
-      throw new Error(`MCP initialize failed: ${initResp.error.message}`);
-    }
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-    this.initialized = true;
+    return this.startingPromise;
   }
   handleStdout(chunk) {
     this.buffer += chunk;
+    if (Buffer.byteLength(this.buffer, "utf8") > MAX_STDOUT_BUFFER_BYTES && !this.buffer.includes("\n")) {
+      this.opts.onLog?.("[buffer-overflow] Dropping oversized stdout frame > 32 MiB");
+      this.buffer = "";
+      return;
+    }
     let newlineIdx = this.buffer.indexOf("\n");
     while (newlineIdx !== -1) {
       const line = this.buffer.slice(0, newlineIdx).trim();
@@ -181,9 +215,27 @@ var McpStdioClient = class {
   }
 };
 
-// src/viewerPanel.ts
+// vscode-extension/src/viewerPanel.ts
+var crypto = __toESM(require("crypto"));
 var vscode = __toESM(require("vscode"));
 var APP_URI = "ui://mcu-docs/viewer.html";
+var ALLOWED_APP_TOOLS = /* @__PURE__ */ new Set([
+  "app_list_docs",
+  "app_render_page",
+  "app_search_in_doc",
+  "app_import_pdf_chunk",
+  "app_import_path",
+  "app_rescan_workspace",
+  "app_delete_doc",
+  "app_copy_to_clipboard",
+  "app_workspace_status",
+  "app_manual_catalog",
+  "app_load_starter_pack",
+  "app_import_url"
+]);
+function isLightThemeKind(kind) {
+  return kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
+}
 var ManualViewerPanel = class _ManualViewerPanel {
   constructor(panel, client, locale, viewerHtml) {
     this.client = client;
@@ -197,7 +249,7 @@ var ManualViewerPanel = class _ManualViewerPanel {
     );
     vscode.window.onDidChangeActiveColorTheme(
       (theme) => {
-        const mode = theme.kind === vscode.ColorThemeKind.Light ? "light" : "dark";
+        const mode = isLightThemeKind(theme.kind) ? "light" : "dark";
         void this.panel.webview.postMessage({
           type: "to-frame",
           payload: {
@@ -262,7 +314,7 @@ var ManualViewerPanel = class _ManualViewerPanel {
     const method = rpc.method;
     const id = rpc.id;
     if (method === "ui/initialize") {
-      const isLight = vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Light;
+      const isLight = isLightThemeKind(vscode.window.activeColorTheme.kind);
       void this.panel.webview.postMessage({
         type: "to-frame",
         payload: {
@@ -292,8 +344,20 @@ var ManualViewerPanel = class _ManualViewerPanel {
     }
     if (method === "tools/call") {
       const params = rpc.params ?? {};
+      const toolName = String(params.name || "");
+      if (!ALLOWED_APP_TOOLS.has(toolName)) {
+        void this.panel.webview.postMessage({
+          type: "to-frame",
+          payload: {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32601, message: `Tool '${toolName}' is not allowed from viewer webview.` }
+          }
+        });
+        return;
+      }
       try {
-        const resp = await this.client.callTool(String(params.name || ""), params.arguments ?? {});
+        const resp = await this.client.callTool(toolName, params.arguments ?? {});
         void this.panel.webview.postMessage({
           type: "to-frame",
           payload: { ...resp, id }
@@ -312,7 +376,12 @@ var ManualViewerPanel = class _ManualViewerPanel {
     }
     if (method === "ui/message") {
       const params = rpc.params ?? {};
-      const prompt = params.content?.text || "";
+      let prompt = "";
+      if (Array.isArray(params.content)) {
+        prompt = params.content.filter((b) => b && typeof b.text === "string").map((b) => b.text).join("\n").trim();
+      } else if (params.content && typeof params.content.text === "string") {
+        prompt = params.content.text.trim();
+      }
       if (prompt) {
         await vscode.env.clipboard.writeText(prompt);
         void vscode.window.showInformationMessage("MCU Docs citation prompt copied to clipboard for Chat.");
@@ -358,12 +427,14 @@ var ManualViewerPanel = class _ManualViewerPanel {
     }
   }
   buildHostHtml(viewerHtml) {
+    const nonce = crypto.randomBytes(16).toString("hex");
     const escapedSrcdoc = viewerHtml.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' data: blob:; script-src 'nonce-${nonce}'; style-src 'unsafe-inline';" />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--vscode-editor-background); }
     iframe { border: none; width: 100%; height: 100%; display: block; }
@@ -371,7 +442,7 @@ var ManualViewerPanel = class _ManualViewerPanel {
 </head>
 <body>
   <iframe id="viewer-frame" srcdoc="${escapedSrcdoc}" sandbox="allow-scripts allow-forms allow-downloads" allow="clipboard-write"></iframe>
-  <script>
+  <script nonce="${nonce}">
     (function () {
       const vscode = acquireVsCodeApi();
       const frame = document.getElementById("viewer-frame");
@@ -400,7 +471,7 @@ var ManualViewerPanel = class _ManualViewerPanel {
   }
 };
 
-// src/extension.ts
+// vscode-extension/src/extension.ts
 function getWorkspaceDir() {
   return vscode2.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }

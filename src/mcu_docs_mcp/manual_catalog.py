@@ -12,9 +12,12 @@ Provides:
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import shutil
+import socket
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -552,6 +555,56 @@ def _sanitize_pdf_filename(url: str, suggested_name: str | None = None) -> str:
     return safe
 
 
+def _validate_remote_url_target(url: str) -> None:
+    """Validate URL scheme and ensure every DNS-resolved IP is globally routable (anti-SSRF)."""
+    clean_url = (url or "").strip()
+    parsed = urllib.parse.urlparse(clean_url)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise ValueError("URL must start with http:// or https://")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("URL is missing a valid hostname.")
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+        raise ValueError(f"Refusing to download from loopback/local hostname: {host!r}")
+
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+
+    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+        if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+            ip_obj = ip_obj.ipv4_mapped
+        if not ip_obj.is_global:
+            raise ValueError(f"Refusing to download from non-public/private/loopback address: {host!r} ({ip_obj})")
+
+    # Check literal IPs (including numeric/hex/octal forms handled by socket) before DNS
+    try:
+        _check_ip(ipaddress.ip_address(host))
+        return
+    except ValueError:
+        pass
+
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Unable to resolve hostname {host!r}: {exc}") from exc
+    if not infos:
+        raise ValueError(f"Unable to resolve hostname {host!r}: no addresses returned")
+    for info in infos:
+        addr = info[4][0]
+        # Strip IPv6 zone index if present
+        addr_clean = addr.split("%", 1)[0]
+        _check_ip(ipaddress.ip_address(addr_clean))
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Enforce SSRF target validation on every HTTP redirect hop."""
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_remote_url_target(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def download_pdf_from_url(
     url: str,
     dest_dir: Path,
@@ -559,15 +612,9 @@ def download_pdf_from_url(
     filename: str | None = None,
     timeout_s: int = 60,
 ) -> Path:
-    """Download a remote PDF URL into `dest_dir` with `%PDF-` header & size checks."""
+    """Download a remote PDF URL into `dest_dir` with SSRF, redirect, `%PDF-` header & size checks."""
     clean_url = (url or "").strip()
-    if not (clean_url.startswith("http://") or clean_url.startswith("https://")):
-        raise ValueError("URL must start with http:// or https://")
-
-    from urllib.parse import urlparse
-    host = (urlparse(clean_url).hostname or "").strip().lower()
-    if not host or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.startswith("169.254."):
-        raise ValueError(f"Refusing to download from loopback/link-local address: {host!r}")
+    _validate_remote_url_target(clean_url)
 
     dest_dir.mkdir(parents=True, exist_ok=True)
     safe_name = _sanitize_pdf_filename(clean_url, filename)
@@ -577,15 +624,24 @@ def download_pdf_from_url(
     req = urllib.request.Request(
         clean_url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 mcu-docs-mcp/0.9.0",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 mcu-docs-mcp/0.9.7",
             "Accept": "application/pdf,application/octet-stream,*/*;q=0.8",
         },
     )
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with opener.open(req, timeout=timeout_s) as resp:
+            final_url = getattr(resp, "geturl", lambda: clean_url)()
+            if final_url and final_url != clean_url:
+                _validate_remote_url_target(final_url)
             content_length = resp.headers.get("Content-Length")
-            if content_length and int(content_length) > MAX_PDF_DOWNLOAD_BYTES:
-                raise ValueError(f"PDF exceeds 80 MB limit ({int(content_length) // (1024 * 1024)} MB).")
+            if content_length:
+                try:
+                    cl_int = int(content_length)
+                except ValueError:
+                    cl_int = 0
+                if cl_int > MAX_PDF_DOWNLOAD_BYTES:
+                    raise ValueError(f"PDF exceeds 80 MB limit ({cl_int // (1024 * 1024)} MB).")
 
             total = 0
             first_chunk = b""

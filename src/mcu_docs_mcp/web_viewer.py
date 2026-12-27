@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as _html
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -15,18 +16,34 @@ from . import __version__
 from .i18n import resolve_lang
 from .mcp_server import McpDocsServer, _load_viewer_html
 
+ALLOWED_APP_TOOLS: frozenset[str] = frozenset({
+    "app_list_docs",
+    "app_render_page",
+    "app_search_in_doc",
+    "app_import_pdf_chunk",
+    "app_import_path",
+    "app_rescan_workspace",
+    "app_delete_doc",
+    "app_copy_to_clipboard",
+    "app_workspace_status",
+    "app_manual_catalog",
+    "app_load_starter_pack",
+    "app_import_url",
+})
+
 
 def _build_host_shell_html(token: str, locale: str, title: str) -> str:
     """Host page embedding viewer.html in an iframe and bridging SEP-1865 postMessage to /rpc."""
     token_json = json.dumps(token)
     locale_json = json.dumps(locale)
     version_json = json.dumps(__version__)
+    safe_title = _html.escape(title)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{title}</title>
+  <title>{safe_title}</title>
   <style>
     html, body {{ margin: 0; padding: 0; height: 100%; overflow: hidden; background: #111827; }}
     iframe {{ border: none; width: 100%; height: 100%; display: block; }}
@@ -47,6 +64,18 @@ def _build_host_shell_html(token: str, locale: str, title: str) -> str:
         if (frame && frame.contentWindow) {{
           frame.contentWindow.postMessage(msg, window.location.origin);
         }}
+      }}
+
+      const darkMql = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+      if (darkMql && typeof darkMql.addEventListener === "function") {{
+        darkMql.addEventListener("change", (ev) => {{
+          if (!viewerReady) return;
+          postToFrame({{
+            jsonrpc: "2.0",
+            method: "ui/notifications/host-context-changed",
+            params: {{ theme: ev.matches ? "dark" : "light" }},
+          }});
+        }});
       }}
 
       window.addEventListener("message", async (event) => {{
@@ -241,10 +270,41 @@ class LocalViewerServer:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "SAMEORIGIN")
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _check_host_and_origin(self, is_post: bool = False) -> bool:
+                sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+                if sec_fetch == "cross-site":
+                    return False
+                actual_port = bridge._httpd.server_address[1] if bridge._httpd else bridge.port
+                allowed_hosts = {
+                    f"127.0.0.1:{actual_port}",
+                    f"localhost:{actual_port}",
+                    f"[::1]:{actual_port}",
+                    f"{bridge.host.lower()}:{actual_port}",
+                }
+                host_hdr = (self.headers.get("Host") or "").strip().lower()
+                if host_hdr not in allowed_hosts:
+                    return False
+                if is_post:
+                    origin = (self.headers.get("Origin") or "").strip().lower()
+                    if origin:
+                        allowed_origins = {f"http://{h}" for h in allowed_hosts}
+                        if origin not in allowed_origins:
+                            return False
+                return True
+
+            def _check_token(self) -> bool:
+                got = self.headers.get("X-MCU-Token") or ""
+                return bool(got) and secrets.compare_digest(got, bridge.token)
+
             def do_GET(self) -> None:  # noqa: N802
+                if not self._check_host_and_origin(is_post=False):
+                    self._send_bytes(HTTPStatus.FORBIDDEN, "application/json", b'{"error":"forbidden_host"}')
+                    return
                 parsed = urlparse(self.path)
                 if parsed.path == "/":
                     self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", shell_html)
@@ -254,7 +314,7 @@ class LocalViewerServer:
                     self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", html)
                     return
                 if parsed.path == "/poll":
-                    if self.headers.get("X-MCU-Token") != bridge.token:
+                    if not self._check_token():
                         self._send_bytes(HTTPStatus.FORBIDDEN, "application/json", b'{"error":"forbidden"}')
                         return
                     qs = parse_qs(parsed.query)
@@ -273,13 +333,20 @@ class LocalViewerServer:
                 self._send_bytes(HTTPStatus.NOT_FOUND, "text/plain", b"Not Found")
 
             def do_POST(self) -> None:  # noqa: N802
+                if not self._check_host_and_origin(is_post=True):
+                    self._send_bytes(HTTPStatus.FORBIDDEN, "application/json", b'{"error":"forbidden_origin"}')
+                    return
                 if self.path != "/rpc":
                     self._send_bytes(HTTPStatus.NOT_FOUND, "application/json", b'{"error":"not_found"}')
                     return
-                if self.headers.get("X-MCU-Token") != bridge.token:
+                if not self._check_token():
                     self._send_bytes(HTTPStatus.FORBIDDEN, "application/json", b'{"error":"forbidden"}')
                     return
-                length = int(self.headers.get("Content-Length") or "0")
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json", b'{"error":"invalid_content_length"}')
+                    return
                 if length <= 0 or length > 25 * 1024 * 1024:
                     self._send_bytes(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "application/json", b'{"error":"invalid_body_size"}')
                     return
@@ -289,6 +356,21 @@ class LocalViewerServer:
                 except json.JSONDecodeError as exc:
                     err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
                     self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json", json.dumps(err).encode("utf-8"))
+                    return
+                if not isinstance(req, dict):
+                    err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid JSON-RPC request"}}
+                    self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json", json.dumps(err).encode("utf-8"))
+                    return
+                req_id = req.get("id")
+                params = req.get("params") if isinstance(req.get("params"), dict) else {}
+                tool_name = params.get("name")
+                if req.get("method") != "tools/call" or not isinstance(tool_name, str) or tool_name not in ALLOWED_APP_TOOLS:
+                    err = {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": -32601, "message": f"Tool or method not allowed on /rpc: {tool_name!r}"},
+                    }
+                    self._send_bytes(HTTPStatus.FORBIDDEN, "application/json", json.dumps(err).encode("utf-8"))
                     return
                 with bridge._rpc_lock:
                     resp = bridge.mcp_server.handle_request(req)

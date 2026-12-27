@@ -9,6 +9,9 @@
       const React = ReactMod && ReactMod.default ? ReactMod.default : ReactMod
       const h = React.createElement
       const { useState, useEffect, useCallback, useMemo } = React
+      const useRef = typeof React.useRef === 'function'
+        ? React.useRef
+        : (initialValue) => useState(() => ({ current: initialValue }))[0]
 
       const NS = 'dsh-mcu-docs'
       const PLUGIN_VERSION = '0.9.7'
@@ -1020,16 +1023,36 @@ body[data-ds-dark-theme] .mcud-right-pane,
         return false
       }
 
+      function detectUiLang() {
+        try {
+          return activeTranslate('tab.viewer') === 'Manual Viewer' ? 'en' : 'zh'
+        } catch {
+          return 'zh'
+        }
+      }
+
       // Right-sidebar docked PDF manual viewer (alongside chat, Antigravity-style)
       function RightSidebarViewerBody() {
         const t = activeTranslate
         const [reloadKey, setReloadKey] = useState(0)
         const isDark = useDarkMode()
+        const initialDarkRef = useRef(isDark)
+        const iframeRef = useRef(null)
+        const uiLang = detectUiLang()
         const viewerUrl = useMemo(() => {
           const base = apiUrl('/dsh-mcu-docs/viewer')
           const sep = base.includes('?') ? '&' : '?'
-          return `${base}${sep}lang=zh&theme=${isDark ? 'dark' : 'light'}&v=${reloadKey}`
-        }, [isDark, reloadKey])
+          return `${base}${sep}lang=${uiLang}&theme=${initialDarkRef.current ? 'dark' : 'light'}&v=${reloadKey}`
+        }, [uiLang, reloadKey])
+
+        useEffect(() => {
+          try {
+            const win = iframeRef.current && iframeRef.current.contentWindow
+            if (win) {
+              win.postMessage({ type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' }, window.location.origin)
+            }
+          } catch {}
+        }, [isDark])
 
         return h(
           'div',
@@ -1062,6 +1085,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
             ),
           ),
           h('iframe', {
+            ref: iframeRef,
             key: reloadKey,
             className: 'mcud-right-frame',
             src: viewerUrl,
@@ -1403,12 +1427,24 @@ body[data-ds-dark-theme] .mcud-right-pane,
         }, [queryMode, queryText])
 
         const isDark = useDarkMode()
+        const initialDarkRef = useRef(isDark)
+        const viewerIframeRef = useRef(null)
+        const uiLang = detectUiLang()
         const services = useHostServices()
         const viewerUrl = useMemo(() => {
           const base = apiUrl('/dsh-mcu-docs/viewer')
           const sep = base.includes('?') ? '&' : '?'
-          return `${base}${sep}lang=zh&theme=${isDark ? 'dark' : 'light'}&v=${viewerReloadKey}`
-        }, [isDark, viewerReloadKey])
+          return `${base}${sep}lang=${uiLang}&theme=${initialDarkRef.current ? 'dark' : 'light'}&v=${viewerReloadKey}`
+        }, [uiLang, viewerReloadKey])
+
+        useEffect(() => {
+          try {
+            const win = viewerIframeRef.current && viewerIframeRef.current.contentWindow
+            if (win) {
+              win.postMessage({ type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' }, window.location.origin)
+            }
+          } catch {}
+        }, [isDark])
 
         const docs = (status && Array.isArray(status.docs)) ? status.docs : []
         const svds = (status && Array.isArray(status.svds)) ? status.svds : []
@@ -1784,10 +1820,11 @@ body[data-ds-dark-theme] .mcud-right-pane,
                     ),
                   ),
                   h('iframe', {
+                    ref: viewerIframeRef,
                     key: viewerReloadKey,
                     className: 'mcud-viewer-frame',
                     src: viewerUrl,
-                    title: 'MCU 手册阅读器',
+                    title: t('right.tabTitle'),
                     allow: 'clipboard-write',
                   }),
                 )

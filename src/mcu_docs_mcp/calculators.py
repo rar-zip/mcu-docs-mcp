@@ -273,10 +273,13 @@ def eval_can_bittiming(
     pclk_mhz = _require_finite_number(pclk_mhz, "pclk_mhz")
     if pclk_mhz <= 0:
         raise ValueError("pclk_mhz must be positive")
+    for param_name, param_val in (("brp", brp), ("ts1", ts1), ("ts2", ts2), ("sjw", sjw)):
+        if isinstance(param_val, bool) or not isinstance(param_val, int):
+            raise ValueError(f"{param_name} must be an integer, got {param_val!r}")
 
     if is_fdcan:
-        if not (1 <= brp <= 1024):
-            raise ValueError(f"FDCAN BRP prescaler must be between 1 and 1024 (got {brp})")
+        if not (1 <= brp <= 512):
+            raise ValueError(f"FDCAN BRP prescaler must be between 1 and 512 (got {brp})")
         if not (1 <= ts1 <= 256):
             raise ValueError(f"FDCAN TimeSeg1 (TS1) must be between 1 and 256 TQ (got {ts1})")
         if not (1 <= ts2 <= 128):
@@ -376,7 +379,7 @@ def calc_can_bittiming(
 
     if best_cfg is None:
         raise ValueError(
-            f"Unable to solve FDCAN bit timing for clk={clk_khz / 1000.0:g} MHz, target={target_kbps:g} kbps"
+            f"Unable to solve bxCAN bit timing for clk={pclk_mhz:g} MHz, target={bitrate_kbps:g} kbps"
         )
     brp, ts1, ts2, tq, actual_kbps, err_pct, sp = best_cfg
     can_btr = ((sjw - 1) << 24) | ((ts2 - 1) << 20) | ((ts1 - 1) << 16) | (brp - 1)

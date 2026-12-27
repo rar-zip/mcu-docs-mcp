@@ -1,7 +1,26 @@
+import * as crypto from "crypto";
 import * as vscode from "vscode";
 import { McpStdioClient } from "./mcpClient";
 
 const APP_URI = "ui://mcu-docs/viewer.html";
+const ALLOWED_APP_TOOLS = new Set([
+  "app_list_docs",
+  "app_render_page",
+  "app_search_in_doc",
+  "app_import_pdf_chunk",
+  "app_import_path",
+  "app_rescan_workspace",
+  "app_delete_doc",
+  "app_copy_to_clipboard",
+  "app_workspace_status",
+  "app_manual_catalog",
+  "app_load_starter_pack",
+  "app_import_url",
+]);
+
+function isLightThemeKind(kind: vscode.ColorThemeKind): boolean {
+  return kind === vscode.ColorThemeKind.Light || kind === vscode.ColorThemeKind.HighContrastLight;
+}
 
 /**
  * Manages the VS Code Webview panel hosting the exact SEP-1865 viewer.html bundle
@@ -31,7 +50,7 @@ export class ManualViewerPanel {
 
     vscode.window.onDidChangeActiveColorTheme(
       (theme) => {
-        const mode = theme.kind === vscode.ColorThemeKind.Light ? "light" : "dark";
+        const mode = isLightThemeKind(theme.kind) ? "light" : "dark";
         void this.panel.webview.postMessage({
           type: "to-frame",
           payload: {
@@ -102,7 +121,7 @@ export class ManualViewerPanel {
     const id = rpc.id;
 
     if (method === "ui/initialize") {
-      const isLight = vscode.window.activeColorTheme.kind === vscode.ColorThemeKind.Light;
+      const isLight = isLightThemeKind(vscode.window.activeColorTheme.kind);
       void this.panel.webview.postMessage({
         type: "to-frame",
         payload: {
@@ -134,8 +153,20 @@ export class ManualViewerPanel {
 
     if (method === "tools/call") {
       const params = (rpc.params as { name?: string; arguments?: Record<string, unknown> } | undefined) ?? {};
+      const toolName = String(params.name || "");
+      if (!ALLOWED_APP_TOOLS.has(toolName)) {
+        void this.panel.webview.postMessage({
+          type: "to-frame",
+          payload: {
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32601, message: `Tool '${toolName}' is not allowed from viewer webview.` },
+          },
+        });
+        return;
+      }
       try {
-        const resp = await this.client.callTool(String(params.name || ""), params.arguments ?? {});
+        const resp = await this.client.callTool(toolName, params.arguments ?? {});
         void this.panel.webview.postMessage({
           type: "to-frame",
           payload: { ...resp, id },
@@ -154,8 +185,17 @@ export class ManualViewerPanel {
     }
 
     if (method === "ui/message") {
-      const params = (rpc.params as { content?: { text?: string } } | undefined) ?? {};
-      const prompt = params.content?.text || "";
+      const params = (rpc.params as { content?: { text?: string } | Array<{ type?: string; text?: string }> } | undefined) ?? {};
+      let prompt = "";
+      if (Array.isArray(params.content)) {
+        prompt = params.content
+          .filter((b) => b && typeof b.text === "string")
+          .map((b) => b.text as string)
+          .join("\n")
+          .trim();
+      } else if (params.content && typeof params.content.text === "string") {
+        prompt = params.content.text.trim();
+      }
       if (prompt) {
         await vscode.env.clipboard.writeText(prompt);
         void vscode.window.showInformationMessage("MCU Docs citation prompt copied to clipboard for Chat.");
@@ -205,6 +245,7 @@ export class ManualViewerPanel {
   }
 
   private buildHostHtml(viewerHtml: string): string {
+    const nonce = crypto.randomBytes(16).toString("hex");
     const escapedSrcdoc = viewerHtml
       .replace(/&/g, "&amp;")
       .replace(/"/g, "&quot;");
@@ -213,6 +254,7 @@ export class ManualViewerPanel {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' data: blob:; script-src 'nonce-${nonce}'; style-src 'unsafe-inline';" />
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: var(--vscode-editor-background); }
     iframe { border: none; width: 100%; height: 100%; display: block; }
@@ -220,7 +262,7 @@ export class ManualViewerPanel {
 </head>
 <body>
   <iframe id="viewer-frame" srcdoc="${escapedSrcdoc}" sandbox="allow-scripts allow-forms allow-downloads" allow="clipboard-write"></iframe>
-  <script>
+  <script nonce="${nonce}">
     (function () {
       const vscode = acquireVsCodeApi();
       const frame = document.getElementById("viewer-frame");

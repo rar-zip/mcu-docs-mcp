@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import xml.etree.ElementTree as ET
 
 _WIN_SYMLINK_REPARSE_TAGS = frozenset({0xA000000C, 0xA0000003})  # SYMLINK, MOUNT_POINT (junction)
 
@@ -578,3 +579,22 @@ def read_text_safe(path: str | Path, *, max_bytes: int = 1_048_576) -> tuple[str
     """Safely read a text file with directory check, size cap, and UTF-8 -> GB18030 fallback."""
     res = read_text_safe_ex(path, max_bytes=max_bytes, head_bytes=max_bytes, tail_bytes=0)
     return res.text, res.encoding
+
+
+_RE_XML_FORBIDDEN = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+def safe_parse_xml(path: str | Path, *, max_bytes: int = 32 * 1024 * 1024) -> ET.Element:
+    """Safely parse an XML file with size cap and DOCTYPE/ENTITY rejection (XXE / Billion Laughs guard)."""
+    p = Path(path)
+    if p.is_dir():
+        raise IsADirectoryError(f"Expected an XML file, got directory: {p}")
+    if not p.is_file():
+        raise FileNotFoundError(f"XML file not found: {p}")
+    size = p.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"XML file '{p.name}' exceeds safety size limit ({size} > {max_bytes} bytes).")
+    raw = p.read_bytes()
+    if _RE_XML_FORBIDDEN.search(raw):
+        raise ValueError("XML DOCTYPE/ENTITY declarations are forbidden for security.")
+    return ET.fromstring(raw)

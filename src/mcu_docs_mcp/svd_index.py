@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from .parsing import parse_mcu_int
+from .parsing import parse_mcu_int, safe_parse_xml
 
 MAX_SVD_DIM = 4096
 
@@ -217,8 +217,7 @@ class SvdDatabase:
         if not p.is_file():
             raise FileNotFoundError(f"CMSIS-SVD file not found: {p}")
         try:
-            tree = ET.parse(str(p))
-            root = tree.getroot()
+            root = safe_parse_xml(p)
         except ET.ParseError as err:
             raise ValueError(f"Corrupted or invalid CMSIS-SVD XML file '{p}': {err}") from err
         device_name = _clean_text(root, "name", p.stem)

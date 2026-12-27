@@ -38,7 +38,7 @@
 - **Right-Click C/C++ Register → Exact PDF Line**:
   - Highlight `TIM1->BDTR`, `SPI_SR_BSY`, or `0x40010044` in `main.c` → right-click → **`MCU Docs: Lookup Selected Register / Symbol in Manual`** to decode CMSIS-SVD bitfields and jump directly to the highlighted Reference Manual page.
 - **Interactive High-Res PDF Manual Viewer**:
-  - Bottom-left floating zoom pill (`Ctrl + Scroll` auto-HD up to 225 DPI), click-and-drag panning, right-docked collapsible TOC, cross-document search (`All Docs` / `This Doc`), clickable `L1..LN` line ruler, diagram box-select (`Region`), and drag-and-drop import for **any** MCU/sensor PDF (STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic, MPU6050, W25Q128...).
+  - Zero-flicker persistent DOM viewer running under a strict nonce CSP & allowlisted `app_*` bridge: **direct page-jump input**, **instant chapter TOC filter**, `↑`/`↓` keyboard line stepping, bottom-left floating zoom pill (`Ctrl + Scroll` auto-HD up to 225 DPI), click-and-drag panning (`Space`-pan in box-select mode), responsive narrow-pane TOC drawer, live VS Code theme sync (including High Contrast Light), cross-document search (`All Docs` / `This Doc`), clickable `L1..LN` line ruler, diagram box-select (`Region`), and drag-and-drop import for **any** MCU/sensor PDF (STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic, MPU6050, W25Q128...).
 - **Cortex-M HardFault Decoder**:
   - Run **`MCU Docs: Decode Cortex-M HardFault`** to decode `SCB->CFSR`/`HFSR`/`BFAR` and reverse-resolve faulting peripheral addresses via SVD.
 - **One-Click Copilot / Agent Mode MCP Wiring**:

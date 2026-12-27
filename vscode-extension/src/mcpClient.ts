@@ -28,8 +28,11 @@ export interface McpClientOptions {
  * Line-delimited JSON-RPC 2.0 stdio client for the local mcu-docs-mcp Python backend.
  * Handles partial pipe chunks, request timeouts, clean restarts, and zero external dependencies.
  */
+const MAX_STDOUT_BUFFER_BYTES = 32 * 1024 * 1024;
+
 export class McpStdioClient {
   private proc: ChildProcessWithoutNullStreams | null = null;
+  private startingPromise: Promise<void> | null = null;
   private nextId = 1;
   private buffer = "";
   private initialized = false;
@@ -54,59 +57,94 @@ export class McpStdioClient {
     return env;
   }
 
+  private rejectAllPending(err: Error): void {
+    for (const [id, req] of this.pending.entries()) {
+      clearTimeout(req.timer);
+      req.reject(err);
+      this.pending.delete(id);
+    }
+  }
+
   private async ensureStarted(): Promise<void> {
     if (this.proc && !this.proc.killed && this.initialized) {
       return;
     }
-    const args = ["-m", "mcu_docs_mcp.mcp_server"];
-    if (this.opts.workspaceDir) {
-      args.push("--workspace", this.opts.workspaceDir);
+    if (this.startingPromise) {
+      return this.startingPromise;
     }
-    if (this.opts.docsDir) {
-      args.push("--docs-dir", this.opts.docsDir);
-    }
-    if (this.opts.language && this.opts.language !== "auto") {
-      args.push("--lang", this.opts.language);
-    }
-
-    const child = spawn(this.opts.pythonPath || "python", args, {
-      env: this.buildEnv(),
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    this.proc = child;
-    this.buffer = "";
-    this.initialized = false;
-
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
-
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      this.opts.onLog?.(`[stderr] ${chunk.trimEnd()}`);
-    });
-
-    child.on("exit", (code, signal) => {
-      this.opts.onLog?.(`[exit] mcu-docs-mcp exited (code=${code}, signal=${signal})`);
-      const err = new Error(`mcu-docs-mcp process exited unexpectedly (code=${code})`);
-      for (const [id, req] of this.pending.entries()) {
-        clearTimeout(req.timer);
-        req.reject(err);
-        this.pending.delete(id);
+    this.startingPromise = (async () => {
+      const args = ["-m", "mcu_docs_mcp.mcp_server"];
+      if (this.opts.workspaceDir) {
+        args.push("--workspace", this.opts.workspaceDir);
       }
-      this.proc = null;
-      this.initialized = false;
-    });
+      if (this.opts.docsDir) {
+        args.push("--docs-dir", this.opts.docsDir);
+      }
+      if (this.opts.language && this.opts.language !== "auto") {
+        args.push("--lang", this.opts.language);
+      }
 
-    const initResp = await this.sendRaw("initialize", { protocolVersion: "2025-03-26" }, 30_000);
-    if (initResp.error) {
-      throw new Error(`MCP initialize failed: ${initResp.error.message}`);
-    }
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-    this.initialized = true;
+      const child = spawn(this.opts.pythonPath || "python", args, {
+        env: this.buildEnv(),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      this.proc = child;
+      this.buffer = "";
+      this.initialized = false;
+
+      child.on("error", (spawnErr) => {
+        const err = new Error(`Failed to launch mcu-docs-mcp (${this.opts.pythonPath || "python"}): ${spawnErr.message}`);
+        this.opts.onLog?.(`[spawn-error] ${err.message}`);
+        this.rejectAllPending(err);
+        if (this.proc === child) {
+          this.proc = null;
+          this.initialized = false;
+        }
+      });
+
+      child.stdin.on("error", (stdinErr) => {
+        const err = new Error(`mcu-docs-mcp stdin error: ${stdinErr.message}`);
+        this.opts.onLog?.(`[stdin-error] ${err.message}`);
+        this.rejectAllPending(err);
+      });
+
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => this.handleStdout(chunk));
+
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk: string) => {
+        this.opts.onLog?.(`[stderr] ${chunk.trimEnd()}`);
+      });
+
+      child.on("exit", (code, signal) => {
+        this.opts.onLog?.(`[exit] mcu-docs-mcp exited (code=${code}, signal=${signal})`);
+        const err = new Error(`mcu-docs-mcp process exited unexpectedly (code=${code})`);
+        this.rejectAllPending(err);
+        if (this.proc === child) {
+          this.proc = null;
+          this.initialized = false;
+        }
+      });
+
+      const initResp = await this.sendRaw("initialize", { protocolVersion: "2025-03-26" }, 30_000);
+      if (initResp.error) {
+        throw new Error(`MCP initialize failed: ${initResp.error.message}`);
+      }
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      this.initialized = true;
+    })().finally(() => {
+      this.startingPromise = null;
+    });
+    return this.startingPromise;
   }
 
   private handleStdout(chunk: string): void {
     this.buffer += chunk;
+    if (Buffer.byteLength(this.buffer, "utf8") > MAX_STDOUT_BUFFER_BYTES && !this.buffer.includes("\n")) {
+      this.opts.onLog?.("[buffer-overflow] Dropping oversized stdout frame > 32 MiB");
+      this.buffer = "";
+      return;
+    }
     let newlineIdx = this.buffer.indexOf("\n");
     while (newlineIdx !== -1) {
       const line = this.buffer.slice(0, newlineIdx).trim();

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
 
-from .parsing import check_unresolved_var_path_security, expand_keil_path_vars, parse_mcu_int, resolve_safe_path
+from .parsing import check_unresolved_var_path_security, expand_keil_path_vars, parse_mcu_int, resolve_safe_path, safe_parse_xml
 
 _CUBEMX_SUBDIR_NAMES = frozenset(
     {"mdk-arm", "mdk_arm", "mdk", "project", "proj", "user", "ewarm", "keil", "uvision"}
@@ -147,8 +147,7 @@ def parse_uvprojx_file(path: str | Path, *, project_root: str | Path | None = No
         raise FileNotFoundError(f"Keil project file not found: {proj_path}")
 
     try:
-        tree = ET.parse(str(proj_path))
-        root = tree.getroot()
+        root = safe_parse_xml(proj_path)
     except ET.ParseError as err:
         raise ValueError(f"Corrupted or invalid Keil .uvprojx XML file '{proj_path}': {err}") from err
     except OSError as err:

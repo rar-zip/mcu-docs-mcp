@@ -21,7 +21,7 @@
 ---
 
 <p align="center">
-  <img src="./docs/assets/hero-demo.gif" alt="mcu-docs-mcp live demo: AI calculates exact TIM1_BDTR dead-time and audits hardware configs while opening RM0090 highlighted at the exact page and line" width="960" />
+  <img src="./docs/assets/hero-demo.gif" alt="mcu-docs-mcp 4-scene live demo: TIM1_BDTR dead-time math + RM0090 zoom highlight, dual-source Keil/CubeMX audit + ES0182 Errata TOC filter, panoramic .map &amp; architecture analysis, and Cortex-M HardFault SVD triage" width="960" />
 </p>
 
 ## Why `mcu-docs-mcp`? (Dual-Source Hardware Engine + Highlighted PDF Viewer)
@@ -30,7 +30,7 @@
 
 - **Zero-`.ioc` Pure Keil `.uvprojx` Auditing & Panoramic Analysis**: No CubeMX `.ioc` file? No problem. Point it at any Keil MDK project folder—single-pass O(N) C source scanning + 9 `UV_*` build rules + 3 cross-source rules + ArmLink `.map` Flash/RAM analysis + Mermaid module architecture graph + 8 evidence-backed optimization diagnostics + privacy-sanitized GitHub open-source reference search (`~85 ms`/project, 100% offline).
 - **Exact Hardware Math & SVD Grounding**: Never lets an LLM do mental math on `TIMx_BDTR.DTG[7:0]` 4-range dead-time, PWM `PSC/ARR/CCR`, `USART_BRR`, `bxCAN`/`FDCAN` bit timing, or Cortex-M `CFSR`/`HFSR`/`BFAR` HardFault registers.
-- **Line-BBox PDF Manual Viewer**: Auto-jumps to `[DocID §Section, P.Page, L.Line]` with yellow bounding-box highlights, bottom-left floating zoom pill (`Ctrl + Scroll` auto-HD up to 225 DPI), drag-to-pan, right-docked TOC, diagram box-select, and drag-and-drop import for **any** MCU or sensor datasheet (STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic, MPU6050, W25Q128...).
+- **Zero-Flicker Line-BBox PDF Manual Viewer**: Persistent DOM architecture (preserves scroll, focus, and IME on every click) with yellow bounding-box highlights at `[DocID §Section, P.Page, L.Line]`, **direct page-jump input**, **instant chapter TOC filter**, `↑`/`↓` keyboard line stepping, bottom-left floating zoom pill (`Ctrl + Scroll` auto-HD up to 225 DPI), drag-to-pan (`Space`-pan in box-select mode), responsive narrow-pane TOC drawer, live host light/dark theme sync, Antigravity citation pill context, 2-click delete protection, and drag-and-drop / URL import for **any** MCU or sensor datasheet (STM32, GD32, CH32V, ESP32, RP2040, NXP, TI, Nordic, MPU6050, W25Q128...).
 
 | What you ask your AI | What `mcu-docs-mcp` runs automatically | What you get back |
 | :--- | :--- | :--- |
@@ -97,7 +97,7 @@ flowchart LR
     A["Firmware Repo<br/>.uvprojx · .ioc · .c/.h · .map · PDFs"] --> B["mcu-docs-mcp Engine<br/>(Python · PyMuPDF · SQLite FTS5)"]
     B --> C["Dual-Source Audit & Analyzer<br/>31 Audit Rules · O(N) C Scanner<br/>ArmLink .map · 8 Optimizer Rules<br/>Mermaid Arch · Sanitized GitHub Kit"]
     B --> D["Deterministic Silicon Engines<br/>SVD (&lt;dim&gt;/&lt;cluster&gt;) · Pin AF<br/>5x Timing Calcs · HardFault Decoder"]
-    B --> E["Unified SEP-1865 Viewer (viewer.html)<br/>Floating Zoom Pill · Drag-to-Pan<br/>app.openLink · Drag-Drop PDF Import"]
+    B --> E["Unified SEP-1865 Viewer (viewer.html)<br/>Zero-Flicker DOM · Page-Jump &amp; TOC Filter<br/>Floating Zoom Pill · Drag/Space-Pan · Live Theme Sync"]
     E --> F["VS Code · Open VSX · Antigravity<br/>Claude · Cursor · DeepSeek Harness · Codex"]
 ```
 
@@ -107,7 +107,7 @@ flowchart LR
 
 | Tool | Purpose | Interactive Viewer? |
 | :--- | :--- | :---: |
-| `open_manual_viewer` | Opens the SEP-1865 PDF viewer (bottom-left floating zoom pill, `Ctrl+Scroll` HD zoom, drag-to-pan, drag-drop/URL PDF import, `All Docs`/`This Doc` search, `Region` box-select) | ✅ |
+| `open_manual_viewer` | Opens the zero-flicker SEP-1865 PDF viewer (direct page-jump, TOC filter, `↑`/`↓` line stepping, bottom-left floating zoom pill, `Ctrl+Scroll` HD zoom, drag/`Space`-pan, drag-drop/URL PDF import, `All Docs`/`This Doc` search, `Region` box-select, live host theme sync) | ✅ |
 | `search_manual` | FTS5 hardware-token + CJK search returning `[DocID §Sec, P.x, L.y]` citations + multi-line yellow bbox highlight | ✅ |
 | `index_pdf_manual` | Indexes any local PDF manual **or entire folder of PDFs** (STM32, GD32, CH32V, ESP32, RP2040, TI, NXP, sensors) | — |
 | `lookup_register` | CMSIS-SVD lookup (multi-hop `derivedFrom`, `<dim>`, `<cluster>`, reverse hex `0x40010044`) + 32-bit hex bitfield decoder | ✅ |
@@ -116,9 +116,17 @@ flowchart LR
 | `decode_fault_registers` | Decodes Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR` and resolves faulting peripheral addresses via SVD | — |
 | `diff_project_configs` | Semantic `.ioc` & `.uvprojx` diff with derived CAN/FDCAN/UART drift and dropped-file alerts | — |
 | `audit_project` | Dual-source & pure Keil `.uvprojx` hardware audit (31 rules: `F0..H7/U5` clocks, zero-deadtime shoot-through, `UV_*` build/startup/C99/AC6/MicroLIB, cross-source GPIO conflicts, family-gated Errata) | ✅ |
-| `analyze_project` | Single-pass panoramic analyzer: hardware/toolchain profile, clock/pin topology, Mermaid module graph, test readiness verdict, ArmLink `.map` Flash/RAM %, 8 optimization rules & privacy-sanitized GitHub query kit | ✅ |
+| `analyze_project` | Single-pass panoramic analyzer: hardware/toolchain profile, clock/pin topology, Mermaid module graph, test readiness verdict, ArmLink `.map` Flash/RAM %, 8 optimization rules & privacy-sanitized GitHub query kit | — |
 | `search_similar_github_projects` | Optional privacy-safe GitHub search using strictly whitelisted MCU/peripheral/library fingerprints (24h cache + graceful offline degradation) | — |
 | `fetch_stm32_data` | Downloads & caches official `STM32_open_pin_data` XML (bundled 2,282-file index, zero GitHub API quota) and `cmsis-svd-data` `.svd` | — |
+
+---
+
+## Security & Reliability Hardening
+
+- **XML & Parser Defenses**: Unified `safe_parse_xml` rejects `<!DOCTYPE` / `<!ENTITY` (XXE & Billion Laughs) and oversized XML inputs across `.uvprojx`, CMSIS-SVD, and Pin AF XML parsers; Keil path validation enforces strict root-containment whitelists against traversal, symlinks, and Windows ADS.
+- **Anti-SSRF & Credential Isolation**: Remote PDF URL imports resolve DNS and verify every IP is globally routable on both initial requests and every HTTP redirect hop; protected OS roots and credential folders (`.ssh`, `.aws`, `.gnupg`, `.kube`) are blocked before any filesystem scan.
+- **Host Bridge & Protocol Isolation**: Local `web_viewer` and DSH HTTP bridges enforce loopback `Host` / `Origin` / `Sec-Fetch-Site` / token checks and strict `app_*` tool allowlists; VS Code Webview runs under a per-panel cryptographic nonce CSP; SEP-1865 model payloads stay within `< 1 MiB` trajectory budgets and `ManualIndex` guards SQLite FTS5 + caches with a re-entrant lock.
 
 ---
 

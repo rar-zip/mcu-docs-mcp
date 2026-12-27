@@ -36,9 +36,9 @@ from .uvprojx_parser import parse_uvprojx_file
 from .workspace_state import WorkspaceRegistry
 
 _SHORT_STRING_PARAMS = {
-    "query", "doc_id", "fallback_doc_id", "peripheral", "part", "mcu",
+    "query", "doc_id", "fallback_doc_id", "active_doc_id", "peripheral", "part", "mcu",
     "target_name", "decode_hex", "cfsr", "hfsr", "bfar", "mmfar", "vendor",
-    "mode", "lang", "upload_id",
+    "mode", "lang", "upload_id", "goal", "title",
 }
 _PATH_STRING_PARAMS = {
     "path", "ioc_path", "uvprojx_path", "ioc_before", "ioc_after",
@@ -47,6 +47,12 @@ _PATH_STRING_PARAMS = {
 }
 _INT_OR_STR_HEX_PARAMS = {"cfsr", "hfsr", "bfar", "mmfar", "decode_hex"}
 _UNBOUNDED_STRING_PARAMS = {"chunk_b64", "text"}
+
+_MAX_CLIPBOARD_CHARS = 262_144
+_MAX_CHUNK_B64_CHARS = 4 * 1024 * 1024
+_MAX_HIGHLIGHT_LINES = 200
+_MAX_STDIO_LINE_BYTES = 32 * 1024 * 1024
+_MAX_INLINE_TOC_ENTRIES = 250
 
 APP_URI = "ui://mcu-docs/viewer.html"
 UI_MIME = "text/html;profile=mcp-app"
@@ -101,6 +107,7 @@ class McpDocsServer:
         lang: str | None = None,
         include_toc: bool = True,
         dpi: int = 125,
+        budget_for_model: bool = False,
     ) -> dict | None:
         docs = self._doc_summaries()
         if not docs:
@@ -114,6 +121,29 @@ class McpDocsServer:
             dpi=dpi,
             include_toc=include_toc,
         )
+        if budget_for_model:
+            img_url = str(rendered.get("image_data_url") or "")
+            if len(img_url) > 620_000 and dpi > 96:
+                rendered = self.registry.index.render_page(
+                    doc_id=target_doc,
+                    page=page,
+                    highlight_lines=highlight_lines or [],
+                    dpi=96,
+                    include_toc=include_toc,
+                )
+                img_url = str(rendered.get("image_data_url") or "")
+            if len(img_url) > 650_000 and int(rendered.get("dpi") or dpi) > 72:
+                rendered = self.registry.index.render_page(
+                    doc_id=target_doc,
+                    page=page,
+                    highlight_lines=highlight_lines or [],
+                    dpi=72,
+                    include_toc=include_toc,
+                )
+            toc = rendered.get("toc")
+            if include_toc and isinstance(toc, list) and len(toc) > _MAX_INLINE_TOC_ENTRIES:
+                rendered["toc"] = toc[:_MAX_INLINE_TOC_ENTRIES]
+                rendered["toc_truncated"] = True
         rendered["docs"] = docs
         rendered["lang"] = eff_lang
         if hits is not None:
@@ -263,7 +293,7 @@ class McpDocsServer:
             "ui": {"resourceUri": APP_URI},
             "com.google.antigravity/ui": {
                 "entrypoints": [
-                    {"type": "aux_pane", "title": "MCU Manual Viewer"},
+                    {"type": "aux_pane", "title": "MCU Manual Viewer", "hideFloatingComposer": True},
                     {"type": "global", "title": "MCU Manual Viewer"},
                 ]
             },
@@ -445,7 +475,6 @@ class McpDocsServer:
                         "lang": lang_prop,
                     },
                 },
-                "_meta": inline_meta,
             },
             {
                 "name": "search_similar_github_projects",
@@ -585,6 +614,8 @@ class McpDocsServer:
                     "type": "object",
                     "properties": {
                         "doc_id": {"type": "string"},
+                        "active_doc_id": {"type": "string"},
+                        "active_page": {"type": "integer"},
                         "lang": lang_prop,
                     },
                     "required": ["doc_id"],
@@ -687,7 +718,6 @@ class McpDocsServer:
                 continue
             spec = props.get(k)
             if spec is None:
-                cleaned[k] = v
                 continue
 
             expected_raw = spec.get("type")
@@ -701,10 +731,14 @@ class McpDocsServer:
                 if not isinstance(v, str):
                     return None, f"Invalid parameter '{k}': expected string, got {type(v).__name__}."
                 val = v if k in _UNBOUNDED_STRING_PARAMS else v.strip()
+                if k == "text" and len(val) > _MAX_CLIPBOARD_CHARS:
+                    return None, f"Invalid parameter '{k}': exceeds max length ({_MAX_CLIPBOARD_CHARS} chars)."
+                if k == "chunk_b64" and len(val) > _MAX_CHUNK_B64_CHARS:
+                    return None, f"Invalid parameter '{k}': exceeds max length ({_MAX_CHUNK_B64_CHARS} chars)."
                 if k in _SHORT_STRING_PARAMS and len(val) > MAX_QUERY_LEN:
                     return None, f"Invalid parameter '{k}': exceeds max length ({MAX_QUERY_LEN} chars)."
-                if k in _PATH_STRING_PARAMS and len(val) > 4096:
-                    return None, f"Invalid parameter '{k}': path exceeds max length (4096 chars)."
+                if (k in _PATH_STRING_PARAMS or k == "url") and len(val) > 4096:
+                    return None, f"Invalid parameter '{k}': path/url exceeds max length (4096 chars)."
                 if k not in _UNBOUNDED_STRING_PARAMS and len(val) > 8192:
                     return None, f"Invalid parameter '{k}': exceeds max length (8192 chars)."
                 if "enum" in spec and val and val not in spec["enum"]:
@@ -725,6 +759,8 @@ class McpDocsServer:
             elif "array" in expected_types:
                 if not isinstance(v, list):
                     return None, f"Invalid parameter '{k}': expected array, got {type(v).__name__}."
+                if k == "highlight_lines" and len(v) > _MAX_HIGHLIGHT_LINES:
+                    return None, f"Invalid parameter '{k}': too many items (max {_MAX_HIGHLIGHT_LINES})."
                 item_type = (spec.get("items") or {}).get("type")
                 if item_type == "integer":
                     if any(isinstance(x, bool) or not isinstance(x, int) for x in v):
@@ -781,7 +817,7 @@ class McpDocsServer:
             query = str(args.get("query") or "").strip()
             raw_doc_id = args.get("doc_id")
             doc_id = str(raw_doc_id).strip() if raw_doc_id else None
-            page = int(args.get("page") or 1)
+            page = max(1, int(args.get("page") or 1))
             hl_lines: list[int] = []
             hits_data: list[dict] = []
             banner_title = ""
@@ -806,12 +842,12 @@ class McpDocsServer:
                     top = hits[0]
                     doc_id = top.doc_id
                     page = top.page
-                    hl_lines = list(range(top.line_no, top.line_end + 1))
+                    hl_lines = list(range(top.line_no, min(top.line_end, top.line_no + _MAX_HIGHLIGHT_LINES - 1) + 1))
                     banner_title = f"已定位 {top.citation}" if zh else f"Located {top.citation}"
                     banner_sub = top.text
             elif args.get("line_start"):
-                ls = int(args["line_start"])
-                le = int(args.get("line_end") or ls)
+                ls = max(1, int(args["line_start"]))
+                le = max(ls, min(ls + _MAX_HIGHLIGHT_LINES - 1, int(args.get("line_end") or ls)))
                 hl_lines = list(range(ls, le + 1))
             elif zh and not doc_id:
                 # Prefer Chinese excerpt when opening default viewer in Chinese mode
@@ -829,10 +865,14 @@ class McpDocsServer:
                 banner_subtitle=banner_sub,
                 query=query,
                 lang=eff_lang,
+                budget_for_model=True,
             )
             if viewer is None:
                 msg = "尚未索引任何 PDF 手册，请先调用 index_pdf_manual。" if zh else "No PDF manuals indexed yet. Call index_pdf_manual first."
-                return {"content": [{"type": "text", "text": msg}]}
+                return {
+                    "content": [{"type": "text", "text": msg}],
+                    "structuredContent": {"docs": [], "empty": True, "lang": eff_lang},
+                }
             text_summary = (
                 (f"已打开 {viewer['doc_id']} 第 {viewer['page']}/{viewer['page_count']} 页。" + (f" 已高亮行 {hl_lines}。" if hl_lines else ""))
                 if zh
@@ -850,19 +890,20 @@ class McpDocsServer:
                 msg = f"未在手册中找到与 '{query}' 匹配的内容。" if zh else f"No manual matches found for '{query}'."
                 return {
                     "content": [{"type": "text", "text": msg}],
-                    "structuredContent": {"hits": []},
+                    "structuredContent": {"hits": [], "docs": self._doc_summaries(), "empty": True, "lang": eff_lang},
                 }
 
             top = hits[0]
             viewer = self._build_viewer_state(
                 doc_id=top.doc_id,
                 page=top.page,
-                highlight_lines=list(range(top.line_no, top.line_end + 1)),
+                highlight_lines=list(range(top.line_no, min(top.line_end, top.line_no + _MAX_HIGHLIGHT_LINES - 1) + 1)),
                 hits=hits_data,
                 banner_title=f"最佳匹配 {top.citation}" if zh else f"Top Hit {top.citation}",
                 banner_subtitle=top.text,
                 query=query,
                 lang=eff_lang,
+                budget_for_model=True,
             )
             header = f"共找到 {len(hits)} 条与 `{query}` 匹配的手册原文：" if zh else f"Found {len(hits)} hit(s) for `{query}`:"
             lines_out = [header]
@@ -929,6 +970,7 @@ class McpDocsServer:
                     banner_subtitle=top.citation,
                     query=query,
                     lang=eff_lang,
+                    budget_for_model=True,
                 )
 
             payload = {"registers": regs, "decoded": decoded, "manual_citations": [h.citation for h in manual_hits]}
@@ -1113,11 +1155,12 @@ class McpDocsServer:
                 viewer = self._build_viewer_state(
                     doc_id=cite["doc_id"],
                     page=int(cite["page"]),
-                    highlight_lines=list(range(line_no, max(line_no, line_end) + 1)),
+                    highlight_lines=list(range(line_no, min(max(line_no, line_end), line_no + _MAX_HIGHLIGHT_LINES - 1) + 1)),
                     banner_title=(f"审计命中: {f_title}" if zh else f"Audit Finding: {f_title}"),
                     banner_subtitle=cite.get("citation", ""),
                     banner_severity=f_sev,
                     lang=eff_lang,
+                    budget_for_model=True,
                 )
             proj_label = (
                 report.get("mcu", {}).get("user_name")
@@ -1440,12 +1483,35 @@ class McpDocsServer:
 
         if name == "app_delete_doc":
             doc_id = str(args["doc_id"])
+            active_doc_id = str(args.get("active_doc_id") or "").strip() or None
+            active_page = max(1, int(args.get("active_page") or 1))
             removed = self.registry.remove_document(doc_id, delete_managed_file=False)
             docs = self._doc_summaries()
-            viewer = self._build_viewer_state(lang=eff_lang, include_toc=True) if docs else None
+            doc_ids = {d["doc_id"] for d in docs}
+            if docs:
+                if active_doc_id and active_doc_id != doc_id and active_doc_id in doc_ids:
+                    viewer = self._build_viewer_state(
+                        doc_id=active_doc_id,
+                        page=active_page,
+                        lang=eff_lang,
+                        include_toc=False,
+                    )
+                else:
+                    viewer = self._build_viewer_state(lang=eff_lang, include_toc=True)
+            else:
+                viewer = None
+            sc_payload: dict[str, Any] = {
+                "removed": removed,
+                "doc_id": doc_id,
+                "docs": docs,
+                "viewer_state": viewer,
+            }
+            if not docs:
+                sc_payload["empty"] = True
+                sc_payload["lang"] = eff_lang
             return {
                 "content": [{"type": "text", "text": f"Removed '{doc_id}': {removed}"}],
-                "structuredContent": {"removed": removed, "doc_id": doc_id, "docs": docs, "viewer_state": viewer},
+                "structuredContent": sc_payload,
             }
 
         if name == "app_copy_to_clipboard":
@@ -1580,9 +1646,22 @@ def run_stdio_server(server: McpDocsServer) -> None:
     stdin_buf = sys.stdin.buffer
     stdout_buf = sys.stdout.buffer
     while True:
-        raw_line = stdin_buf.readline()
+        raw_line = stdin_buf.readline(_MAX_STDIO_LINE_BYTES + 1)
         if not raw_line:
             break
+        if len(raw_line) > _MAX_STDIO_LINE_BYTES and not raw_line.endswith(b"\n"):
+            while True:
+                discard = stdin_buf.readline(65536)
+                if not discard or discard.endswith(b"\n"):
+                    break
+            resp = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Request exceeds maximum line size limit."},
+            }
+            stdout_buf.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            stdout_buf.flush()
+            continue
         line = raw_line.decode("utf-8", errors="replace").strip()
         if not line:
             continue
