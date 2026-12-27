@@ -453,10 +453,17 @@ class ManualIndex:
         file_hash = _sha256_file(path)
 
         existing = self._conn.execute(
-            "SELECT sha256, page_count, title FROM documents WHERE doc_id = ?",
+            "SELECT sha256, page_count, title, file_path FROM documents WHERE doc_id = ?",
             (resolved_id,),
         ).fetchone()
         if not force and existing is not None and existing["sha256"] == file_hash:
+            if existing["file_path"] != str(path):
+                with self._conn:
+                    self._conn.execute(
+                        "UPDATE documents SET file_path = ? WHERE doc_id = ?",
+                        (str(path), resolved_id),
+                    )
+                self._invalidate_doc_cache(resolved_id)
             line_count = self._conn.execute(
                 "SELECT COUNT(*) AS cnt FROM lines WHERE doc_id = ?",
                 (resolved_id,),

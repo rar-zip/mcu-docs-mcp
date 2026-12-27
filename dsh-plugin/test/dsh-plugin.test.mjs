@@ -6,7 +6,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { apply, compileParameters } from '../src/index.js'
 import { compareSemver, isSameMajorUpdate, McuMcpBridge, parseTagFromReleaseUrl } from '../src/mcpBridge.js'
-import { isValidHttpUrl } from '../src/httpRoutes.js'
+import { isAllowedOrigin, isValidHttpUrl } from '../src/httpRoutes.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_ROOT = path.resolve(HERE, '..')
@@ -216,6 +216,11 @@ try {
     assert.equal(starterResp.ok, true)
     assert.ok(starterResp.result && starterResp.result.viewer_state)
     assert.ok(viewerHtml.includes('/viewer-frame'))
+    assert.ok(viewerHtml.includes('themeVariables'), 'DSH viewer host must inject host CSS style variables')
+    assert.ok(viewerHtml.includes('safeOrigin'), 'DSH viewer host must guard postMessage targetOrigin for dsh-app://')
+    assert.equal(isAllowedOrigin('http://localhost:4321', '127.0.0.1:4321'), true, 'Same-port loopback alias must be allowed')
+    assert.equal(isAllowedOrigin('http://localhost:9999', '127.0.0.1:4321'), false, 'Cross-port loopback must remain blocked')
+    assert.equal(isAllowedOrigin('dsh-app://app', '127.0.0.1:4321'), true, 'DSH Desktop custom scheme origin must be allowed')
     assert.ok(frameHtml.includes('<!DOCTYPE html>') || frameHtml.includes('<html'))
     assert.ok(frameHtml.includes('pannable'), 'Built viewer.html must include drag-to-pan support')
     assert.ok(frameHtml.includes('border-left: 1px solid'), 'Built viewer.html must place TOC on the right')
@@ -406,9 +411,25 @@ try {
     assert.equal(r3.error, null)
     assert.equal(r3.latestVersion, '0.9.7')
     assert.equal(r3.dshTgzUrl, 'https://example.invalid/dsh-mcu-docs-0.9.7.tgz')
-    assert.equal(calls.length, 3)
+    assert.equal(calls.length, 4)
 
-    // All 3 fail -> returns combined error cleanly
+    // Tier 3 (PyPI JSON fallback) succeeds when GitHub web & raw fail
+    globalThis.fetch = async (url) => {
+      if (String(url).includes('pypi.org/pypi/mcu-docs-mcp/json')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ info: { version: '0.9.9' } }),
+        }
+      }
+      throw new Error('github blocked')
+    }
+    const rPypi = await updateBridge.checkForUpdates('0.9.0', { force: true })
+    assert.equal(rPypi.error, null)
+    assert.equal(rPypi.latestVersion, '0.9.9')
+    assert.equal(rPypi.hasUpdate, true)
+
+    // All 4 fail -> returns combined error cleanly
     globalThis.fetch = async (url) => {
       if (String(url).includes('api.github.com')) {
         return { ok: false, status: 403, headers: new Headers() }
@@ -466,16 +487,19 @@ try {
     assert.equal(silentFailRes.triggered, true)
     assert.equal(silentBridge.getUpdateStatus().status, 'idle', 'silent offline failure must stay idle, not failed')
     assert.equal(silentBridge.getUpdateStatus().error, null)
-    assert.equal(spawnedCalls.length, 2, 'must try PyPI first then fall back to GitHub git URL')
+    assert.ok(spawnedCalls.length >= 2 && spawnedCalls.length <= 3, 'must try PyPI (plus direct pip fallback if using pip) then fall back to GitHub git URL')
     assert.ok(spawnedCalls[0].args.includes('mcu-docs-mcp'))
-    assert.ok(spawnedCalls[1].args.some((a) => a.includes('github.com')))
+    if (spawnedCalls.length === 3) {
+      assert.ok(spawnedCalls[1].args.includes('mcu-docs-mcp') && !spawnedCalls[1].args.includes('--user'), 'second pip attempt must omit --user for Conda/venv')
+    }
+    assert.ok(spawnedCalls[spawnedCalls.length - 1].args.some((a) => a.includes('github.com')))
     silentBridge.dispose()
   } finally {
     globalThis.fetch = origFetch
     updateBridge.dispose()
   }
 
-  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, Chinese README, catalog/starter, 3-tier auto-updater, 12 JSON-Schema tools, 12x concurrent HTTP burst & right-sidebar PDF tab verified!')
+  console.log('dsh-plugin STRESS & E2E PASS: zero emojis, Chinese README, catalog/starter, 4-tier auto-updater, 12 JSON-Schema tools, 12x concurrent HTTP burst & right-sidebar PDF tab verified!')
 } finally {
   for (const d of disposers) {
     try { d() } catch {}

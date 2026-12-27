@@ -267,3 +267,28 @@ def test_rebuilt_viewer_html_ui_and_protocol_invariants() -> None:
     assert viewer_html.find('id="viewport"') < viewer_html.find('<aside class="sidebar')
     assert "design_resource_detail" not in viewer_html
     assert "ST 官网" not in viewer_html
+
+
+def test_index_pdf_heals_stale_file_path_when_sha256_matches(tmp_path: Path) -> None:
+    from mcu_docs_mcp.pdf_index import ManualIndex
+
+    (tmp_path / "old_dir").mkdir()
+    (tmp_path / "new_dir").mkdir()
+    old_path = _make_sample_pdf(tmp_path / "old_dir" / "RM0440.pdf", "26.4.18 TIMx_BDTR", ["DTG dead-time"])
+    new_path = tmp_path / "new_dir" / "RM0440.pdf"
+    new_path.write_bytes(old_path.read_bytes())
+
+    idx = ManualIndex(tmp_path / "idx.sqlite")
+    try:
+        idx.index_pdf(old_path, doc_id="RM0440_Starter")
+        old_path.unlink()
+        # Re-indexing identical content from new_path (force=False) must heal file_path instead of keeping dead old_path
+        res = idx.index_pdf(new_path, doc_id="RM0440_Starter", force=False)
+        assert res["status"] == "cached"
+        doc = idx.get_document("RM0440_Starter")
+        assert doc is not None and Path(doc["file_path"]).resolve() == new_path.resolve()
+        rendered = idx.render_page("RM0440_Starter", page=1)
+        assert rendered["image_data_url"].startswith("data:image/png;base64,")
+    finally:
+        idx.close()
+

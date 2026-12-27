@@ -59,6 +59,8 @@ const ALLOWED_RPC_TOOLS = new Set([
   'app_import_url',
 ])
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]'])
+
 export function isAllowedOrigin(origin, hostHeader = '', secFetchSite = '') {
   if (String(secFetchSite || '').trim().toLowerCase() === 'cross-site') {
     return false
@@ -73,14 +75,12 @@ export function isAllowedOrigin(origin, hostHeader = '', secFetchSite = '') {
     const hostStr = String(hostHeader || '').trim().toLowerCase()
     if (hostStr) {
       const hUrl = new URL(`http://${hostStr}`)
-      return u.host.toLowerCase() === hUrl.host.toLowerCase()
+      if (u.host.toLowerCase() === hUrl.host.toLowerCase()) return true
+      const uPort = u.port || (u.protocol === 'https:' ? '443' : '80')
+      const hPort = hUrl.port || '80'
+      return LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) && LOOPBACK_HOSTS.has(hUrl.hostname.toLowerCase()) && uPort === hPort
     }
-    return (
-      u.hostname === '127.0.0.1'
-      || u.hostname === 'localhost'
-      || u.hostname === '::1'
-      || u.hostname === '[::1]'
-    )
+    return LOOPBACK_HOSTS.has(u.hostname.toLowerCase())
   } catch {
     return false
   }
@@ -189,7 +189,8 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${title}</title>
   <style>
-    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #111827; }
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #ffffff; color-scheme: light dark; }
+    @media (prefers-color-scheme: dark) { html, body { background: #09090b; } }
     iframe { border: none; width: 100%; height: 100%; display: block; }
   </style>
 </head>
@@ -209,9 +210,44 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
       let viewerReady = false;
       let currentTheme = detectTheme();
 
+      function themeVariables(theme) {
+        if (theme === "dark") {
+          return {
+            "--color-background-primary": "#09090b",
+            "--color-background-secondary": "#111113",
+            "--color-background-tertiary": "#18181b",
+            "--color-text-primary": "#fafafa",
+            "--color-text-secondary": "#a1a1aa",
+            "--color-border-primary": "rgba(255, 255, 255, 0.12)",
+          };
+        }
+        return {
+          "--color-background-primary": "#ffffff",
+          "--color-background-secondary": "#fafafa",
+          "--color-background-tertiary": "#f4f4f5",
+          "--color-text-primary": "#09090b",
+          "--color-text-secondary": "#52525b",
+          "--color-border-primary": "rgba(9, 9, 11, 0.12)",
+        };
+      }
+
+      function applyShellBg(theme) {
+        const bg = theme === "dark" ? "#09090b" : "#ffffff";
+        if (document.documentElement) document.documentElement.style.background = bg;
+        if (document.body) document.body.style.background = bg;
+      }
+      applyShellBg(currentTheme);
+
       function postToFrame(msg) {
-        if (frame && frame.contentWindow) {
-          frame.contentWindow.postMessage(msg, window.location.origin);
+        if (!frame || !frame.contentWindow) return;
+        const origin = window.location.origin;
+        const safeOrigin = (origin && origin !== "null" && !origin.startsWith("file:")) ? origin : "*";
+        try {
+          frame.contentWindow.postMessage(msg, safeOrigin);
+        } catch {
+          try {
+            frame.contentWindow.postMessage(msg, "*");
+          } catch {}
         }
       }
 
@@ -227,11 +263,12 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
       function notifyTheme(theme) {
         if (theme !== "dark" && theme !== "light") return;
         currentTheme = theme;
+        applyShellBg(currentTheme);
         if (!viewerReady) return;
         postToFrame({
           jsonrpc: "2.0",
           method: "ui/notifications/host-context-changed",
-          params: { theme: currentTheme },
+          params: { theme: currentTheme, styles: { variables: themeVariables(currentTheme) } },
         });
       }
 
@@ -260,6 +297,7 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
               hostContext: {
                 theme: currentTheme,
                 locale: LOCALE,
+                styles: { variables: themeVariables(currentTheme) },
               },
             },
           });

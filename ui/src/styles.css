@@ -199,6 +199,12 @@ html, body, #app {
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
+.btn-ico {
+  flex-shrink: 0;
+  display: inline-block;
+  vertical-align: middle;
+}
+
 .btn:hover:not(:disabled) {
   background: var(--color-background-tertiary, #eaedf2);
 }

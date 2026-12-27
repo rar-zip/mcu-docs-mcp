@@ -14,7 +14,7 @@
         : (initialValue) => useState(() => ({ current: initialValue }))[0]
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.9.8'
+      const PLUGIN_VERSION = '0.9.8' // x-release-please-version
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 
@@ -320,6 +320,12 @@ body[data-ds-dark-theme] .mcud-right-pane,
   border-bottom: 1px solid var(--mcud-line);
   background: var(--mcud-canvas);
 }
+.mcud-top.viewer-compact {
+  padding: 10px 16px 0;
+}
+.mcud-top.viewer-compact .mcud-tabs {
+  margin-top: 6px;
+}
 .mcud-head {
   display: flex;
   align-items: center;
@@ -446,7 +452,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
   padding: 20px clamp(16px, 3%, 32px) 32px;
 }
 .mcud-body.viewer-mode {
-  padding: 10px 14px 14px;
+  padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1031,6 +1037,21 @@ body[data-ds-dark-theme] .mcud-right-pane,
         }
       }
 
+      function postThemeToIframe(iframeEl, targetUrl, isDark) {
+        try {
+          const win = iframeEl && iframeEl.contentWindow
+          if (!win) return
+          let targetOrigin = '*'
+          try {
+            const u = new URL(targetUrl, window.location.href)
+            if (u.origin && u.origin !== 'null' && !u.origin.startsWith('file:')) {
+              targetOrigin = u.origin
+            }
+          } catch {}
+          win.postMessage({ type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' }, targetOrigin)
+        } catch {}
+      }
+
       // Right-sidebar docked PDF manual viewer (alongside chat, Antigravity-style)
       function RightSidebarViewerBody() {
         const t = activeTranslate
@@ -1046,13 +1067,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
         }, [uiLang, reloadKey])
 
         useEffect(() => {
-          try {
-            const win = iframeRef.current && iframeRef.current.contentWindow
-            if (win) {
-              win.postMessage({ type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' }, window.location.origin)
-            }
-          } catch {}
-        }, [isDark])
+          postThemeToIframe(iframeRef.current, viewerUrl, isDark)
+        }, [isDark, viewerUrl])
 
         return h(
           'div',
@@ -1117,6 +1133,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const [downloadingId, setDownloadingId] = useState('')
 
         const [checkingUpdate, setCheckingUpdate] = useState(false)
+        const [manualUpdateCheck, setManualUpdateCheck] = useState(false)
         const [updateNotice, setUpdateNotice] = useState('')
 
         const [queryMode, setQueryMode] = useState('manual')
@@ -1143,6 +1160,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
         // Auto-poll while Python engine is auto-installing or self-updating in the background
         const installStatus = status && status.installState ? status.installState.status : 'idle'
         const updateStatus = status && status.updateState ? status.updateState.status : 'idle'
+        const updateChecked = Boolean(status && status.updateInfo && status.updateInfo.checked)
         useEffect(() => {
           if (installStatus !== 'installing' && updateStatus !== 'updating') return
           const timer = setInterval(() => {
@@ -1150,6 +1168,15 @@ body[data-ds-dark-theme] .mcud-right-pane,
           }, 2800)
           return () => clearInterval(timer)
         }, [installStatus, updateStatus, loadStatus])
+
+        // Re-fetch status once after initial background update check finishes so new versions surface automatically
+        useEffect(() => {
+          if (!status || updateChecked) return
+          const timer = setTimeout(() => {
+            loadStatus()
+          }, 2200)
+          return () => clearTimeout(timer)
+        }, [status, updateChecked, loadStatus])
 
         const loadCatalog = useCallback(async (q = '', vendor = 'all') => {
           setCatalogLoading(true)
@@ -1172,6 +1199,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
 
         const handleCheckUpdate = useCallback(async () => {
           setCheckingUpdate(true)
+          setManualUpdateCheck(true)
           setUpdateNotice('')
           try {
             const res = await fetchJson('/dsh-mcu-docs/update-check?force=1')
@@ -1200,9 +1228,23 @@ body[data-ds-dark-theme] .mcud-right-pane,
         }, [])
 
         const handleSelfUpdate = useCallback(async () => {
+          setManualUpdateCheck(true)
           setUpdateNotice('')
+          setStatus((prev) => prev ? {
+            ...prev,
+            updateState: {
+              ...(prev.updateState || {}),
+              status: 'updating',
+              silent: false,
+              logs: ['正在启动更新...'],
+            },
+          } : prev)
           try {
-            const res = await fetchJson('/dsh-mcu-docs/self-update', { method: 'POST' })
+            const res = await fetchJson('/dsh-mcu-docs/self-update', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            })
             if (!res || res.ok === false) {
               setUpdateNotice(`启动更新失败：${(res && res.error) || '请稍后重试'}`)
             }
@@ -1438,13 +1480,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
         }, [uiLang, viewerReloadKey])
 
         useEffect(() => {
-          try {
-            const win = viewerIframeRef.current && viewerIframeRef.current.contentWindow
-            if (win) {
-              win.postMessage({ type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' }, window.location.origin)
-            }
-          } catch {}
-        }, [isDark])
+          postThemeToIframe(viewerIframeRef.current, viewerUrl, isDark)
+        }, [isDark, viewerUrl])
 
         const docs = (status && Array.isArray(status.docs)) ? status.docs : []
         const svds = (status && Array.isArray(status.svds)) ? status.svds : []
@@ -1478,7 +1515,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
           // Header & minimalist status bar
           h(
             'div',
-            { className: 'mcud-top' },
+            { className: `mcud-top${tab === 'viewer' ? ' viewer-compact' : ''}` },
             h(
               'div',
               { className: 'mcud-head' },
@@ -1495,7 +1532,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                     t('header.title'),
                     h('span', { className: 'mcud-ver' }, `v${PLUGIN_VERSION}`),
                   ),
-                  h('p', { className: 'mcud-sub' }, t('header.subtitle')),
+                  tab !== 'viewer' ? h('p', { className: 'mcud-sub' }, t('header.subtitle')) : null,
                 ),
               ),
               h(
@@ -1505,7 +1542,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   'button',
                   { type: 'button', className: 'mcud-btn', onClick: handleCheckUpdate, disabled: checkingUpdate || isUpdating },
                   h(VectorIcon, { name: 'download', size: 13 }),
-                  checkingUpdate ? '检测中' : hasNewVersion ? `新版本 v${updateInfo.latestVersion}` : '检查更新',
+                  checkingUpdate ? '检测中' : (manualUpdateCheck && hasNewVersion ? `新版本 v${updateInfo.latestVersion}` : '检查更新'),
                 ),
                 h(
                   'button',
@@ -1538,15 +1575,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
               ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, updateNotice)
               : null,
 
-            isSilentUpdated
-              ? h(
-                  'div',
-                  { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } },
-                  `已后台静默更新至 v${updateState.targetVersion || (updateInfo && updateInfo.latestVersion) || PLUGIN_VERSION}，重启 DeepSeek Harness 后生效。`,
-                )
-              : null,
-
-            ((hasNewVersion && !isSilentUpdated && !isSilentUpdating) || (isUpdating && !isSilentUpdating) || (updateState && ((updateState.status === 'updated' && !updateState.silent) || updateState.status === 'failed')))
+            manualUpdateCheck && ((hasNewVersion && !isSilentUpdated && !isSilentUpdating) || (isUpdating && !isSilentUpdating) || (updateState && ((updateState.status === 'updated' && !updateState.silent) || updateState.status === 'failed')))
               ? h(
                   'div',
                   { className: 'mcud-update-bar' },
@@ -1604,33 +1633,35 @@ body[data-ds-dark-theme] .mcud-right-pane,
                 )
               : null,
 
-            h(
-              'div',
-              { className: 'mcud-strip' },
-              h(
-                'span',
-                { className: 'mcud-pill' },
-                h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : isInstalling ? 'pulse' : 'warn'}` }),
-                loading
-                  ? t('status.loading')
-                  : backendOk
-                    ? t('status.ready')
-                    : isInstalling
-                      ? t('status.installing')
-                      : t('status.missing'),
-              ),
-              h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), '手册 ', h('strong', null, String(docs.length))),
-              h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), ' · 引脚 ', h('strong', null, String(pinFiles.length))),
-              uniqueMcus.length > 0
-                ? h(
+            tab !== 'viewer'
+              ? h(
+                  'div',
+                  { className: 'mcud-strip' },
+                  h(
                     'span',
                     { className: 'mcud-pill' },
-                    h(VectorIcon, { name: 'pin', size: 12 }),
-                    '识别芯片 ',
-                    h('strong', null, uniqueMcus.join(', ')),
-                  )
-                : null,
-            ),
+                    h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : isInstalling ? 'pulse' : 'warn'}` }),
+                    loading
+                      ? t('status.loading')
+                      : backendOk
+                        ? t('status.ready')
+                        : isInstalling
+                          ? t('status.installing')
+                          : t('status.missing'),
+                  ),
+                  h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), '手册 ', h('strong', null, String(docs.length))),
+                  h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), ' · 引脚 ', h('strong', null, String(pinFiles.length))),
+                  uniqueMcus.length > 0
+                    ? h(
+                        'span',
+                        { className: 'mcud-pill' },
+                        h(VectorIcon, { name: 'pin', size: 12 }),
+                        '识别芯片 ',
+                        h('strong', null, uniqueMcus.join(', ')),
+                      )
+                    : null,
+                )
+              : null,
 
             h(
               'div',
@@ -1793,41 +1824,15 @@ body[data-ds-dark-theme] .mcud-right-pane,
 
             // TAB 2: Full-Page Embedded High-Res PDF Highlight Viewer
             tab === 'viewer'
-              ? h(
-                  React.Fragment,
-                  null,
-                  h(
-                    'div',
-                    { className: 'mcud-viewer-bar' },
-                    h('span', null, '章节目录已移至右侧可收起 · 支持 Ctrl+滚轮无级缩放 · 放大后按住拖拽平移 · 拖放导入 PDF'),
-                    h(
-                      'div',
-                      { className: 'mcud-row' },
-                      hasRightSidebar
-                        ? h(
-                            'button',
-                            { type: 'button', className: 'mcud-btn primary sm', onClick: handleOpenRightSidebar },
-                            h(VectorIcon, { name: 'panelRight', size: 12 }),
-                            t('btn.openRight'),
-                          )
-                        : null,
-                      h(
-                        'button',
-                        { type: 'button', className: 'mcud-btn sm', onClick: () => setViewerReloadKey((k) => k + 1) },
-                        h(VectorIcon, { name: 'refresh', size: 12 }),
-                        '刷新',
-                      ),
-                    ),
-                  ),
-                  h('iframe', {
-                    ref: viewerIframeRef,
-                    key: viewerReloadKey,
-                    className: 'mcud-viewer-frame',
-                    src: viewerUrl,
-                    title: t('right.tabTitle'),
-                    allow: 'clipboard-write',
-                  }),
-                )
+              ? h('iframe', {
+                  ref: viewerIframeRef,
+                  key: viewerReloadKey,
+                  className: 'mcud-viewer-frame',
+                  src: viewerUrl,
+                  title: t('right.tabTitle'),
+                  allow: 'clipboard-write',
+                  style: { border: 'none', borderRadius: 0 },
+                })
               : null,
 
             // TAB 3: Document Library & Official ST Chip Data

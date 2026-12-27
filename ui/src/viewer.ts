@@ -159,6 +159,32 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function iconSvg(name: "toc" | "import" | "ruler" | "box" | "copy" | "attach" | "ask" | "lang"): string {
+  const attrs = 'class="btn-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  switch (name) {
+    case "toc":
+      return `<svg ${attrs}><path d="M4 6h16M4 12h10M4 18h14"/></svg>`;
+    case "import":
+      return `<svg ${attrs}><path d="M12 5v14M5 12h14"/></svg>`;
+    case "ruler":
+      return `<svg ${attrs}><path d="M4 7h16M4 12h16M4 17h10"/></svg>`;
+    case "box":
+      return `<svg ${attrs}><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 2"/></svg>`;
+    case "copy":
+      return `<svg ${attrs}><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+    case "attach":
+      return `<svg ${attrs}><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`;
+    case "ask":
+      return `<svg ${attrs}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`;
+    case "lang":
+      return `<svg ${attrs}><circle cx="12" cy="12" r="9"/><path d="M2.5 12h19M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>`;
+  }
+}
+
+function setBtnLabel(btn: HTMLButtonElement, ico: "toc" | "import" | "ruler" | "box" | "copy" | "attach" | "ask" | "lang", label: string): void {
+  btn.innerHTML = `${iconSvg(ico)}<span>${escapeHtml(label)}</span>`;
+}
+
 function isSafeDataImageUrl(url: string | undefined): url is string {
   return typeof url === "string" && SAFE_DATA_IMAGE_RE.test(url);
 }
@@ -528,9 +554,9 @@ function mountShell(): void {
 function syncStaticLabels(): void {
   els.emptyStarterBtn.textContent = t("starterBtnEmpty");
   els.emptyChooseBtn.textContent = t("chooseFiles");
-  els.btnToc.textContent = t("toc");
+  setBtnLabel(els.btnToc, "toc", t("toc"));
   els.btnToc.title = t("tocTitle");
-  els.btnImport.textContent = t("importBtn");
+  setBtnLabel(els.btnImport, "import", t("importBtn").replace(/^\+\s*/, ""));
   els.btnImport.title = t("importTitle");
   els.btnScope.textContent = searchAllDocs ? t("scopeAll") : t("scopeDoc");
   els.btnScope.title = t("scopeTitle");
@@ -541,11 +567,11 @@ function syncStaticLabels(): void {
   els.btnNext.title = "→";
   els.btnNext.setAttribute("aria-label", t("nextPageLabel"));
   els.pageJumpInput.setAttribute("aria-label", t("pageInputLabel"));
-  els.btnRuler.textContent = t("ruler");
+  setBtnLabel(els.btnRuler, "ruler", t("ruler"));
   els.btnRuler.title = t("rulerTitle");
-  els.btnBox.textContent = t("region");
+  setBtnLabel(els.btnBox, "box", t("region"));
   els.btnBox.title = t("regionHint");
-  els.btnLang.textContent = t("langToggle");
+  setBtnLabel(els.btnLang, "lang", t("langToggle"));
   els.btnLang.title = t("langToggleTitle");
   els.btnChoosePdf.textContent = t("chooseFiles");
   els.importPathInput.placeholder = t("pathPlaceholder");
@@ -564,9 +590,9 @@ function syncStaticLabels(): void {
   els.btnZoomFit.textContent = t("fit");
   els.chaptersHdr.textContent = t("chapters");
   els.tocFilterInput.placeholder = t("tocFilterPlaceholder");
-  els.btnCopy.textContent = t("copy");
-  els.btnAttach.textContent = t("attach");
-  els.btnAsk.textContent = t("ask");
+  setBtnLabel(els.btnCopy, "copy", t("copy"));
+  setBtnLabel(els.btnAttach, "attach", t("attach"));
+  setBtnLabel(els.btnAsk, "ask", t("ask"));
   els.dropCard.textContent = t("dropPrompt");
 }
 
@@ -1057,7 +1083,7 @@ function fitToViewportWidth(): void {
   applyZoomInPlace(target);
 }
 
-async function loadPage(docId: string, page: number, highlightLines: number[] = []): Promise<void> {
+async function loadPage(docId: string, page: number, highlightLines: number[] = []): Promise<boolean> {
   const seq = ++pageReqSeq;
   try {
     setTransientToast(t("loadingPage"), 0);
@@ -1072,12 +1098,24 @@ async function loadPage(docId: string, page: number, highlightLines: number[] = 
         lang: currentLang,
       },
     });
-    if (seq !== pageReqSeq) return;
+    if (seq !== pageReqSeq) return false;
+    if (res.isError) {
+      const msg = res.content?.[0]?.type === "text" ? res.content[0].text : "Failed to render page";
+      setTransientToast(msg, 5000);
+      return false;
+    }
+    const sc = res.structuredContent as { viewer_state?: ViewerState } | undefined;
+    if (!sc?.viewer_state?.image_data_url) {
+      setTransientToast("Empty page payload", 4000);
+      return false;
+    }
     setTransientToast("", 0);
-    applyPayload(res.structuredContent);
+    applyPayload(sc);
+    return true;
   } catch (err) {
-    if (seq !== pageReqSeq) return;
+    if (seq !== pageReqSeq) return false;
     setTransientToast(err instanceof Error ? err.message : String(err), 5000);
+    return false;
   }
 }
 
@@ -1097,6 +1135,11 @@ async function runDocSearch(query: string): Promise<void> {
       },
     });
     if (seq !== pageReqSeq) return;
+    if (res.isError) {
+      const msg = res.content?.[0]?.type === "text" ? res.content[0].text : "Search failed";
+      setTransientToast(msg, 5000);
+      return;
+    }
     setTransientToast("", 0);
     applyPayload(res.structuredContent);
   } catch (err) {
@@ -1986,7 +2029,22 @@ async function init(): Promise<void> {
           currentLang === "zh"
             ? data.docs.find((d) => d.doc_id.toUpperCase().includes("ZH")) ?? data.docs[0]
             : data.docs[0];
-        await loadPage(preferred.doc_id, 1, []);
+        const ordered = [preferred, ...data.docs.filter((d) => d.doc_id !== preferred.doc_id)];
+        let loaded = false;
+        for (const cand of ordered) {
+          if (state || hasReceivedToolInput) {
+            loaded = true;
+            break;
+          }
+          if (await loadPage(cand.doc_id, 1, [])) {
+            loaded = true;
+            break;
+          }
+        }
+        if (!loaded && !state) {
+          emptyStateExplicit = true;
+          syncEmptyState();
+        }
       } else {
         emptyStateExplicit = true;
         syncEmptyState();

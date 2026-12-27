@@ -3,7 +3,7 @@ import { mountHttpRoutes } from './httpRoutes.js'
 
 export const name = 'dsh-mcu-docs'
 export const inject = ['tools']
-export const PLUGIN_VERSION = '0.9.8'
+export const PLUGIN_VERSION = '0.9.8' // x-release-please-version
 
 const TEXT_OUTPUT = {
   schema: { type: 'string' },

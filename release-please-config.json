@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "include-v-in-tag": true,
+  "include-component-in-tag": false,
+  "bump-minor-pre-major": true,
+  "bump-patch-for-minor-pre-major": true,
+  "packages": {
+    ".": {
+      "release-type": "python",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        {
+          "type": "json",
+          "path": "dsh-plugin/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "vscode-extension/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "generic",
+          "path": "src/mcu_docs_mcp/__init__.py"
+        },
+        {
+          "type": "generic",
+          "path": "dsh-plugin/src/index.js"
+        },
+        {
+          "type": "generic",
+          "path": "dsh-plugin/client.js"
+        },
+        {
+          "type": "generic",
+          "path": "vscode-extension/src/viewerPanel.ts"
+        }
+      ]
+    }
+  }
+}

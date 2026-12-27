@@ -9,8 +9,9 @@ export const REPO_GIT_URL = 'git+https://github.com/rar-zip/mcu-docs-mcp.git'
 export const INSTALL_BACKEND_CMD = `pip install -U ${PYPI_PACKAGE_NAME}`
 const GITHUB_LATEST_RELEASE_WEB = 'https://github.com/rar-zip/mcu-docs-mcp/releases/latest'
 const GITHUB_RAW_PACKAGE_JSON = 'https://raw.githubusercontent.com/rar-zip/mcu-docs-mcp/main/dsh-plugin/package.json'
+const PYPI_PACKAGE_JSON = 'https://pypi.org/pypi/mcu-docs-mcp/json'
 const GITHUB_LATEST_RELEASE_API = 'https://api.github.com/repos/rar-zip/mcu-docs-mcp/releases/latest'
-const UPDATE_CHECK_TTL_MS = 6 * 60 * 60 * 1000 // 6 hours
+const UPDATE_CHECK_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 const UPDATE_ERROR_TTL_MS = 30 * 1000 // 30s short cooldown on transient errors
 
 export function parseTagFromReleaseUrl(urlStr) {
@@ -584,10 +585,11 @@ export class McuMcpBridge {
       }
     }
     const latest = this.updateCache.latestVersion
+    const alreadyLanded = this.updateState.status === 'updated' && Boolean(this.updateState.pluginUpdated)
     return {
       ...this.updateCache,
       currentVersion: currentPluginVersion,
-      hasUpdate: Boolean(latest && compareSemver(latest, currentPluginVersion) > 0),
+      hasUpdate: alreadyLanded ? false : Boolean(latest && compareSemver(latest, currentPluginVersion) > 0),
     }
   }
 
@@ -655,7 +657,32 @@ export class McuMcpBridge {
       errors.push(`Raw manifest: ${err?.message ?? String(err)}`)
     }
 
-    // Tier 3 (Optional API fallback; uses GITHUB_TOKEN/GH_TOKEN if configured)
+    // Tier 3 (Fast China-friendly zero-rate-limit fallback): PyPI package JSON
+    try {
+      const resp = await fetchWithTimeout(PYPI_PACKAGE_JSON, {
+        headers: { Accept: 'application/json', 'User-Agent': ua },
+      })
+      if (resp.ok) {
+        const meta = await resp.json()
+        const latestVersion = String(meta?.info?.version || '').trim().replace(/^v/i, '')
+        if (/^\d+\.\d+\.\d+/.test(latestVersion)) {
+          const tagName = `v${latestVersion}`
+          return {
+            tagName,
+            latestVersion,
+            releaseName: tagName,
+            releaseUrl: `https://github.com/rar-zip/mcu-docs-mcp/releases/tag/${tagName}`,
+            dshTgzUrl: `https://github.com/rar-zip/mcu-docs-mcp/releases/download/${tagName}/dsh-mcu-docs-${latestVersion}.tgz`,
+            publishedAt: null,
+          }
+        }
+      }
+      errors.push(`PyPI HTTP ${resp.status}`)
+    } catch (err) {
+      errors.push(`PyPI: ${err?.message ?? String(err)}`)
+    }
+
+    // Tier 4 (Optional API fallback; uses GITHUB_TOKEN/GH_TOKEN if configured)
     try {
       const apiHeaders = {
         Accept: 'application/vnd.github+json',
@@ -876,6 +903,11 @@ export class McuMcpBridge {
 
         this._pushUpdateLog(`1/2 正在升级本地 Python 硬件引擎 (${installer.method})...`)
         let pyRes = await this._runSpawnStep(installer.command, pypiArgs, installer.env, 180_000)
+        if (!pyRes.ok && isPip) {
+          this._pushUpdateLog('pip --user 未命中（可能是虚拟环境/Conda），尝试直接升级当前环境...')
+          const directPypiArgs = ['-m', 'pip', 'install', '--upgrade', PYPI_PACKAGE_NAME]
+          pyRes = await this._runSpawnStep(installer.command, directPypiArgs, installer.env, 180_000)
+        }
         if (!pyRes.ok) {
           this._pushUpdateLog('PyPI 暂未命中或不可达，自动回退 GitHub 源升级...')
           pyRes = await this._runSpawnStep(installer.command, gitArgs, installer.env, 300_000)
