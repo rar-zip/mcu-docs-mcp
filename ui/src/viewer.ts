@@ -75,7 +75,7 @@ let currentLang: Lang =
     : "en";
 let userChoseLang = false;
 
-const app = new App({ name: "MCU Manual Viewer", version: "0.9.7" }, {});
+const app = new App({ name: "MCU Manual Viewer", version: "0.9.8" }, {});
 
 interface ShellEls {
   shell: HTMLElement;

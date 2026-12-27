@@ -129,7 +129,7 @@ export class ManualViewerPanel {
           id,
           result: {
             protocolVersion: "2026-01-26",
-            hostInfo: { name: "mcu-docs-vscode", version: "0.9.7" },
+            hostInfo: { name: "mcu-docs-vscode", version: "0.9.8" },
             hostCapabilities: { message: {}, openLinks: {} },
             hostContext: {
               theme: isLight ? "light" : "dark",

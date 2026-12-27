@@ -2,6 +2,24 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.9.8] - 2026-12-27
+
+### MCP App Viewer UI Overhaul, Multi-Host Security Hardening & 27s Showcase Refresh
+- **Zero-Flicker MCP App Viewer Rebuild (`ui/src/*`, `ui/tsconfig.json`, `src/mcu_docs_mcp/static/viewer.html`)**:
+  - Modularized `viewer.ts` into strict TypeScript (`types.ts`, `i18n.ts`, `viewer.ts`) with a persistent DOM shell and targeted region patching — eliminating `root.innerHTML` rebuilds that previously reset scroll position, blurred search/IME input, and flickered images on every click or toast expiry.
+  - Added direct page-jump numeric input (`#page-jump-input`), instant chapter TOC filter (`#toc-filter`), single active-section TOC highlight, `↑`/`↓` keyboard line stepping, 2-click delete confirmation, responsive narrow-pane overlay TOC drawer (`<=680px`), automatic HD DPI upgrade on zoomed payloads, and complete `:root[data-theme="light"]` / `:root[data-theme="dark"]` token sheets with WCAG AA contrast.
+  - Fixed SEP-1865 `app.sendMessage` (`Ask AI`) to send spec-compliant `content: [{ type: "text", text }]`, added Antigravity citation pill `_meta["com.google.antigravity/ui"]` to `updateModelContext`, gated `app.openLink` on `hostCapabilities.openLinks`, validated `data:image/*` URLs against DOM XSS, and fixed `Space`-pan vs `boxMode` gesture conflicts and startup race conditions.
+- **Backend Security, XML/SSRF, Protocol Budget & Calculator Fixes (`src/mcu_docs_mcp/*`)**:
+  - Added `safe_parse_xml()` in `parsing.py` blocking `<!DOCTYPE` / `<!ENTITY` (XXE & Billion Laughs) and oversized XML across `.uvprojx`, CMSIS-SVD, and Pin AF XML parsers.
+  - Hardened `download_pdf_from_url()` in `manual_catalog.py` with DNS `getaddrinfo` global-IP validation and per-hop `_SafeRedirectHandler` anti-SSRF enforcement; blocked `.ssh` / `.aws` / `.gnupg` / `.kube` in `is_protected_system_path()` and added `threading.RLock` around `ManualIndex` SQLite/LRU access.
+  - Added `< 1 MiB` SEP-1865 payload budgeting (`toc_truncated` + adaptive DPI step-down), `hideFloatingComposer: true` on `aux_pane`, empty-library `structuredContent.empty`, `active_doc_id` preservation on `app_delete_doc`, bounded highlight spans (`<=200`) / stdio lines (`32 MiB`), and removed `inline_meta` from `analyze_project`.
+  - Hardened `LocalViewerServer` (`web_viewer.py`) with loopback `Host` / `Origin` / `Sec-Fetch-Site` checks, `secrets.compare_digest`, `ALLOWED_APP_TOOLS` `/rpc` allowlist, security headers, and live `matchMedia` theme sync.
+  - Fixed `NameError` in `calc_can_bittiming`, rejected `bool` inputs in `eval_can_bittiming`, and clamped FDCAN `NBRP` to its hardware 9-bit limit (`1..512`).
+- **DSH Plugin, VS Code Extension, CI & Docs (`dsh-plugin/*`, `vscode-extension/*`, `.github/workflows/mcu-config-diff.yml`, `README*.md`)**:
+  - Updated DSH plugin to sync light/dark theme via same-origin `postMessage` (`ui/notifications/host-context-changed`) without reloading the PDF iframe, pass dynamic UI language, and send `X-Content-Type-Options: nosniff`.
+  - Hardened VS Code Webview (`viewerPanel.ts`, `mcpClient.ts`) with cryptographic nonce CSP, `ALLOWED_APP_TOOLS` allowlist, SEP-1865 array `ui/message` handling, `HighContrastLight` support, startup mutex, `child`/`stdin` error handlers, and 32 MiB stdout buffer cap.
+  - Fixed shell word-splitting in `.github/workflows/mcu-config-diff.yml`, added `tests/test_v098_hardening_and_ui.py` (269 pytest passing), refreshed bilingual READMEs, and rebuilt 27s 4-scene bilingual `hero-demo.gif` / `hero-demo-zh.gif`.
+
 ## [0.9.7] - 2026-12-07
 
 ### Critical DSH Viewer Fix, ST Chinese Portal Restoration & Comprehensive Fuzz/Security Hardening (MCU-01..MCU-16)

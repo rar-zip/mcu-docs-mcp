@@ -624,7 +624,7 @@ def download_pdf_from_url(
     req = urllib.request.Request(
         clean_url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 mcu-docs-mcp/0.9.7",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 mcu-docs-mcp/0.9.8",
             "Accept": "application/pdf,application/octet-stream,*/*;q=0.8",
         },
     )
