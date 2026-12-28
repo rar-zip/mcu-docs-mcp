@@ -455,10 +455,24 @@ export function apply(ctx, config = {}) {
 
   // Optional: mount same-origin HTTP routes for the left-sidebar MCU Workbench & right-sidebar PDF Viewer
   if (ctx && typeof ctx.inject === 'function') {
+    let gateCtx = null
+    ctx.inject(['connection'], (connCtx) => {
+      if (!gateCtx) gateCtx = connCtx
+      return () => {
+        if (gateCtx === connCtx) gateCtx = null
+      }
+    })
+    ctx.inject(['connection', 'connection.authentication'], (loginCtx) => {
+      gateCtx = loginCtx
+      return () => {
+        if (gateCtx === loginCtx) gateCtx = null
+      }
+    })
+
     ctx.inject(['webServer'], (host) => {
       if (!host.webServer || typeof host.webServer.register !== 'function') return
       host.effect(
-        () => mountHttpRoutes(host.webServer, bridge, config, PLUGIN_VERSION, ctx),
+        () => mountHttpRoutes(host.webServer, bridge, config, PLUGIN_VERSION, () => gateCtx || host || ctx),
         'dsh-mcu-docs: http routes & viewer bridge',
       )
     })

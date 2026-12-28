@@ -78,7 +78,9 @@ export function isAllowedOrigin(origin, hostHeader = '', secFetchSite = '') {
       if (u.host.toLowerCase() === hUrl.host.toLowerCase()) return true
       const uPort = u.port || (u.protocol === 'https:' ? '443' : '80')
       const hPort = hUrl.port || '80'
-      return LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) && LOOPBACK_HOSTS.has(hUrl.hostname.toLowerCase()) && uPort === hPort
+      const bothLoopback = LOOPBACK_HOSTS.has(u.hostname.toLowerCase()) && LOOPBACK_HOSTS.has(hUrl.hostname.toLowerCase())
+      if (bothLoopback && (uPort === hPort || u.port === '')) return true
+      return false
     }
     return LOOPBACK_HOSTS.has(u.hostname.toLowerCase())
   } catch {
@@ -86,14 +88,78 @@ export function isAllowedOrigin(origin, hostHeader = '', secFetchSite = '') {
   }
 }
 
-function checkHostConnectionFence(hostCtx, req) {
-  if (!hostCtx) return null
+function isTrustedHostHeader(hostHeader) {
+  if (hostHeader === undefined || hostHeader === null) return true
+  const raw = String(hostHeader).trim().toLowerCase()
+  if (!raw) return false
   try {
-    const conn = (typeof hostCtx.get === 'function' ? hostCtx.get('connection') : null) || hostCtx.connection
-    if (!conn || typeof conn.requestRejection !== 'function') return null
-    const code = conn.requestRejection(req)
-    if (code === undefined || code === null || code === false) return null
-    return typeof code === 'number' ? code : 403
+    const hUrl = new URL(`http://${raw}`)
+    const hostname = hUrl.hostname.toLowerCase()
+    if (LOOPBACK_HOSTS.has(hostname)) return true
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname)) return true
+    if (hostname.startsWith('[') && hostname.endsWith(']')) return true
+    return false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Validate browser same-origin / DNS-rebinding policy for state-changing HTTP requests.
+ * Matches DSH core (`@deepseek-ai/dsh-client-connection`) and `dshmarket` (#648, #1031):
+ * - Explicit `Sec-Fetch-Site: cross-site` is always rejected.
+ * - Non-loopback/non-IP `Host` headers are rejected (DNS rebinding defense).
+ * - Absent `Origin` (`undefined`) is allowed because browsers attach `Origin` on every
+ *   POST (including cross-site forms), whereas DSH Desktop's `dsh-app://app` proxy
+ *   (`forwardWebRequest`) strips `origin` and `sec-fetch-site` after verifying them
+ *   and injects the signed `dsh-auth-*` cookie.
+ * - Present `Origin` (including `""` or `"null"`) must pass `isAllowedOrigin`.
+ */
+export function isSameOriginRequest(req) {
+  const headers = (req && req.headers) || {}
+  const secFetchSite = headers['sec-fetch-site']
+  if (String(secFetchSite || '').trim().toLowerCase() === 'cross-site') {
+    return false
+  }
+  if (!isTrustedHostHeader(headers.host)) {
+    return false
+  }
+  const origin = headers.origin
+  if (origin === undefined) {
+    return true
+  }
+  return isAllowedOrigin(origin, headers.host, secFetchSite)
+}
+
+function checkHostConnectionFence(hostCtxOrGetter, req) {
+  if (!hostCtxOrGetter) return null
+  try {
+    const scope = typeof hostCtxOrGetter === 'function' ? hostCtxOrGetter() : hostCtxOrGetter
+    if (!scope) return null
+    const conn = typeof scope.get === 'function' ? scope.get('connection') : scope.connection
+    if (!conn) return null
+    if (typeof conn.requestRejection === 'function') {
+      const code = conn.requestRejection(req)
+      if (code === undefined || code === null || code === false) return null
+      return typeof code === 'number' ? code : 403
+    }
+    if (typeof conn.admit === 'function') {
+      const host = (req && req.headers && req.headers.host) || '127.0.0.1'
+      const scheme = req && req.socket && req.socket.encrypted ? 'https' : 'http'
+      let fullUrl = `${scheme}://${host}/`
+      try {
+        fullUrl = new URL((req && req.url) || '/', `${scheme}://${host}`).href
+      } catch {}
+      const answer = conn.admit({
+        method: (req && req.method) || 'GET',
+        headers: (req && req.headers) || {},
+        socket: req && req.socket,
+        url: fullUrl,
+      })
+      if (answer && typeof answer.rejection === 'number') return answer.rejection
+      return answer === undefined ? 403 : null
+    }
+    return null
   } catch {
     // Fail-closed when host fence throws
     return 403
@@ -293,7 +359,7 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
             result: {
               protocolVersion: "2026-01-26",
               hostInfo: { name: "dsh-mcu-docs", version: VERSION },
-              hostCapabilities: { openLinks: {} },
+              hostCapabilities: { message: {}, openLinks: {} },
               hostContext: {
                 theme: currentTheme,
                 locale: LOCALE,
@@ -318,14 +384,51 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(msg),
             });
-            const data = await resp.json();
-            postToFrame(data);
+            const data = await resp.json().catch(() => null);
+            if (!resp.ok || !data || data.jsonrpc !== "2.0") {
+              const errMsg = (data && data.error && (data.error.message || data.error)) || ("HTTP " + resp.status);
+              postToFrame({
+                jsonrpc: "2.0",
+                id: msg.id,
+                error: { code: -32603, message: String(errMsg) },
+              });
+            } else {
+              postToFrame({ ...data, id: msg.id });
+            }
           } catch (err) {
             postToFrame({
               jsonrpc: "2.0",
               id: msg.id,
               error: { code: -32603, message: String(err) },
             });
+          }
+          return;
+        }
+
+        if (msg.method === "ui/message") {
+          const content = msg.params && msg.params.content;
+          let prompt = "";
+          if (Array.isArray(content)) {
+            prompt = content
+              .filter((b) => b && typeof b.text === "string")
+              .map((b) => b.text)
+              .join("\\n")
+              .trim();
+          } else if (content && typeof content.text === "string") {
+            prompt = content.text.trim();
+          }
+          if (prompt) {
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(prompt);
+              }
+            } catch {}
+            try {
+              window.parent.postMessage({ type: "dsh-viewer-prompt", text: prompt }, "*");
+            } catch {}
+          }
+          if (msg.id !== undefined) {
+            postToFrame({ jsonrpc: "2.0", id: msg.id, result: {} });
           }
           return;
         }
@@ -448,24 +551,35 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
     path: ROUTE_PREFIX,
     auth: 'required',
     async handler(req, res) {
+      let isRpc = false
       try {
-        const fenceReject = checkHostConnectionFence(hostCtx, req)
-        if (fenceReject !== null) {
-          return sendJson(res, fenceReject, { ok: false, error: fenceReject === 401 ? 'Unauthorized' : 'Forbidden' })
-        }
-
         const method = String(req.method || 'GET').toUpperCase()
         const parsed = new URL(req.url || '/', 'http://127.0.0.1')
         const subPath = parsed.pathname.slice(ROUTE_PREFIX.length) || '/'
+        isRpc = subPath === '/rpc'
+
+        const rejectReq = (status, message, rpcCode = -32603) => {
+          if (isRpc) {
+            return sendJson(res, status, {
+              jsonrpc: '2.0',
+              id: null,
+              error: { code: rpcCode, message },
+            })
+          }
+          return sendJson(res, status, { ok: false, error: message })
+        }
+
+        const fenceReject = checkHostConnectionFence(hostCtx, req)
+        if (fenceReject !== null) {
+          return rejectReq(fenceReject, fenceReject === 401 ? 'Unauthorized' : 'Forbidden')
+        }
 
         if (method !== 'GET' && method !== 'HEAD') {
-          const origin = req.headers.origin
-          const secFetchSite = req.headers['sec-fetch-site']
-          if (!isAllowedOrigin(origin, req.headers.host, secFetchSite)) {
-            return sendJson(res, 403, { ok: false, error: 'Forbidden origin' })
+          if (!isSameOriginRequest(req)) {
+            return rejectReq(403, 'Forbidden origin')
           }
         } else if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
-          return sendJson(res, 403, { ok: false, error: 'Forbidden cross-site request' })
+          return rejectReq(403, 'Forbidden cross-site request')
         }
 
         // 1. GET /dsh-mcu-docs/status
@@ -815,7 +929,15 @@ export function mountHttpRoutes(webServer, bridge, config = {}, version = '0.9.0
         return sendJson(res, 404, { ok: false, error: `Unknown route: ${subPath}` })
       } catch (err) {
         const status = Number(err?.status) || 500
-        return sendJson(res, status, { ok: false, error: err?.message ?? String(err) })
+        const msg = err?.message ?? String(err)
+        if (isRpc) {
+          return sendJson(res, status, {
+            jsonrpc: '2.0',
+            id: null,
+            error: { code: -32603, message: msg },
+          })
+        }
+        return sendJson(res, status, { ok: false, error: msg })
       }
     },
   })

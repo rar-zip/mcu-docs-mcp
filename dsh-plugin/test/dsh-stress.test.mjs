@@ -294,6 +294,7 @@ async function run() {
     assert.equal(isAllowedOrigin('null', '127.0.0.1:8787'), false, 'String "null" Origin (sandboxed iframe CSRF) must be rejected')
     assert.equal(isAllowedOrigin('dsh-app://app', '127.0.0.1:8787'), true)
     assert.equal(isAllowedOrigin('http://127.0.0.1:8787', '127.0.0.1:8787'), true)
+    assert.equal(isAllowedOrigin('http://127.0.0.1', '127.0.0.1:8787'), true, 'Chrome 151+ port-less loopback Origin must be allowed (#1031)')
     assert.equal(isAllowedOrigin('http://127.0.0.1:9999', '127.0.0.1:8787'), false, 'Different loopback port must be rejected')
     assert.equal(isAllowedOrigin('http://localhost:3000', 'localhost:3000'), true)
     assert.equal(isAllowedOrigin('http://192.168.1.50:8080', '192.168.1.50:8080'), true)
@@ -378,12 +379,34 @@ async function run() {
       })
       assert.equal(nullOrigin.status, 403, 'MCU-06: Origin: null must be rejected with 403')
 
-      const missingOrigin = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
+      const emptyOrigin = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Origin: '' },
         body: JSON.stringify({ path: 'C:\\nope.pdf' }),
       })
-      assert.equal(missingOrigin.status, 403, 'MCU-06: Missing Origin must be rejected with 403')
+      assert.equal(emptyOrigin.status, 403, 'MCU-06: Empty Origin must be rejected with 403')
+
+      // DSH Desktop proxy (forwardWebRequest) strips Origin & Sec-Fetch-Site after verifying dsh-app://app (#648)
+      const desktopProxyRpc = await fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'tools/call', params: { name: 'app_list_docs', arguments: {} } }),
+      })
+      assert.equal(desktopProxyRpc.status, 200, 'DSH Desktop stripped-Origin POST /rpc must be allowed (#648)')
+      const desktopProxyBody = await desktopProxyRpc.json()
+      assert.equal(desktopProxyBody.jsonrpc, '2.0')
+      assert.equal(desktopProxyBody.id, 77)
+
+      // Rejected /rpc must still return a JSON-RPC 2.0 error envelope so viewer never hangs
+      const evilRpc = await fetch(`${baseUrl}/dsh-mcu-docs/rpc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 88, method: 'tools/call', params: { name: 'app_list_docs', arguments: {} } }),
+      })
+      assert.equal(evilRpc.status, 403)
+      const evilRpcBody = await evilRpc.json()
+      assert.equal(evilRpcBody.jsonrpc, '2.0')
+      assert.ok(evilRpcBody.error && evilRpcBody.error.message, 'Rejected /rpc must return JSON-RPC error object')
 
       const badJson = await fetch(`${baseUrl}/dsh-mcu-docs/import`, {
         method: 'POST',

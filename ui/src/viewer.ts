@@ -301,6 +301,25 @@ function getActiveSelection(): { hasSelection: boolean; cite: string; snippet: s
   return { hasSelection: false, cite: "", snippet: "" };
 }
 
+async function callToolBounded(
+  params: { name: string; arguments?: Record<string, unknown> },
+  timeoutMs = 25000
+): Promise<Awaited<ReturnType<typeof app.callServerTool>>> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      app.callServerTool(params),
+      new Promise<never>((_resolve, reject) => {
+        timer = window.setTimeout(() => {
+          reject(new Error(`Tool '${params.name}' timed out after ${Math.round(timeoutMs / 1000)}s`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
+}
+
 async function copyTextReliable(text: string): Promise<boolean> {
   try {
     const res = await app.callServerTool({
@@ -606,6 +625,10 @@ function syncEmptyState(): void {
   if (!hasDoc) {
     els.importDrawer.classList.add("hidden");
     els.emptyMsg.textContent = statusToast || (emptyStateExplicit ? t("emptyLibrary") : t("waiting"));
+    const actionsRow = els.emptyStarterBtn.parentElement;
+    if (actionsRow) {
+      actionsRow.classList.toggle("hidden", !emptyStateExplicit && !statusToast);
+    }
   }
 }
 
@@ -1087,7 +1110,7 @@ async function loadPage(docId: string, page: number, highlightLines: number[] = 
   const seq = ++pageReqSeq;
   try {
     setTransientToast(t("loadingPage"), 0);
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_render_page",
       arguments: {
         doc_id: docId,
@@ -1124,7 +1147,7 @@ async function runDocSearch(query: string): Promise<void> {
   const seq = ++pageReqSeq;
   try {
     setTransientToast(t("searching"), 0);
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_search_in_doc",
       arguments: {
         query: query.trim(),
@@ -1208,7 +1231,7 @@ async function importLocalPath(rawPath: string): Promise<void> {
   const seq = ++pageReqSeq;
   try {
     setTransientToast(t("importingPath"), 0);
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_import_path",
       arguments: { path: cleaned, lang: currentLang },
     });
@@ -1238,9 +1261,11 @@ async function importLocalPath(rawPath: string): Promise<void> {
 
 async function loadStarterPack(): Promise<void> {
   const seq = ++pageReqSeq;
+  els.emptyStarterBtn.disabled = true;
+  els.btnStarter.disabled = true;
   try {
     setTransientToast(t("loadingStarter"), 0);
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_load_starter_pack",
       arguments: { lang: currentLang },
     });
@@ -1258,11 +1283,16 @@ async function loadStarterPack(): Promise<void> {
       syncToolbar();
       syncImportDrawer();
     } else {
+      emptyStateExplicit = true;
       setTransientToast(t("noStarterFound"), 5000);
     }
   } catch (err) {
     if (seq !== pageReqSeq) return;
+    emptyStateExplicit = true;
     setTransientToast(err instanceof Error ? err.message : String(err), 5000);
+  } finally {
+    els.emptyStarterBtn.disabled = false;
+    els.btnStarter.disabled = false;
   }
 }
 
@@ -1272,7 +1302,7 @@ async function importPdfUrl(rawUrl: string): Promise<void> {
   const seq = ++pageReqSeq;
   try {
     setTransientToast(t("importingUrl"), 0);
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_import_url",
       arguments: { url: cleaned, lang: currentLang },
     });
@@ -1295,7 +1325,7 @@ async function rescanWorkspace(): Promise<void> {
   const seq = ++pageReqSeq;
   try {
     setTransientToast(t("rescanning"), 0);
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_rescan_workspace",
       arguments: { lang: currentLang },
     });
@@ -1325,7 +1355,7 @@ async function deleteIndexedDoc(docId: string): Promise<void> {
   const activeDocId = state?.doc_id;
   const activePage = state?.page ?? 1;
   try {
-    const res = await app.callServerTool({
+    const res = await callToolBounded({
       name: "app_delete_doc",
       arguments: {
         doc_id: docId,
@@ -2021,7 +2051,7 @@ async function init(): Promise<void> {
 
   if (!state && !hasReceivedToolInput && !emptyStateExplicit) {
     try {
-      const docsRes = await app.callServerTool({ name: "app_list_docs", arguments: {} });
+      const docsRes = await callToolBounded({ name: "app_list_docs", arguments: {} });
       if (state || hasReceivedToolInput || emptyStateExplicit) return;
       const data = docsRes.structuredContent as { docs?: DocSummary[] } | undefined;
       if (data?.docs && data.docs.length > 0) {
@@ -2042,15 +2072,25 @@ async function init(): Promise<void> {
           }
         }
         if (!loaded && !state) {
+          await loadStarterPack();
+          if (!state) {
+            emptyStateExplicit = true;
+            syncEmptyState();
+          }
+        }
+      } else {
+        await loadStarterPack();
+        if (!state) {
           emptyStateExplicit = true;
           syncEmptyState();
         }
-      } else {
+      }
+    } catch (err) {
+      if (!state && !hasReceivedToolInput) {
         emptyStateExplicit = true;
+        setTransientToast(err instanceof Error ? err.message : String(err), 6000);
         syncEmptyState();
       }
-    } catch {
-      // Wait for host tool result
     }
   }
 }

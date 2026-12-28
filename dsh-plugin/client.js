@@ -1056,6 +1056,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
       function RightSidebarViewerBody() {
         const t = activeTranslate
         const [reloadKey, setReloadKey] = useState(0)
+        const [promptNotice, setPromptNotice] = useState('')
         const isDark = useDarkMode()
         const initialDarkRef = useRef(isDark)
         const iframeRef = useRef(null)
@@ -1070,6 +1071,24 @@ body[data-ds-dark-theme] .mcud-right-pane,
           postThemeToIframe(iframeRef.current, viewerUrl, isDark)
         }, [isDark, viewerUrl])
 
+        useEffect(() => {
+          if (typeof window === 'undefined') return
+          let clearTimer = null
+          const onMsg = (ev) => {
+            if (!ev || !ev.data || ev.data.type !== 'dsh-viewer-prompt' || typeof ev.data.text !== 'string') return
+            if (iframeRef.current && iframeRef.current.contentWindow && ev.source !== iframeRef.current.contentWindow) return
+            void copyText(ev.data.text)
+            setPromptNotice('已复制引用提问词，可 Ctrl+V 粘贴发送')
+            if (clearTimer) clearTimeout(clearTimer)
+            clearTimer = setTimeout(() => setPromptNotice(''), 4000)
+          }
+          window.addEventListener('message', onMsg)
+          return () => {
+            window.removeEventListener('message', onMsg)
+            if (clearTimer) clearTimeout(clearTimer)
+          }
+        }, [])
+
         return h(
           'div',
           { className: 'mcud-right-pane', 'data-theme': isDark ? 'dark' : 'light' },
@@ -1081,7 +1100,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
               'span',
               { className: 'mcud-right-title' },
               h(VectorIcon, { name: 'chip', size: 14 }),
-              t('right.tabTitle'),
+              promptNotice || t('right.tabTitle'),
             ),
             h(
               'div',
@@ -1483,6 +1502,24 @@ body[data-ds-dark-theme] .mcud-right-pane,
           postThemeToIframe(viewerIframeRef.current, viewerUrl, isDark)
         }, [isDark, viewerUrl])
 
+        useEffect(() => {
+          if (typeof window === 'undefined') return
+          let clearTimer = null
+          const onMsg = (ev) => {
+            if (!ev || !ev.data || ev.data.type !== 'dsh-viewer-prompt' || typeof ev.data.text !== 'string') return
+            if (viewerIframeRef.current && viewerIframeRef.current.contentWindow && ev.source !== viewerIframeRef.current.contentWindow) return
+            void copyText(ev.data.text)
+            setRightNotice('已复制手册精确引用提问词，可直接粘贴 (Ctrl+V) 到 DSH 对话框发送。')
+            if (clearTimer) clearTimeout(clearTimer)
+            clearTimer = setTimeout(() => setRightNotice(''), 4500)
+          }
+          window.addEventListener('message', onMsg)
+          return () => {
+            window.removeEventListener('message', onMsg)
+            if (clearTimer) clearTimeout(clearTimer)
+          }
+        }, [])
+
         const docs = (status && Array.isArray(status.docs)) ? status.docs : []
         const svds = (status && Array.isArray(status.svds)) ? status.svds : []
         const pinFiles = (status && Array.isArray(status.pin_files)) ? status.pin_files : []
@@ -1550,12 +1587,14 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   h(VectorIcon, { name: 'refresh', size: 13 }),
                   loading ? '检测中' : t('btn.refresh'),
                 ),
-                h(
-                  'button',
-                  { type: 'button', className: 'mcud-btn', onClick: () => setTab('viewer') },
-                  h(VectorIcon, { name: 'book', size: 13 }),
-                  t('btn.openViewer'),
-                ),
+                tab !== 'viewer'
+                  ? h(
+                      'button',
+                      { type: 'button', className: 'mcud-btn', onClick: () => setTab('viewer') },
+                      h(VectorIcon, { name: 'book', size: 13 }),
+                      t('btn.openViewer'),
+                    )
+                  : null,
                 hasRightSidebar
                   ? h(
                       'button',
