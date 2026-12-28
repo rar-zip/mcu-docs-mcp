@@ -359,7 +359,7 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
             result: {
               protocolVersion: "2026-01-26",
               hostInfo: { name: "dsh-mcu-docs", version: VERSION },
-              hostCapabilities: { message: {}, openLinks: {} },
+              hostCapabilities: { message: {}, updateModelContext: {}, openLinks: {} },
               hostContext: {
                 theme: currentTheme,
                 locale: LOCALE,
@@ -419,12 +419,26 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
           }
           if (prompt) {
             try {
-              if (navigator.clipboard && navigator.clipboard.writeText) {
-                await navigator.clipboard.writeText(prompt);
-              }
+              window.parent.postMessage({ type: "dsh-viewer-send", text: prompt }, "*");
             } catch {}
+          }
+          if (msg.id !== undefined) {
+            postToFrame({ jsonrpc: "2.0", id: msg.id, result: {} });
+          }
+          return;
+        }
+
+        if (msg.method === "ui/update-model-context") {
+          const content = msg.params && msg.params.content;
+          const blocks = Array.isArray(content) ? content : (content ? [content] : []);
+          const first = blocks.find((b) => b && typeof b.text === "string") || {};
+          const text = typeof first.text === "string" ? first.text.trim() : "";
+          const uiMeta = (first._meta && first._meta["com.google.antigravity/ui"]) || {};
+          const label = typeof uiMeta.label === "string" && uiMeta.label.trim() ? uiMeta.label.trim() : "MCU 手册引用";
+          const description = typeof uiMeta.description === "string" && uiMeta.description.trim() ? uiMeta.description.trim() : text;
+          if (text) {
             try {
-              window.parent.postMessage({ type: "dsh-viewer-prompt", text: prompt }, "*");
+              window.parent.postMessage({ type: "dsh-viewer-attach", text, label, description }, "*");
             } catch {}
           }
           if (msg.id !== undefined) {

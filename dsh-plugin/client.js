@@ -29,21 +29,20 @@
           'tab.overview': '功能与用法',
           'tab.viewer': '手册阅读器',
           'tab.library': '资料库与芯片',
-          'tab.quick': '实时快查',
           'btn.refresh': '刷新状态',
           'btn.copied': '已复制',
-          'btn.copyPrompt': '复制示例',
-          'btn.openRight': '右侧栏打开阅读器',
-          'btn.openViewer': '整页阅读器',
+          'btn.copyPrompt': '复制',
+          'btn.sendPrompt': '直接问 AI',
+          'btn.openRight': '右侧栏并排',
+          'btn.openViewer': '阅读器',
           'btn.import': '导入索引',
           'btn.rescan': '重扫工作区',
           'btn.fetchPart': '拉取官方数据',
-          'btn.search': '查询',
           'btn.autoInstall': '自动安装引擎',
-          'status.ready': 'Python 引擎已就绪',
-          'status.installing': '正在后台自动安装 Python 引擎...',
+          'status.ready': '引擎就绪',
+          'status.installing': '正在后台安装引擎...',
           'status.missing': '未安装 Python 引擎',
-          'status.loading': '正在检测本地引擎...',
+          'status.loading': '检测中...',
         },
         en: {
           'sidebar.label': 'MCU Docs',
@@ -52,24 +51,23 @@
           'right.guideDesc': 'Side-by-side PDF manual viewer synced with AI citations (Ctrl+Wheel & drag-to-pan)',
           'header.title': 'MCU Docs & Hardware Auditor',
           'header.subtitle': 'Line-level PDF manual viewer · CMSIS-SVD & HardFault decoder · Timing calculators · CubeMX / Keil audit',
-          'tab.overview': 'Overview',
+          'tab.overview': 'Guide & Usage',
           'tab.viewer': 'Manual Viewer',
           'tab.library': 'Library & Chips',
-          'tab.quick': 'Quick Lookup',
           'btn.refresh': 'Refresh',
           'btn.copied': 'Copied',
-          'btn.copyPrompt': 'Copy Prompt',
-          'btn.openRight': 'Open in Right Sidebar',
-          'btn.openViewer': 'Full Viewer',
+          'btn.copyPrompt': 'Copy',
+          'btn.sendPrompt': 'Ask AI',
+          'btn.openRight': 'Dock Right',
+          'btn.openViewer': 'Viewer',
           'btn.import': 'Import & Index',
           'btn.rescan': 'Rescan',
           'btn.fetchPart': 'Fetch Official Data',
-          'btn.search': 'Search',
           'btn.autoInstall': 'Auto-Install Engine',
-          'status.ready': 'Python Engine Ready',
-          'status.installing': 'Auto-installing Python engine...',
+          'status.ready': 'Engine Ready',
+          'status.installing': 'Installing engine...',
           'status.missing': 'Python Engine Missing',
-          'status.loading': 'Checking local engine...',
+          'status.loading': 'Checking...',
         },
       }
 
@@ -180,6 +178,20 @@
             return h('svg', props,
               h('path', { d: 'm5 7 5 5-5 5' }),
               h('path', { d: 'M12 17h7' }),
+            )
+          case 'info':
+            return h('svg', props,
+              h('circle', { cx: 12, cy: 12, r: 9 }),
+              h('path', { d: 'M12 16v-4.5M12 8h.01' }),
+            )
+          case 'close':
+            return h('svg', props,
+              h('path', { d: 'M18 6 6 18M6 6l12 12' }),
+            )
+          case 'send':
+            return h('svg', props,
+              h('path', { d: 'm22 2-7 20-4-9-9-4z' }),
+              h('path', { d: 'M22 2 11 13' }),
             )
           case 'arrowRight':
             return h('svg', props,
@@ -316,34 +328,41 @@ body[data-ds-dark-theme] .mcud-right-pane,
 }
 .mcud-top {
   flex: none;
-  padding: 20px clamp(16px, 3%, 32px) 0;
+  padding: 0 14px;
+  min-height: 46px;
   border-bottom: 1px solid var(--mcud-line);
   background: var(--mcud-canvas);
-}
-.mcud-top.viewer-compact {
-  padding: 10px 16px 0;
-}
-.mcud-top.viewer-compact .mcud-tabs {
-  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 .mcud-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
+  min-height: 46px;
   flex-wrap: wrap;
+  padding: 6px 0;
 }
 .mcud-head-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.mcud-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
 }
 .mcud-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  border: 1px solid var(--mcud-line-strong);
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--mcud-line);
   background: var(--mcud-surface);
   color: var(--mcud-fg);
   display: inline-flex;
@@ -353,34 +372,181 @@ body[data-ds-dark-theme] .mcud-right-pane,
 }
 .mcud-head h1 {
   margin: 0;
-  font-size: 1.18em;
+  font-size: 0.98em;
   font-weight: 600;
   letter-spacing: -0.015em;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 7px;
+  white-space: nowrap;
 }
 .mcud-ver {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.72em;
   font-weight: 500;
-  padding: 1px 7px;
-  border-radius: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
   border: 1px solid var(--mcud-line);
   color: var(--mcud-mute);
+  background: var(--mcud-surface);
 }
-.mcud-sub {
-  margin: 2px 0 0;
-  font-size: 0.84em;
+.mcud-info-btn {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--mcud-mute);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.mcud-info-btn:hover,
+.mcud-info-btn[aria-expanded="true"] {
+  background: var(--mcud-subtle);
+  border-color: var(--mcud-line-strong);
+  color: var(--mcud-fg);
+}
+.mcud-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--mcud-line);
+  flex: none;
+}
+.mcud-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--mcud-surface);
+  border: 1px solid var(--mcud-line);
+}
+.mcud-nav button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--mcud-mute);
+  font: inherit;
+  font-size: 0.84em;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.mcud-nav button:hover {
+  color: var(--mcud-fg);
+}
+.mcud-nav button[aria-selected="true"] {
+  background: var(--mcud-canvas);
+  color: var(--mcud-fg);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+}
+.mcud-count {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78em;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--mcud-subtle);
+  color: var(--mcud-mute);
+}
+.mcud-btn.icon-only {
+  padding: 5px 7px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--mcud-mute);
+}
+.mcud-btn.icon-only:hover:not(:disabled) {
+  background: var(--mcud-subtle);
+  border-color: var(--mcud-line);
+  color: var(--mcud-fg);
+}
+.mcud-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.mcud-modal {
+  width: min(820px, 100%);
+  max-height: min(84vh, 760px);
+  background: var(--mcud-canvas);
+  border: 1px solid var(--mcud-line-strong);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.mcud-modal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--mcud-line);
+  background: var(--mcud-surface);
+}
+.mcud-modal-head h2 {
+  margin: 0;
+  font-size: 0.98em;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mcud-modal-body {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 18px 20px;
+}
+.mcud-lib-wrap {
+  max-width: 1080px;
+  margin: 0 auto;
+  width: 100%;
+}
+.mcud-lib-two {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.mcud-toast {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 50;
+  max-width: 420px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  background: var(--mcud-surface);
+  border: 1px solid var(--mcud-line-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  font-size: 0.84em;
+  color: var(--mcud-fg);
 }
 .mcud-strip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 10px;
-  margin-top: 14px;
+  gap: 6px 8px;
+  margin-bottom: 14px;
   font-size: 0.82em;
 }
 .mcud-pill {
@@ -951,7 +1117,14 @@ body[data-ds-dark-theme] .mcud-right-pane,
       }
 
       let activeTranslate = (k) => LOCALES.zh[k] || k
-      const hostServices = { sidebarRight: null, layout: null }
+      const hostServices = {
+        sidebarRight: null,
+        layout: null,
+        conversation: null,
+        sessions: null,
+        uiSession: null,
+        uiWorkspace: null,
+      }
       const hostServiceListeners = new Set()
       function notifyHostServices() {
         for (const fn of hostServiceListeners) {
@@ -1029,6 +1202,131 @@ body[data-ds-dark-theme] .mcud-right-pane,
         return false
       }
 
+      async function resolveOrCreateTargetSession(preferredSessionId, { openAside = false } = {}) {
+        const sessions = hostServices.sessions
+        const uiSession = hostServices.uiSession
+        const uiWorkspace = hostServices.uiWorkspace
+        const layout = hostServices.layout
+        if (!sessions) return null
+
+        let targetId = preferredSessionId || null
+        if (!targetId) {
+          try {
+            const cur = uiSession && uiSession.adapter && uiSession.adapter.current && typeof uiSession.adapter.current.getSnapshot === 'function'
+              ? uiSession.adapter.current.getSnapshot()
+              : null
+            if (cur && cur.key) targetId = cur.key
+          } catch {}
+        }
+        if (!targetId) {
+          try {
+            const snap = sessions.list && typeof sessions.list.getSnapshot === 'function' ? sessions.list.getSnapshot() : null
+            if (snap) {
+              const byId = snap.byId || {}
+              const mainEntry = Object.values(byId).find((s) => s && s.retainedBy && (s.retainedBy.mainView || 0) > 0)
+              targetId = (mainEntry && mainEntry.id) || (Array.isArray(snap.ids) && snap.ids[0]) || null
+            }
+          } catch {}
+        }
+        if (!targetId && typeof sessions.create === 'function') {
+          try {
+            targetId = await sessions.create()
+          } catch {}
+        }
+        if (!targetId) return null
+
+        try {
+          if (uiWorkspace && typeof uiWorkspace.openSession === 'function') {
+            uiWorkspace.openSession(targetId)
+          } else if (layout && typeof layout.selectPanel === 'function') {
+            layout.selectPanel(null)
+          }
+        } catch {}
+
+        if (openAside) {
+          setTimeout(() => {
+            try { openInRightSidebar() } catch {}
+          }, 80)
+        }
+
+        let scope = typeof sessions.scope === 'function' ? sessions.scope(targetId) : null
+        let binding = typeof sessions.binding === 'function' ? sessions.binding(targetId) : null
+        for (let i = 0; i < 30 && !scope && !binding; i += 1) {
+          await new Promise((r) => setTimeout(r, 40))
+          scope = typeof sessions.scope === 'function' ? sessions.scope(targetId) : null
+          binding = typeof sessions.binding === 'function' ? sessions.binding(targetId) : null
+        }
+        return { sessionId: targetId, scope, binding }
+      }
+
+      async function sendPromptToDshChat(promptText, preferredSessionId, { openAside = false } = {}) {
+        const text = String(promptText || '').trim()
+        if (!text) return { ok: false, mode: 'empty' }
+        try {
+          const resolved = await resolveOrCreateTargetSession(preferredSessionId, { openAside })
+          if (resolved && resolved.scope) {
+            const scopedConv = typeof resolved.scope.get === 'function' ? resolved.scope.get('conversation') : null
+            if (scopedConv && typeof scopedConv.send === 'function') {
+              await scopedConv.send(text)
+              return { ok: true, mode: 'sent' }
+            }
+          }
+          if (resolved && resolved.binding && resolved.binding.session && typeof resolved.binding.session.prompt === 'function') {
+            await resolved.binding.session.prompt([{ type: 'text', text }], 'queue')
+            return { ok: true, mode: 'sent' }
+          }
+        } catch {}
+        await copyText(text)
+        return { ok: false, mode: 'copied' }
+      }
+
+      async function attachCitationToDshChat(payload, preferredSessionId, directInputActions, { openAside = false } = {}) {
+        const text = String((payload && payload.text) || '').trim()
+        if (!text) return { ok: false, mode: 'empty' }
+        const label = String((payload && payload.label) || 'MCU 手册引用').trim()
+        const body = String((payload && payload.description) || text).trim()
+        const summary = {
+          label,
+          title: label,
+          detail: 'MCU 芯片手册精确引用',
+          body,
+        }
+        try {
+          if (directInputActions && typeof directInputActions.insertQuote === 'function') {
+            const inserted = directInputActions.insertQuote(text, summary)
+            if (inserted) {
+              try {
+                const scope = preferredSessionId && hostServices.sessions && hostServices.sessions.scope(preferredSessionId)
+                const input = scope && hostServices.conversation && hostServices.conversation.input && hostServices.conversation.input.for(scope)
+                if (input && typeof input.focus === 'function') input.focus()
+              } catch {}
+              return { ok: true, mode: 'attached' }
+            }
+          }
+          const resolved = await resolveOrCreateTargetSession(preferredSessionId, { openAside })
+          const conv = hostServices.conversation
+          if (resolved && resolved.scope && conv && conv.input && typeof conv.input.for === 'function') {
+            const sessionInput = conv.input.for(resolved.scope)
+            if (sessionInput) {
+              let applied = false
+              if (typeof sessionInput.insertQuote === 'function') {
+                applied = Boolean(sessionInput.insertQuote(text, summary))
+              }
+              if (!applied && typeof sessionInput.setDraft === 'function') {
+                sessionInput.setDraft(text)
+                applied = true
+              }
+              if (applied) {
+                if (typeof sessionInput.focus === 'function') sessionInput.focus()
+                return { ok: true, mode: 'attached' }
+              }
+            }
+          }
+        } catch {}
+        await copyText(text)
+        return { ok: false, mode: 'copied' }
+      }
+
       function detectUiLang() {
         try {
           return activeTranslate('tab.viewer') === 'Manual Viewer' ? 'en' : 'zh'
@@ -1053,8 +1351,10 @@ body[data-ds-dark-theme] .mcud-right-pane,
       }
 
       // Right-sidebar docked PDF manual viewer (alongside chat, Antigravity-style)
-      function RightSidebarViewerBody() {
+      function RightSidebarViewerBody(props = {}) {
         const t = activeTranslate
+        const boundSessionId = props && props.sessionId
+        const boundInputActions = props && props.inputActions
         const [reloadKey, setReloadKey] = useState(0)
         const [promptNotice, setPromptNotice] = useState('')
         const isDark = useDarkMode()
@@ -1074,20 +1374,30 @@ body[data-ds-dark-theme] .mcud-right-pane,
         useEffect(() => {
           if (typeof window === 'undefined') return
           let clearTimer = null
-          const onMsg = (ev) => {
-            if (!ev || !ev.data || ev.data.type !== 'dsh-viewer-prompt' || typeof ev.data.text !== 'string') return
-            if (iframeRef.current && iframeRef.current.contentWindow && ev.source !== iframeRef.current.contentWindow) return
-            void copyText(ev.data.text)
-            setPromptNotice('已复制引用提问词，可 Ctrl+V 粘贴发送')
+          const flash = (msg) => {
+            setPromptNotice(msg)
             if (clearTimer) clearTimeout(clearTimer)
-            clearTimer = setTimeout(() => setPromptNotice(''), 4000)
+            clearTimer = setTimeout(() => setPromptNotice(''), 3200)
+          }
+          const onMsg = (ev) => {
+            if (!ev || !ev.data || typeof ev.data.type !== 'string') return
+            if (iframeRef.current && iframeRef.current.contentWindow && ev.source !== iframeRef.current.contentWindow) return
+            if (ev.data.type === 'dsh-viewer-send' && typeof ev.data.text === 'string') {
+              void sendPromptToDshChat(ev.data.text, boundSessionId, { openAside: false }).then((res) => {
+                flash(res && res.ok ? '已直接发送给 AI' : '已复制引用提问词，请 Ctrl+V 发送')
+              })
+            } else if (ev.data.type === 'dsh-viewer-attach' && typeof ev.data.text === 'string') {
+              void attachCitationToDshChat(ev.data, boundSessionId, boundInputActions, { openAside: false }).then((res) => {
+                flash(res && res.ok ? '已插入对话引用胶囊' : '已复制手册上下文，请 Ctrl+V 粘贴')
+              })
+            }
           }
           window.addEventListener('message', onMsg)
           return () => {
             window.removeEventListener('message', onMsg)
             if (clearTimer) clearTimeout(clearTimer)
           }
-        }, [])
+        }, [boundSessionId, boundInputActions])
 
         return h(
           'div',
@@ -1104,18 +1414,17 @@ body[data-ds-dark-theme] .mcud-right-pane,
             ),
             h(
               'div',
-              { className: 'mcud-row', style: { gap: '5px' } },
+              { className: 'mcud-row', style: { gap: '4px' } },
               h(
                 'button',
-                { type: 'button', className: 'mcud-btn sm', onClick: () => setReloadKey((k) => k + 1), title: '刷新阅读器' },
-                h(VectorIcon, { name: 'refresh', size: 12 }),
-                '刷新',
+                { type: 'button', className: 'mcud-btn icon-only', onClick: () => setReloadKey((k) => k + 1), title: '刷新阅读器' },
+                h(VectorIcon, { name: 'refresh', size: 13 }),
               ),
               h(
                 'button',
-                { type: 'button', className: 'mcud-btn sm', onClick: () => openWorkbenchMainPanel(), title: '打开完整 MCU 工作台' },
-                h(VectorIcon, { name: 'compass', size: 12 }),
-                '工作台',
+                { type: 'button', className: 'mcud-btn sm', onClick: () => openWorkbenchMainPanel(), title: '管理手册库与芯片数据' },
+                h(VectorIcon, { name: 'folder', size: 12 }),
+                '资料库',
               ),
             ),
           ),
@@ -1132,7 +1441,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
 
       function McuWorkbenchPage() {
         const t = activeTranslate
-        const [tab, setTab] = useState('overview')
+        const [tab, setTab] = useState('viewer')
+        const [showHelp, setShowHelp] = useState(false)
         const [status, setStatus] = useState(null)
         const [loading, setLoading] = useState(true)
         const [copiedKey, setCopiedKey] = useState('')
@@ -1154,11 +1464,6 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const [checkingUpdate, setCheckingUpdate] = useState(false)
         const [manualUpdateCheck, setManualUpdateCheck] = useState(false)
         const [updateNotice, setUpdateNotice] = useState('')
-
-        const [queryMode, setQueryMode] = useState('manual')
-        const [queryText, setQueryText] = useState('')
-        const [queryBusy, setQueryBusy] = useState(false)
-        const [queryOut, setQueryOut] = useState(null)
 
         const loadStatus = useCallback(async () => {
           setLoading(true)
@@ -1468,24 +1773,23 @@ body[data-ds-dark-theme] .mcud-right-pane,
           }
         }, [partInput, loadStatus])
 
-        const handleQuickQuery = useCallback(async () => {
-          const q = queryText.trim()
-          if (!q) return
-          setQueryBusy(true)
-          setQueryOut(null)
-          try {
-            const res = await fetchJson('/dsh-mcu-docs/quick-query', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ mode: queryMode, query: q }),
-            })
-            setQueryOut(res)
-          } catch (err) {
-            setQueryOut({ ok: false, error: String(err) })
-          } finally {
-            setQueryBusy(false)
+        useEffect(() => {
+          if (!showHelp || typeof window === 'undefined') return
+          const onKey = (ev) => {
+            if (ev.key === 'Escape') setShowHelp(false)
           }
-        }, [queryMode, queryText])
+          window.addEventListener('keydown', onKey)
+          return () => window.removeEventListener('keydown', onKey)
+        }, [showHelp])
+
+        const handleAskExample = useCallback(async (prompt) => {
+          setShowHelp(false)
+          const res = await sendPromptToDshChat(prompt, null, { openAside: true })
+          if (!res || !res.ok) {
+            setRightNotice('已复制示例提问词，可直接粘贴 (Ctrl+V) 到对话框发送。')
+            setTimeout(() => setRightNotice(''), 4000)
+          }
+        }, [])
 
         const isDark = useDarkMode()
         const initialDarkRef = useRef(isDark)
@@ -1505,13 +1809,23 @@ body[data-ds-dark-theme] .mcud-right-pane,
         useEffect(() => {
           if (typeof window === 'undefined') return
           let clearTimer = null
-          const onMsg = (ev) => {
-            if (!ev || !ev.data || ev.data.type !== 'dsh-viewer-prompt' || typeof ev.data.text !== 'string') return
-            if (viewerIframeRef.current && viewerIframeRef.current.contentWindow && ev.source !== viewerIframeRef.current.contentWindow) return
-            void copyText(ev.data.text)
-            setRightNotice('已复制手册精确引用提问词，可直接粘贴 (Ctrl+V) 到 DSH 对话框发送。')
+          const flash = (msg) => {
+            setRightNotice(msg)
             if (clearTimer) clearTimeout(clearTimer)
-            clearTimer = setTimeout(() => setRightNotice(''), 4500)
+            clearTimer = setTimeout(() => setRightNotice(''), 4000)
+          }
+          const onMsg = (ev) => {
+            if (!ev || !ev.data || typeof ev.data.type !== 'string') return
+            if (viewerIframeRef.current && viewerIframeRef.current.contentWindow && ev.source !== viewerIframeRef.current.contentWindow) return
+            if (ev.data.type === 'dsh-viewer-send' && typeof ev.data.text === 'string') {
+              void sendPromptToDshChat(ev.data.text, null, { openAside: true }).then((res) => {
+                if (!res || !res.ok) flash('已复制手册精确引用提问词，可直接粘贴 (Ctrl+V) 到对话框发送。')
+              })
+            } else if (ev.data.type === 'dsh-viewer-attach' && typeof ev.data.text === 'string') {
+              void attachCitationToDshChat(ev.data, null, null, { openAside: true }).then((res) => {
+                if (!res || !res.ok) flash('已复制手册上下文，可直接粘贴 (Ctrl+V) 到对话框。')
+              })
+            }
           }
           window.addEventListener('message', onMsg)
           return () => {
@@ -1549,56 +1863,99 @@ body[data-ds-dark-theme] .mcud-right-pane,
           { className: 'mcud-page', 'data-theme': isDark ? 'dark' : 'light' },
           h('style', null, STYLE_TEXT),
 
-          // Header & minimalist status bar
+          // Single-row compact Antigravity/Linear-style header bar
           h(
             'div',
-            { className: `mcud-top${tab === 'viewer' ? ' viewer-compact' : ''}` },
+            { className: 'mcud-top' },
             h(
               'div',
               { className: 'mcud-head' },
               h(
                 'div',
                 { className: 'mcud-head-left' },
-                h('div', { className: 'mcud-logo' }, h(VectorIcon, { name: 'chip', size: 18 })),
                 h(
                   'div',
-                  null,
+                  { className: 'mcud-brand' },
+                  h('div', { className: 'mcud-logo' }, h(VectorIcon, { name: 'chip', size: 15 })),
                   h(
                     'h1',
                     null,
                     t('header.title'),
                     h('span', { className: 'mcud-ver' }, `v${PLUGIN_VERSION}`),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'mcud-info-btn',
+                        title: t('tab.overview'),
+                        'aria-label': t('tab.overview'),
+                        'aria-expanded': showHelp ? 'true' : 'false',
+                        onClick: () => setShowHelp((v) => !v),
+                      },
+                      h(VectorIcon, { name: 'info', size: 14 }),
+                    ),
                   ),
-                  tab !== 'viewer' ? h('p', { className: 'mcud-sub' }, t('header.subtitle')) : null,
+                ),
+                h('span', { className: 'mcud-divider', 'aria-hidden': true }),
+                h(
+                  'div',
+                  { className: 'mcud-nav', role: 'tablist' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'tab',
+                      'aria-selected': tab === 'viewer' ? 'true' : 'false',
+                      onClick: () => setTab('viewer'),
+                    },
+                    h(VectorIcon, { name: 'book', size: 13 }),
+                    t('tab.viewer'),
+                    docs.length > 0 ? h('span', { className: 'mcud-count' }, String(docs.length)) : null,
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      role: 'tab',
+                      'aria-selected': tab === 'library' ? 'true' : 'false',
+                      onClick: () => setTab('library'),
+                    },
+                    h(VectorIcon, { name: 'folder', size: 13 }),
+                    t('tab.library'),
+                  ),
                 ),
               ),
               h(
                 'div',
-                { className: 'mcud-row' },
+                { className: 'mcud-row', style: { gap: '5px' } },
                 h(
                   'button',
-                  { type: 'button', className: 'mcud-btn', onClick: handleCheckUpdate, disabled: checkingUpdate || isUpdating },
-                  h(VectorIcon, { name: 'download', size: 13 }),
-                  checkingUpdate ? '检测中' : (manualUpdateCheck && hasNewVersion ? `新版本 v${updateInfo.latestVersion}` : '检查更新'),
+                  {
+                    type: 'button',
+                    className: 'mcud-btn icon-only',
+                    onClick: handleCheckUpdate,
+                    disabled: checkingUpdate || isUpdating,
+                    title: checkingUpdate ? '检测中...' : (manualUpdateCheck && hasNewVersion ? `新版本 v${updateInfo.latestVersion}` : '检查更新'),
+                    'aria-label': '检查更新',
+                  },
+                  h(VectorIcon, { name: 'download', size: 14 }),
                 ),
                 h(
                   'button',
-                  { type: 'button', className: 'mcud-btn', onClick: loadStatus, disabled: loading },
-                  h(VectorIcon, { name: 'refresh', size: 13 }),
-                  loading ? '检测中' : t('btn.refresh'),
+                  {
+                    type: 'button',
+                    className: 'mcud-btn icon-only',
+                    onClick: loadStatus,
+                    disabled: loading,
+                    title: loading ? '检测中...' : t('btn.refresh'),
+                    'aria-label': t('btn.refresh'),
+                  },
+                  h(VectorIcon, { name: 'refresh', size: 14 }),
                 ),
-                tab !== 'viewer'
-                  ? h(
-                      'button',
-                      { type: 'button', className: 'mcud-btn', onClick: () => setTab('viewer') },
-                      h(VectorIcon, { name: 'book', size: 13 }),
-                      t('btn.openViewer'),
-                    )
-                  : null,
                 hasRightSidebar
                   ? h(
                       'button',
-                      { type: 'button', className: 'mcud-btn primary', onClick: handleOpenRightSidebar },
+                      { type: 'button', className: 'mcud-btn primary sm', onClick: handleOpenRightSidebar },
                       h(VectorIcon, { name: 'panelRight', size: 13 }),
                       t('btn.openRight'),
                     )
@@ -1606,18 +1963,10 @@ body[data-ds-dark-theme] .mcud-right-pane,
               ),
             ),
 
-            rightNotice
-              ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, rightNotice)
-              : null,
-
-            updateNotice && !hasNewVersion && !isUpdating
-              ? h('div', { className: 'mcud-msg', style: { marginTop: '10px', marginBottom: 0 } }, updateNotice)
-              : null,
-
             manualUpdateCheck && ((hasNewVersion && !isSilentUpdated && !isSilentUpdating) || (isUpdating && !isSilentUpdating) || (updateState && ((updateState.status === 'updated' && !updateState.silent) || updateState.status === 'failed')))
               ? h(
                   'div',
-                  { className: 'mcud-update-bar' },
+                  { className: 'mcud-update-bar', style: { marginBottom: '10px', marginTop: '4px' } },
                   h(
                     'div',
                     { className: 'mcud-update-head' },
@@ -1671,197 +2020,14 @@ body[data-ds-dark-theme] .mcud-right-pane,
                     : null,
                 )
               : null,
-
-            tab !== 'viewer'
-              ? h(
-                  'div',
-                  { className: 'mcud-strip' },
-                  h(
-                    'span',
-                    { className: 'mcud-pill' },
-                    h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : isInstalling ? 'pulse' : 'warn'}` }),
-                    loading
-                      ? t('status.loading')
-                      : backendOk
-                        ? t('status.ready')
-                        : isInstalling
-                          ? t('status.installing')
-                          : t('status.missing'),
-                  ),
-                  h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), '手册 ', h('strong', null, String(docs.length))),
-                  h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), ' · 引脚 ', h('strong', null, String(pinFiles.length))),
-                  uniqueMcus.length > 0
-                    ? h(
-                        'span',
-                        { className: 'mcud-pill' },
-                        h(VectorIcon, { name: 'pin', size: 12 }),
-                        '识别芯片 ',
-                        h('strong', null, uniqueMcus.join(', ')),
-                      )
-                    : null,
-                )
-              : null,
-
-            h(
-              'div',
-              { className: 'mcud-tabs', role: 'tablist' },
-              [
-                ['overview', 'compass', t('tab.overview')],
-                ['viewer', 'book', t('tab.viewer')],
-                ['library', 'folder', t('tab.library')],
-                ['quick', 'zap', t('tab.quick')],
-              ].map(([id, iconName, label]) =>
-                h(
-                  'button',
-                  {
-                    key: id,
-                    type: 'button',
-                    role: 'tab',
-                    'aria-selected': tab === id ? 'true' : 'false',
-                    onClick: () => setTab(id),
-                  },
-                  h(VectorIcon, { name: iconName, size: 14 }),
-                  label,
-                ),
-              ),
-            ),
           ),
 
-          // Main tab body
+          // Main tab body (Viewer default full-bleed, or clean Library)
           h(
             'div',
             { className: `mcud-body${tab === 'viewer' ? ' viewer-mode' : ''}` },
 
-            // Auto-install / missing backend panel
-            !loading && !backendOk && tab !== 'viewer'
-              ? h(
-                  'div',
-                  { className: 'mcud-alert' },
-                  h(
-                    'div',
-                    { className: 'mcud-alert-h' },
-                    h(
-                      'h3',
-                      null,
-                      h(VectorIcon, { name: isInstalling ? 'download' : 'terminal', size: 15 }),
-                      isInstalling ? '正在后台自动安装 Python 阅读器与硬件引擎...' : '本机尚未安装 mcu-docs-mcp Python 引擎',
-                    ),
-                    !isInstalling
-                      ? h(
-                          'button',
-                          { type: 'button', className: 'mcud-btn primary sm', onClick: handleAutoInstall },
-                          h(VectorIcon, { name: 'download', size: 13 }),
-                          t('btn.autoInstall'),
-                        )
-                      : null,
-                  ),
-                  h(
-                    'p',
-                    null,
-                    isInstalling
-                      ? '首次启用已自动触发后台安装，完成后页面将自动切换为就绪状态，无需重启 DSH。'
-                      : '点击右上角「自动安装引擎」即可全自动安装；如果网络受限，也可手动在终端运行以下命令：',
-                  ),
-                  isInstalling && installLogs.length > 0
-                    ? h('pre', { className: 'mcud-pre', style: { marginTop: 0, maxHeight: '140px' } }, installLogs.join('\n'))
-                    : h(
-                        'div',
-                        { className: 'mcud-code' },
-                        h('code', null, installCmd),
-                        h(
-                          'button',
-                          { type: 'button', className: 'mcud-btn sm', onClick: () => handleCopy('install', installCmd) },
-                          h(VectorIcon, { name: copiedKey === 'install' ? 'check' : 'copy', size: 12 }),
-                          copiedKey === 'install' ? t('btn.copied') : '复制命令',
-                        ),
-                      ),
-                )
-              : null,
-
-            // TAB 1: Overview & Usage
-            tab === 'overview'
-              ? h(
-                  React.Fragment,
-                  null,
-                  h(
-                    'div',
-                    { className: 'mcud-hero' },
-                    h('div', { className: 'mcud-hero-kicker' }, 'WORKFLOW · 3 STEPS'),
-                    h('h2', null, '平时怎么用？三步闭环，无需记任何命令'),
-                    h(
-                      'p',
-                      null,
-                      '装好后，它是你聊天窗口背后自带的「本地芯片手册库 + 寄存器计算器 + 工程体检仪」。正常用中文跟 AI 对话即可——AI 会自动调本地工具查实，并把命中的 PDF 原文高亮同步到右侧栏阅读器。',
-                    ),
-                    h(
-                      'div',
-                      { className: 'mcud-steps' },
-                      h(
-                        'div',
-                        { className: 'mcud-step' },
-                        h('div', { className: 'mcud-step-num' }, '01 / MANUALS'),
-                        h('strong', null, '开箱即用 · 随时扩展芯片手册'),
-                        h('span', null, '首次启用已内置 STM32G4 (RM0440) 与 F407 示例手册；在「资料库与芯片」可查主流芯片官方下载或一键在线导入，也可直接拖入任意 PDF。'),
-                      ),
-                      h(
-                        'div',
-                        { className: 'mcud-step' },
-                        h('div', { className: 'mcud-step-num' }, '02 / ASK'),
-                        h('strong', null, '像平时一样用中文问 AI'),
-                        h('span', null, '问寄存器、算死区/PWM/CAN、丢 HardFault 快照、审 CubeMX .ioc 工程，AI 自动调用本地引擎核查。'),
-                      ),
-                      h(
-                        'div',
-                        { className: 'mcud-step' },
-                        h('div', { className: 'mcud-step-num' }, '03 / VERIFY'),
-                        h('strong', null, '右侧栏对照高亮原文'),
-                        h('span', null, '点击「右侧栏打开阅读器」在对话旁并排核对 [DocID §章节, P.页码, L.行号]，支持 Ctrl+滚轮缩放与拖拽平移。'),
-                      ),
-                    ),
-                  ),
-
-                  h(
-                    'div',
-                    { className: 'mcud-grid' },
-                    FEATURE_CARDS.map((card, idx) =>
-                      h(
-                        'div',
-                        { key: card.title, className: 'mcud-card' },
-                        h(
-                          'div',
-                          { className: 'mcud-card-h' },
-                          h('span', { className: 'mcud-card-ico' }, h(VectorIcon, { name: card.icon, size: 14 })),
-                          h('h3', null, card.title),
-                        ),
-                        h('div', { className: 'mcud-tag' }, card.tag),
-                        h('p', null, card.desc),
-                        h(
-                          'div',
-                          { className: 'mcud-prompt' },
-                          h('span', { className: 'mcud-prompt-lbl' }, 'PROMPT EXAMPLE'),
-                          card.prompt,
-                        ),
-                        h(
-                          'div',
-                          { className: 'mcud-row' },
-                          h(
-                            'button',
-                            {
-                              type: 'button',
-                              className: 'mcud-btn sm',
-                              onClick: () => handleCopy(`card-${idx}`, card.prompt),
-                            },
-                            h(VectorIcon, { name: copiedKey === `card-${idx}` ? 'check' : 'copy', size: 12 }),
-                            copiedKey === `card-${idx}` ? '已复制' : t('btn.copyPrompt'),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-              : null,
-
-            // TAB 2: Full-Page Embedded High-Res PDF Highlight Viewer
+            // TAB 1 (Default): Full-Page Embedded High-Res PDF Highlight Viewer
             tab === 'viewer'
               ? h('iframe', {
                   ref: viewerIframeRef,
@@ -1874,16 +2040,90 @@ body[data-ds-dark-theme] .mcud-right-pane,
                 })
               : null,
 
-            // TAB 3: Document Library & Official ST Chip Data
+            // TAB 2: Clean Centered Document Library & Official ST Chip Data
             tab === 'library'
               ? h(
-                  React.Fragment,
-                  null,
+                  'div',
+                  { className: 'mcud-lib-wrap' },
+
+                  !loading && !backendOk
+                    ? h(
+                        'div',
+                        { className: 'mcud-alert' },
+                        h(
+                          'div',
+                          { className: 'mcud-alert-h' },
+                          h(
+                            'h3',
+                            null,
+                            h(VectorIcon, { name: isInstalling ? 'download' : 'terminal', size: 15 }),
+                            isInstalling ? '正在后台自动安装 Python 阅读器与硬件引擎...' : '本机尚未安装 mcu-docs-mcp Python 引擎',
+                          ),
+                          !isInstalling
+                            ? h(
+                                'button',
+                                { type: 'button', className: 'mcud-btn primary sm', onClick: handleAutoInstall },
+                                h(VectorIcon, { name: 'download', size: 13 }),
+                                t('btn.autoInstall'),
+                              )
+                            : null,
+                        ),
+                        h(
+                          'p',
+                          null,
+                          isInstalling
+                            ? '首次启用已自动触发后台安装，完成后页面将自动切换为就绪状态，无需重启 DSH。'
+                            : '点击右上角「自动安装引擎」即可全自动安装；如果网络受限，也可手动在终端运行以下命令：',
+                        ),
+                        isInstalling && installLogs.length > 0
+                          ? h('pre', { className: 'mcud-pre', style: { marginTop: 0, maxHeight: '140px' } }, installLogs.join('\n'))
+                          : h(
+                              'div',
+                              { className: 'mcud-code' },
+                              h('code', null, installCmd),
+                              h(
+                                'button',
+                                { type: 'button', className: 'mcud-btn sm', onClick: () => handleCopy('install', installCmd) },
+                                h(VectorIcon, { name: copiedKey === 'install' ? 'check' : 'copy', size: 12 }),
+                                copiedKey === 'install' ? t('btn.copied') : '复制命令',
+                              ),
+                            ),
+                      )
+                    : null,
+
+                  h(
+                    'div',
+                    { className: 'mcud-strip' },
+                    h(
+                      'span',
+                      { className: 'mcud-pill' },
+                      h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : isInstalling ? 'pulse' : 'warn'}` }),
+                      loading
+                        ? t('status.loading')
+                        : backendOk
+                          ? t('status.ready')
+                          : isInstalling
+                            ? t('status.installing')
+                            : t('status.missing'),
+                    ),
+                    h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), '手册 ', h('strong', null, String(docs.length))),
+                    h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), ' · 引脚 ', h('strong', null, String(pinFiles.length))),
+                    uniqueMcus.length > 0
+                      ? h(
+                          'span',
+                          { className: 'mcud-pill' },
+                          h(VectorIcon, { name: 'pin', size: 12 }),
+                          '识别芯片 ',
+                          h('strong', null, uniqueMcus.join(', ')),
+                        )
+                      : null,
+                  ),
+
                   h(
                     'div',
                     { className: 'mcud-sec' },
                     h('h3', null, h(VectorIcon, { name: 'upload', size: 15 }), '导入本地 PDF 手册（单文件或文件夹）'),
-                    h('p', { className: 'hint' }, '支持任意芯片中英文参考手册、Datasheet、勘误表（STM32 / GD32 / CH32V / ESP32 / 传感器）。也可直接把 PDF 拖进阅读器窗口。'),
+                    h('p', { className: 'hint' }, '支持任意芯片中英文参考手册、Datasheet、勘误表（STM32 / GD32 / CH32V / ESP32 / 传感器），也可直接拖进阅读器窗口。'),
                     h(
                       'div',
                       { className: 'mcud-row' },
@@ -2185,71 +2425,117 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   ),
                 )
               : null,
+          ),
 
-            // TAB 4: Instant Quick Lookup
-            tab === 'quick'
-              ? h(
+          // Floating toast notice (non-intrusive, zero layout jump)
+          (rightNotice || (updateNotice && !hasNewVersion && !isUpdating))
+            ? h('div', { className: 'mcud-toast', role: 'status' }, rightNotice || updateNotice)
+            : null,
+
+          // Info Modal: 功能与用法 (opened by the `i` icon beside the title)
+          showHelp
+            ? h(
+                'div',
+                {
+                  className: 'mcud-modal-backdrop',
+                  role: 'dialog',
+                  'aria-modal': 'true',
+                  'aria-label': t('tab.overview'),
+                  onClick: (e) => { if (e.target === e.currentTarget) setShowHelp(false) },
+                },
+                h(
                   'div',
-                  { className: 'mcud-sec' },
-                  h('h3', null, h(VectorIcon, { name: 'zap', size: 15 }), '实时快查'),
-                  h('p', { className: 'hint' }, '无需发送对话消息，直接在此检索本地手册、按寄存器名/32位十六进制地址查 SVD，或核对 STM32 引脚复用。'),
+                  { className: 'mcud-modal' },
                   h(
                     'div',
-                    { className: 'mcud-row', style: { marginBottom: '12px' } },
+                    { className: 'mcud-modal-head' },
+                    h('h2', null, h(VectorIcon, { name: 'info', size: 15 }), `${t('tab.overview')} · 三步闭环`),
                     h(
-                      'div',
-                      { className: 'mcud-seg' },
-                      [
-                        ['manual', 'book', '手册关键词'],
-                        ['register', 'search', '寄存器 / 0x地址'],
-                        ['pin', 'pin', '引脚复用 AF'],
-                      ].map(([m, iconName, label]) =>
-                        h(
-                          'button',
-                          {
-                            key: m,
-                            type: 'button',
-                            'aria-pressed': queryMode === m ? 'true' : 'false',
-                            onClick: () => setQueryMode(m),
-                          },
-                          h(VectorIcon, { name: iconName, size: 13 }),
-                          label,
-                        ),
-                      ),
+                      'button',
+                      { type: 'button', className: 'mcud-btn icon-only', onClick: () => setShowHelp(false), title: '关闭 (Esc)', 'aria-label': '关闭' },
+                      h(VectorIcon, { name: 'close', size: 15 }),
                     ),
                   ),
                   h(
                     'div',
-                    { className: 'mcud-row' },
-                    h('input', {
-                      type: 'text',
-                      className: 'mcud-input',
-                      value: queryText,
-                      onChange: (e) => setQueryText(e.target.value),
-                      onKeyDown: (e) => { if (e.key === 'Enter') handleQuickQuery() },
-                      placeholder:
-                        queryMode === 'manual'
-                          ? '例如：TIMx_BDTR DTG 或 死区时间 或 I2C1 BUSY'
-                          : queryMode === 'register'
-                            ? '例如：TIM1_BDTR 或 0x40010044'
-                            : '例如：PA9 或 TIM1_CH1N',
-                    }),
-                    h('button', { type: 'button', className: 'mcud-btn primary', onClick: handleQuickQuery, disabled: queryBusy || !backendOk }, h(VectorIcon, { name: 'search', size: 13 }), queryBusy ? '查询中...' : t('btn.search')),
-                    queryOut && queryOut.ok && queryMode === 'manual'
-                      ? h(
-                          'button',
-                          { type: 'button', className: 'mcud-btn', onClick: () => (hasRightSidebar ? handleOpenRightSidebar() : setTab('viewer')) },
-                          '查看高亮页',
-                          h(VectorIcon, { name: 'arrowRight', size: 13 }),
-                        )
-                      : null,
+                    { className: 'mcud-modal-body' },
+                    h(
+                      'div',
+                      { className: 'mcud-steps', style: { marginTop: 0, marginBottom: '14px' } },
+                      h(
+                        'div',
+                        { className: 'mcud-step' },
+                        h('div', { className: 'mcud-step-num' }, '01 / MANUALS'),
+                        h('strong', null, '开箱即用 · 随时导入 PDF'),
+                        h('span', null, '已内置 RM0440 / RM0090 示例手册；可拖入任意芯片 PDF 或在「资料库与芯片」在线导入。'),
+                      ),
+                      h(
+                        'div',
+                        { className: 'mcud-step' },
+                        h('div', { className: 'mcud-step-num' }, '02 / DIRECT ASK'),
+                        h('strong', null, '选中原文一键直发 AI'),
+                        h('span', null, '在阅读器点击或框选任意行，点「提问 AI」直接发给对话，点「附加上下文」直接插入引用胶囊。'),
+                      ),
+                      h(
+                        'div',
+                        { className: 'mcud-step' },
+                        h('div', { className: 'mcud-step-num' }, '03 / SIDE-BY-SIDE'),
+                        h('strong', null, '右侧栏并排对照核验'),
+                        h('span', null, '点右上角「右侧栏并排」在对话旁同步高亮 [DocID §章节, P.页码, L.行号]，支持缩放拖拽。'),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'mcud-grid' },
+                      FEATURE_CARDS.map((card, idx) =>
+                        h(
+                          'div',
+                          { key: card.title, className: 'mcud-card' },
+                          h(
+                            'div',
+                            { className: 'mcud-card-h' },
+                            h('span', { className: 'mcud-card-ico' }, h(VectorIcon, { name: card.icon, size: 14 })),
+                            h('h3', null, card.title),
+                          ),
+                          h('div', { className: 'mcud-tag' }, card.tag),
+                          h('p', null, card.desc),
+                          h(
+                            'div',
+                            { className: 'mcud-prompt' },
+                            h('span', { className: 'mcud-prompt-lbl' }, 'PROMPT EXAMPLE'),
+                            card.prompt,
+                          ),
+                          h(
+                            'div',
+                            { className: 'mcud-row', style: { gap: '6px' } },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mcud-btn primary sm',
+                                onClick: () => handleAskExample(card.prompt),
+                              },
+                              h(VectorIcon, { name: 'send', size: 12 }),
+                              t('btn.sendPrompt'),
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                className: 'mcud-btn sm',
+                                onClick: () => handleCopy(`card-${idx}`, card.prompt),
+                              },
+                              h(VectorIcon, { name: copiedKey === `card-${idx}` ? 'check' : 'copy', size: 12 }),
+                              copiedKey === `card-${idx}` ? t('btn.copied') : t('btn.copyPrompt'),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  queryOut
-                    ? h('pre', { className: 'mcud-pre' }, queryOut.ok ? (queryOut.text || JSON.stringify(queryOut.result, null, 2)) : (queryOut.error || '查询失败'))
-                    : null,
-                )
-              : null,
-          ),
+                ),
+              )
+            : null,
         )
       }
 
@@ -2274,7 +2560,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
           }
         }
 
-        // Soft-bind layout service so buttons can switch between conversation and workbench cleanly
+        // Soft-bind layout, conversation, session & workspace services so viewer can send/attach directly to DSH chat
         if (typeof ctx.inject === 'function') {
           ctx.inject(['layout'], (layoutCtx) => {
             hostServices.layout = layoutCtx.layout
@@ -2285,6 +2571,50 @@ body[data-ds-dark-theme] .mcud-right-pane,
                 notifyHostServices()
               }
             }, 'dsh-mcu-docs: layout ref')
+          })
+
+          ctx.inject(['sessions'], (sCtx) => {
+            hostServices.sessions = sCtx.sessions
+            notifyHostServices()
+            sCtx.effect(() => () => {
+              if (hostServices.sessions === sCtx.sessions) {
+                hostServices.sessions = null
+                notifyHostServices()
+              }
+            }, 'dsh-mcu-docs: sessions ref')
+          })
+
+          ctx.inject(['conversation'], (cCtx) => {
+            hostServices.conversation = cCtx.conversation
+            notifyHostServices()
+            cCtx.effect(() => () => {
+              if (hostServices.conversation === cCtx.conversation) {
+                hostServices.conversation = null
+                notifyHostServices()
+              }
+            }, 'dsh-mcu-docs: conversation ref')
+          })
+
+          ctx.inject(['uiSession'], (uCtx) => {
+            hostServices.uiSession = uCtx.uiSession
+            notifyHostServices()
+            uCtx.effect(() => () => {
+              if (hostServices.uiSession === uCtx.uiSession) {
+                hostServices.uiSession = null
+                notifyHostServices()
+              }
+            }, 'dsh-mcu-docs: uiSession ref')
+          })
+
+          ctx.inject(['uiWorkspace'], (wCtx) => {
+            hostServices.uiWorkspace = wCtx.uiWorkspace
+            notifyHostServices()
+            wCtx.effect(() => () => {
+              if (hostServices.uiWorkspace === wCtx.uiWorkspace) {
+                hostServices.uiWorkspace = null
+                notifyHostServices()
+              }
+            }, 'dsh-mcu-docs: uiWorkspace ref')
           })
 
           // Register native DSH Right-Sidebar docked PDF manual viewer tab (`mcu-viewer`)

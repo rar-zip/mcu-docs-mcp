@@ -218,6 +218,8 @@ try {
     assert.ok(viewerHtml.includes('/viewer-frame'))
     assert.ok(viewerHtml.includes('themeVariables'), 'DSH viewer host must inject host CSS style variables')
     assert.ok(viewerHtml.includes('safeOrigin'), 'DSH viewer host must guard postMessage targetOrigin for dsh-app://')
+    assert.ok(viewerHtml.includes('updateModelContext'), 'DSH viewer host must advertise updateModelContext capability')
+    assert.ok(viewerHtml.includes('dsh-viewer-send') && viewerHtml.includes('dsh-viewer-attach'), 'DSH viewer host must bridge direct send and pill attach')
     assert.equal(isAllowedOrigin('http://localhost:4321', '127.0.0.1:4321'), true, 'Same-port loopback alias must be allowed')
     assert.equal(isAllowedOrigin('http://localhost:9999', '127.0.0.1:4321'), false, 'Cross-port loopback must remain blocked')
     assert.equal(isAllowedOrigin('dsh-app://app', '127.0.0.1:4321'), true, 'DSH Desktop custom scheme origin must be allowed')
@@ -328,6 +330,8 @@ try {
   assert.ok(rightTabBody && rightTabBody.opts.key === 'dsh-mcu-docs/viewer')
 
   // Render both React components in mock React to ensure zero runtime TypeErrors
+  assert.equal(clientCode.includes('实时快查'), false, 'Deprecated 实时快查 tab must be removed from client.js')
+  assert.ok(clientCode.includes('mcud-info-btn') && clientCode.includes('insertQuote'), 'client.js must provide info-icon modal and native insertQuote pill attach')
   const mainTree = clientExports.McuWorkbenchPage()
   const rightTree = clientExports.RightSidebarViewerBody()
   assert.ok(mainTree && rightTree)
