@@ -14,7 +14,7 @@
         : (initialValue) => useState(() => ({ current: initialValue }))[0]
 
       const NS = 'dsh-mcu-docs'
-      const PLUGIN_VERSION = '0.9.8' // x-release-please-version
+      const PLUGIN_VERSION = '0.9.9' // x-release-please-version
       const RIGHT_TAB_ID = 'dsh-mcu-docs/viewer'
       const RIGHT_TAB_KIND = 'mcu-viewer'
 

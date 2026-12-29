@@ -2,6 +2,23 @@
 
 All notable changes to `mcu-docs-mcp` are documented in this file.
 
+## [0.9.9](https://github.com/rar-zip/mcu-docs-mcp/compare/v0.9.8...v0.9.9) (2026-12-29)
+
+
+### Features
+
+* **dsh:** direct chat send/pill attach and streamlined single-bar workbench UI ([c3a200d](https://github.com/rar-zip/mcu-docs-mcp/commit/c3a200d68c4f7c1e66e1f7cd4076177dc96455ad))
+* **ui:** fuse import with library, sync zh/en globally, and polish monochrome viewer ([c77678e](https://github.com/rar-zip/mcu-docs-mcp/commit/c77678eb8346e03651c43dc75dd43ed2836531c3))
+
+
+### Bug Fixes
+
+* **catalog:** allow Clash/TUN fake-ip (198.18.0.0/15) DNS for public domains ([4580349](https://github.com/rar-zip/mcu-docs-mcp/commit/4580349af0be0dcda79b1c3fc020f847462c5fd3))
+* **dsh:** allow Electron stripped-Origin proxy POSTs and prevent viewer RPC hangs ([aa56391](https://github.com/rar-zip/mcu-docs-mcp/commit/aa563913eae7a3ad73450730684f58c7f9b67edf))
+* **dsh:** improve viewer parity, stale-path self-healing, quiet updates, and release-please automation ([1fc5553](https://github.com/rar-zip/mcu-docs-mcp/commit/1fc55531c108e9ea26767fcbc14c18293e9ba3ea))
+* **ui:** hide duplicate viewer language toggle in DSH main tab ([b26a691](https://github.com/rar-zip/mcu-docs-mcp/commit/b26a691343c8b5af004722f133f732fb9f500b33))
+* **ui:** remove hardcoded STM32 wording and make Ask AI prompts context-aware ([f8df957](https://github.com/rar-zip/mcu-docs-mcp/commit/f8df9570f0ad7b3297265788fb95abc36cf481d6))
+
 ## [0.9.8] - 2026-12-27
 
 ### MCP App Viewer UI Overhaul, Multi-Host Security Hardening & 27s Showcase Refresh
