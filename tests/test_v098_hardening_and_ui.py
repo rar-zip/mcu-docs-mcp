@@ -95,6 +95,18 @@ def test_ssrf_blocks_loopback_rfc1918_dns_and_redirects(tmp_path: Path, monkeypa
     with pytest.raises(ValueError, match="non-public|loopback"):
         handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:8080/internal.pdf")
 
+    # TUN / Clash fake-ip (198.18.0.0/15) must be allowed for genuine public domains,
+    # while literal 198.18.x.x URLs remain rejected
+    from mcu_docs_mcp.manual_catalog import _validate_remote_url_target
+
+    def fake_getaddrinfo_tun(host, port, type=0):  # noqa: A002
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.119", port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo_tun)
+    _validate_remote_url_target("https://www.ti.com/lit/ds/symlink/drv8323.pdf")
+    with pytest.raises(ValueError, match="non-public|loopback"):
+        _validate_remote_url_target("http://198.18.0.119/manual.pdf")
+
 
 def test_can_calculator_fixes() -> None:
     # Verify calc_can_bittiming has no stale undefined clk_khz/target_kbps references and solves cleanly

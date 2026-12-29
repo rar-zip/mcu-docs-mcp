@@ -555,32 +555,50 @@ def _sanitize_pdf_filename(url: str, suggested_name: str | None = None) -> str:
     return safe
 
 
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_NUMERIC_IP_RE = re.compile(r"^(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+)){0,3}$")
+_NON_PUBLIC_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home", ".arpa")
+
+
 def _validate_remote_url_target(url: str) -> None:
-    """Validate URL scheme and ensure every DNS-resolved IP is globally routable (anti-SSRF)."""
+    """Validate URL scheme and ensure every DNS-resolved IP is globally routable (anti-SSRF).
+
+    Allows RFC 2544 fake-IP (`198.18.0.0/15`) ONLY when returned by DNS for a genuine public
+    domain name (used by Clash / Mihomo / Sing-Box / Surge TUN fake-ip proxies), while still
+    blocking literal `198.18.x.x` URLs and all loopback/LAN/metadata addresses.
+    """
     clean_url = (url or "").strip()
     parsed = urllib.parse.urlparse(clean_url)
     if parsed.scheme.lower() not in {"http", "https"}:
         raise ValueError("URL must start with http:// or https://")
-    host = (parsed.hostname or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError("URL is missing a valid hostname.")
-    if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(_NON_PUBLIC_SUFFIXES):
         raise ValueError(f"Refusing to download from loopback/local hostname: {host!r}")
 
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
 
-    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    def _check_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_fake_ip: bool) -> None:
         if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
             ip_obj = ip_obj.ipv4_mapped
-        if not ip_obj.is_global:
-            raise ValueError(f"Refusing to download from non-public/private/loopback address: {host!r} ({ip_obj})")
+        if ip_obj.is_global:
+            return
+        if allow_fake_ip and isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in _FAKE_IP_NET:
+            return
+        raise ValueError(f"Refusing to download from non-public/private/loopback address: {host!r} ({ip_obj})")
 
-    # Check literal IPs (including numeric/hex/octal forms handled by socket) before DNS
+    # Check literal IPs first (never allow non-global literal IPs, including 198.18.0.0/15)
+    ip_literal: ipaddress.IPv4Address | ipaddress.IPv6Address | None = None
     try:
-        _check_ip(ipaddress.ip_address(host))
-        return
+        ip_literal = ipaddress.ip_address(host)
     except ValueError:
-        pass
+        ip_literal = None
+    if ip_literal is not None:
+        _check_ip(ip_literal, allow_fake_ip=False)
+        return
+
+    is_public_domain = "." in host and not _NUMERIC_IP_RE.match(host)
 
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -592,7 +610,7 @@ def _validate_remote_url_target(url: str) -> None:
         addr = info[4][0]
         # Strip IPv6 zone index if present
         addr_clean = addr.split("%", 1)[0]
-        _check_ip(ipaddress.ip_address(addr_clean))
+        _check_ip(ipaddress.ip_address(addr_clean), allow_fake_ip=is_public_domain)
 
 
 class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
