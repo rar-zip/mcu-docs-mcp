@@ -595,6 +595,7 @@ function syncStaticLabels(): void {
   els.btnBox.title = t("regionHint");
   setBtnLabel(els.btnLang, "lang", t("langToggle"));
   els.btnLang.title = t("langToggleTitle");
+  els.btnLang.classList.toggle("hidden", isDshMainEmbed);
   els.btnChoosePdf.textContent = t("chooseFiles");
   for (const p of PORTAL_LINKS) {
     const btn = els.portalButtons.get(p.id);
