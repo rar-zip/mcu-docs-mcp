@@ -271,10 +271,15 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
         : window.location.pathname;
       const BASE_PATH = (rawPath.endsWith("/viewer") ? rawPath.slice(0, -7) : rawPath) || "/dsh-mcu-docs";
       const frame = document.getElementById("viewer-frame");
-      if (frame) frame.src = BASE_PATH + "/viewer-frame";
+      let embedMode = "";
+      try {
+        embedMode = (new URLSearchParams(window.location.search)).get("embed") || "";
+      } catch {}
+      if (frame) frame.src = BASE_PATH + "/viewer-frame" + (embedMode ? ("?embed=" + encodeURIComponent(embedMode)) : "");
       let lastSeq = 0;
       let viewerReady = false;
       let currentTheme = detectTheme();
+      let currentLocale = LOCALE;
 
       function themeVariables(theme) {
         if (theme === "dark") {
@@ -348,8 +353,29 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
           notifyTheme(event.data.theme);
           return;
         }
+        if (event.source === window.parent && event.data && event.data.type === "dsh-lang-change") {
+          const nextLoc = event.data.lang === "en" ? "en-US" : "zh-CN";
+          currentLocale = nextLoc;
+          if (viewerReady) {
+            postToFrame({
+              jsonrpc: "2.0",
+              method: "ui/notifications/host-context-changed",
+              params: { locale: currentLocale },
+            });
+          }
+          return;
+        }
         if (!frame || event.source !== frame.contentWindow) return;
         const msg = event.data;
+        if (msg && msg.type === "mcu-viewer-lang-change" && (msg.lang === "zh" || msg.lang === "en")) {
+          currentLocale = msg.lang === "en" ? "en-US" : "zh-CN";
+          try { window.parent.postMessage({ type: "dsh-viewer-lang-change", lang: msg.lang }, "*"); } catch {}
+          return;
+        }
+        if (msg && msg.type === "mcu-viewer-open-library") {
+          try { window.parent.postMessage({ type: "dsh-viewer-open-library" }, "*"); } catch {}
+          return;
+        }
         if (!msg || msg.jsonrpc !== "2.0") return;
 
         if (msg.method === "ui/initialize") {
@@ -362,7 +388,7 @@ export function buildViewerHostHtml(lang = 'zh', version = '0.6.0') {
               hostCapabilities: { message: {}, updateModelContext: {}, openLinks: {} },
               hostContext: {
                 theme: currentTheme,
-                locale: LOCALE,
+                locale: currentLocale,
                 styles: { variables: themeVariables(currentTheme) },
               },
             },

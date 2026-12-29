@@ -69,10 +69,41 @@ let wasWideViewport = typeof window !== "undefined" ? window.innerWidth > 680 : 
 const tocCache = new Map<string, TocEntry[]>();
 const pageImgCache = new Map<string, { url: string; w: number; h: number; dpi: number }>();
 
-let currentLang: Lang =
-  typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
+function readInitialLang(): Lang {
+  try {
+    const sp = new URLSearchParams(window.location.search).get("lang");
+    if (sp === "zh" || sp === "en") return sp;
+  } catch {
+    // Ignore
+  }
+  try {
+    const saved = window.localStorage?.getItem("mcu-docs-viewer-lang");
+    if (saved === "zh" || saved === "en") return saved;
+  } catch {
+    // Ignore sandboxed storage errors
+  }
+  return typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
     ? "zh"
     : "en";
+}
+
+function persistLang(lang: Lang): void {
+  try {
+    window.localStorage?.setItem("mcu-docs-viewer-lang", lang);
+  } catch {
+    // Ignore sandboxed storage errors
+  }
+}
+
+const isDshMainEmbed = (() => {
+  try {
+    return new URLSearchParams(window.location.search).get("embed") === "main";
+  } catch {
+    return false;
+  }
+})();
+
+let currentLang: Lang = readInitialLang();
 let userChoseLang = false;
 
 const app = new App({ name: "MCU Manual Viewer", version: "0.9.8" }, {});
@@ -104,14 +135,6 @@ interface ShellEls {
   importDrawer: HTMLElement;
   pdfFileInput: HTMLInputElement;
   btnChoosePdf: HTMLButtonElement;
-  importPathForm: HTMLFormElement;
-  importPathInput: HTMLInputElement;
-  btnImportPath: HTMLButtonElement;
-  btnRescan: HTMLButtonElement;
-  btnStarter: HTMLButtonElement;
-  importUrlForm: HTMLFormElement;
-  importUrlInput: HTMLInputElement;
-  btnImportUrl: HTMLButtonElement;
   portalButtons: Map<string, HTMLButtonElement>;
   libraryLabel: HTMLElement;
   libraryChips: HTMLElement;
@@ -414,18 +437,6 @@ function mountShell(): void {
       <div id="import-drawer" class="import-drawer hidden">
         <div class="import-row">
           <button id="btn-choose-pdf" type="button" class="btn btn-primary"></button>
-          <form id="import-path-form" class="import-path-wrap">
-            <input id="import-path-input" type="text" />
-            <button id="btn-import-path" type="submit" class="btn"></button>
-          </form>
-          <button id="btn-rescan" type="button" class="btn"></button>
-          <button id="btn-starter" type="button" class="btn"></button>
-        </div>
-        <div class="import-row">
-          <form id="import-url-form" class="import-path-wrap">
-            <input id="import-url-input" type="url" />
-            <button id="btn-import-url" type="submit" class="btn"></button>
-          </form>
           ${portalButtonsHtml}
         </div>
         <div class="library-strip">
@@ -525,14 +536,6 @@ function mountShell(): void {
     importDrawer: byId("import-drawer"),
     pdfFileInput: byId("pdf-file-input"),
     btnChoosePdf: byId("btn-choose-pdf"),
-    importPathForm: byId("import-path-form"),
-    importPathInput: byId("import-path-input"),
-    btnImportPath: byId("btn-import-path"),
-    btnRescan: byId("btn-rescan"),
-    btnStarter: byId("btn-starter"),
-    importUrlForm: byId("import-url-form"),
-    importUrlInput: byId("import-url-input"),
-    btnImportUrl: byId("btn-import-url"),
     portalButtons,
     libraryLabel: byId("library-label"),
     libraryChips: byId("library-chips"),
@@ -593,12 +596,6 @@ function syncStaticLabels(): void {
   setBtnLabel(els.btnLang, "lang", t("langToggle"));
   els.btnLang.title = t("langToggleTitle");
   els.btnChoosePdf.textContent = t("chooseFiles");
-  els.importPathInput.placeholder = t("pathPlaceholder");
-  els.btnImportPath.textContent = t("importPathBtn");
-  els.btnRescan.textContent = t("rescanBtn");
-  els.btnStarter.textContent = t("starterBtn");
-  els.importUrlInput.placeholder = t("urlPlaceholder");
-  els.btnImportUrl.textContent = t("importUrlBtn");
   for (const p of PORTAL_LINKS) {
     const btn = els.portalButtons.get(p.id);
     if (btn) btn.textContent = t(p.key);
@@ -1225,44 +1222,9 @@ async function uploadPdfFiles(files: FileList | File[]): Promise<void> {
   }
 }
 
-async function importLocalPath(rawPath: string): Promise<void> {
-  const cleaned = rawPath.trim();
-  if (!cleaned) return;
-  const seq = ++pageReqSeq;
-  try {
-    setTransientToast(t("importingPath"), 0);
-    const res = await callToolBounded({
-      name: "app_import_path",
-      arguments: { path: cleaned, lang: currentLang },
-    });
-    if (seq !== pageReqSeq) return;
-    if (res.isError) {
-      const msg = res.content?.[0]?.type === "text" ? res.content[0].text : "Path import failed";
-      throw new Error(msg);
-    }
-    const sc = res.structuredContent as { import_result?: { primary_doc_id?: string }; docs?: DocSummary[] } | undefined;
-    if (sc?.import_result?.primary_doc_id) {
-      invalidateClientDocCache(sc.import_result.primary_doc_id);
-      setTransientToast("", 0);
-      applyPayload(sc);
-    } else {
-      if (sc?.docs && state) {
-        state.docs = sc.docs;
-        syncToolbar();
-        syncImportDrawer();
-      }
-      setTransientToast(`${t("noPdfInPath")} ${cleaned}`, 4500);
-    }
-  } catch (err) {
-    if (seq !== pageReqSeq) return;
-    setTransientToast(err instanceof Error ? err.message : String(err), 5000);
-  }
-}
-
 async function loadStarterPack(): Promise<void> {
   const seq = ++pageReqSeq;
   els.emptyStarterBtn.disabled = true;
-  els.btnStarter.disabled = true;
   try {
     setTransientToast(t("loadingStarter"), 0);
     const res = await callToolBounded({
@@ -1292,61 +1254,6 @@ async function loadStarterPack(): Promise<void> {
     setTransientToast(err instanceof Error ? err.message : String(err), 5000);
   } finally {
     els.emptyStarterBtn.disabled = false;
-    els.btnStarter.disabled = false;
-  }
-}
-
-async function importPdfUrl(rawUrl: string): Promise<void> {
-  const cleaned = rawUrl.trim();
-  if (!cleaned) return;
-  const seq = ++pageReqSeq;
-  try {
-    setTransientToast(t("importingUrl"), 0);
-    const res = await callToolBounded({
-      name: "app_import_url",
-      arguments: { url: cleaned, lang: currentLang },
-    });
-    if (seq !== pageReqSeq) return;
-    if (res.isError) {
-      const msg = res.content?.[0]?.type === "text" ? res.content[0].text : "URL import failed";
-      throw new Error(msg);
-    }
-    const sc = res.structuredContent as { viewer_state?: ViewerState; import_result?: { doc_id?: string } } | undefined;
-    if (sc?.import_result?.doc_id) invalidateClientDocCache(sc.import_result.doc_id);
-    setTransientToast("", 0);
-    if (sc?.viewer_state) applyPayload(sc);
-  } catch (err) {
-    if (seq !== pageReqSeq) return;
-    setTransientToast(err instanceof Error ? err.message : String(err), 5000);
-  }
-}
-
-async function rescanWorkspace(): Promise<void> {
-  const seq = ++pageReqSeq;
-  try {
-    setTransientToast(t("rescanning"), 0);
-    const res = await callToolBounded({
-      name: "app_rescan_workspace",
-      arguments: { lang: currentLang },
-    });
-    if (seq !== pageReqSeq) return;
-    const sc = res.structuredContent as
-      | { rescan_result?: { indexed?: unknown[]; total_docs?: number }; docs?: DocSummary[] }
-      | undefined;
-    if (sc?.docs && state) {
-      state.docs = sc.docs;
-      syncToolbar();
-      syncImportDrawer();
-    }
-    const added = sc?.rescan_result?.indexed?.length ?? 0;
-    const total = sc?.rescan_result?.total_docs ?? state?.docs?.length ?? 0;
-    setTransientToast(
-      t("rescanDone").replace("{added}", String(added)).replace("{total}", String(total)),
-      3600
-    );
-  } catch (err) {
-    if (seq !== pageReqSeq) return;
-    setTransientToast(err instanceof Error ? err.message : String(err), 5000);
   }
 }
 
@@ -1476,6 +1383,14 @@ function bindPersistentListeners(): void {
   });
 
   els.btnImport.addEventListener("click", () => {
+    if (isDshMainEmbed) {
+      try {
+        window.parent.postMessage({ type: "mcu-viewer-open-library" }, "*");
+        return;
+      } catch {
+        // Fallback to local drawer
+      }
+    }
     showImportPanel = !showImportPanel;
     syncToolbar();
     syncImportDrawer();
@@ -1504,6 +1419,12 @@ function bindPersistentListeners(): void {
   els.btnLang.addEventListener("click", () => {
     userChoseLang = true;
     currentLang = currentLang === "zh" ? "en" : "zh";
+    persistLang(currentLang);
+    try {
+      window.parent.postMessage({ type: "mcu-viewer-lang-change", lang: currentLang }, "*");
+    } catch {
+      // Ignore
+    }
     syncAll(true);
   });
 
@@ -1548,24 +1469,6 @@ function bindPersistentListeners(): void {
     e.preventDefault();
     void runDocSearch(els.searchInput.value);
   });
-
-  // Import drawer forms & buttons
-  els.importPathForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (els.importPathInput.value.trim()) {
-      void importLocalPath(els.importPathInput.value);
-    }
-  });
-
-  els.importUrlForm.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (els.importUrlInput.value.trim()) {
-      void importPdfUrl(els.importUrlInput.value);
-    }
-  });
-
-  els.btnRescan.addEventListener("click", () => void rescanWorkspace());
-  els.btnStarter.addEventListener("click", () => void loadStarterPack());
 
   for (const btn of els.portalButtons.values()) {
     btn.addEventListener("click", () => {
@@ -1998,7 +1901,7 @@ function bindPersistentListeners(): void {
   });
 }
 
-function applyHostContext(ctx: ReturnType<App["getHostContext"]> | undefined): void {
+function applyHostContext(ctx: ReturnType<App["getHostContext"]> | undefined, fromChange = false): void {
   if (!ctx) return;
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
@@ -2006,10 +1909,11 @@ function applyHostContext(ctx: ReturnType<App["getHostContext"]> | undefined): v
   if (els) {
     els.shell.classList.toggle("inline-mode", typeof maxH === "number" && maxH > 0 && maxH <= 1200);
   }
-  if (!userChoseLang && ctx.locale) {
+  if ((!userChoseLang || fromChange) && ctx.locale) {
     const nextLang: Lang = ctx.locale.toLowerCase().startsWith("zh") ? "zh" : "en";
     if (nextLang !== currentLang) {
       currentLang = nextLang;
+      persistLang(currentLang);
       if (els) syncAll(true);
     }
   }
@@ -2029,7 +1933,7 @@ app.ontoolresult = (result) => {
 };
 
 app.onhostcontextchanged = (ctx) => {
-  applyHostContext(ctx);
+  applyHostContext(ctx, true);
 };
 
 async function init(): Promise<void> {

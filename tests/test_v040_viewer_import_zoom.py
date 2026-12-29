@@ -249,6 +249,7 @@ def test_built_viewer_html_contains_zoom_and_import_controls() -> None:
     ).read_text(encoding="utf-8")
     assert "applyZoomInPlace" in viewer_html or "btn-zoom-in" in viewer_html
     assert "app_import_pdf_chunk" in viewer_html
-    assert "app_import_path" in viewer_html
+    assert "btn-choose-pdf" in viewer_html
+    assert "mcu-viewer-lang-change" in viewer_html
     assert "btn-scope" in viewer_html
     assert "drop-overlay" in viewer_html

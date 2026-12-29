@@ -2,39 +2,39 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --color-background-primary: #ffffff;
-  --color-background-secondary: #f5f6f8;
-  --color-background-tertiary: #eaedf2;
-  --color-text-primary: #0f172a;
-  --color-text-secondary: #475569;
-  --color-border-primary: rgba(15, 23, 42, 0.14);
-  --color-ring-primary: #1d4ed8;
-  --accent: #1d4ed8;
-  --accent-soft: rgba(29, 78, 216, 0.11);
-  --banner-warn-bg: rgba(234, 179, 8, 0.14);
-  --banner-crit-bg: rgba(220, 38, 38, 0.12);
+  --color-background-secondary: #fafafa;
+  --color-background-tertiary: #f4f4f5;
+  --color-text-primary: #09090b;
+  --color-text-secondary: #52525b;
+  --color-border-primary: rgba(9, 9, 11, 0.13);
+  --color-ring-primary: #18181b;
+  --accent: #09090b;
+  --accent-soft: rgba(9, 9, 11, 0.08);
+  --banner-warn-bg: #fafafa;
+  --banner-crit-bg: rgba(220, 38, 38, 0.1);
   --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.11);
-  --zoom-fab-bg: rgba(255, 255, 255, 0.92);
-  --shadow-card: 0 4px 18px rgba(15, 23, 42, 0.13);
-  --shadow-drawer: -6px 0 24px rgba(15, 23, 42, 0.16);
+  --danger-soft: rgba(220, 38, 38, 0.1);
+  --zoom-fab-bg: rgba(255, 255, 255, 0.94);
+  --shadow-card: 0 4px 18px rgba(9, 9, 11, 0.12);
+  --shadow-drawer: -6px 0 24px rgba(9, 9, 11, 0.15);
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --color-background-primary: #0d0f12;
-  --color-background-secondary: #15181e;
-  --color-background-tertiary: #1e232b;
-  --color-text-primary: #f1f5f9;
-  --color-text-secondary: #94a3b8;
-  --color-border-primary: rgba(241, 245, 249, 0.14);
-  --color-ring-primary: #60a5fa;
-  --accent: #60a5fa;
-  --accent-soft: rgba(96, 165, 250, 0.16);
-  --banner-warn-bg: rgba(234, 179, 8, 0.16);
-  --banner-crit-bg: rgba(239, 68, 68, 0.18);
+  --color-background-primary: #09090b;
+  --color-background-secondary: #111113;
+  --color-background-tertiary: #18181b;
+  --color-text-primary: #fafafa;
+  --color-text-secondary: #a1a1aa;
+  --color-border-primary: rgba(255, 255, 255, 0.12);
+  --color-ring-primary: #e4e4e7;
+  --accent: #fafafa;
+  --accent-soft: rgba(255, 255, 255, 0.11);
+  --banner-warn-bg: #111113;
+  --banner-crit-bg: rgba(239, 68, 68, 0.16);
   --danger: #f87171;
   --danger-soft: rgba(248, 113, 113, 0.16);
-  --zoom-fab-bg: rgba(21, 24, 30, 0.92);
+  --zoom-fab-bg: rgba(17, 17, 19, 0.94);
   --shadow-card: 0 6px 26px rgba(0, 0, 0, 0.48);
   --shadow-drawer: -8px 0 28px rgba(0, 0, 0, 0.55);
 }
@@ -42,20 +42,20 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --color-background-primary: #0d0f12;
-    --color-background-secondary: #15181e;
-    --color-background-tertiary: #1e232b;
-    --color-text-primary: #f1f5f9;
-    --color-text-secondary: #94a3b8;
-    --color-border-primary: rgba(241, 245, 249, 0.14);
-    --color-ring-primary: #60a5fa;
-    --accent: #60a5fa;
-    --accent-soft: rgba(96, 165, 250, 0.16);
-    --banner-warn-bg: rgba(234, 179, 8, 0.16);
-    --banner-crit-bg: rgba(239, 68, 68, 0.18);
+    --color-background-primary: #09090b;
+    --color-background-secondary: #111113;
+    --color-background-tertiary: #18181b;
+    --color-text-primary: #fafafa;
+    --color-text-secondary: #a1a1aa;
+    --color-border-primary: rgba(255, 255, 255, 0.12);
+    --color-ring-primary: #e4e4e7;
+    --accent: #fafafa;
+    --accent-soft: rgba(255, 255, 255, 0.11);
+    --banner-warn-bg: #111113;
+    --banner-crit-bg: rgba(239, 68, 68, 0.16);
     --danger: #f87171;
     --danger-soft: rgba(248, 113, 113, 0.16);
-    --zoom-fab-bg: rgba(21, 24, 30, 0.92);
+    --zoom-fab-bg: rgba(17, 17, 19, 0.94);
     --shadow-card: 0 6px 26px rgba(0, 0, 0, 0.48);
     --shadow-drawer: -8px 0 28px rgba(0, 0, 0, 0.55);
   }
@@ -231,9 +231,9 @@ html, body, #app {
 }
 
 .btn-active {
-  border-color: var(--accent, #1d4ed8);
-  background: var(--accent-soft, rgba(29, 78, 216, 0.11));
-  color: var(--accent, #1d4ed8);
+  border-color: var(--color-ring-primary, #18181b);
+  background: var(--accent-soft, rgba(9, 9, 11, 0.08));
+  color: var(--accent, #09090b);
   font-weight: 600;
 }
 

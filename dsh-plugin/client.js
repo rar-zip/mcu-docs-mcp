@@ -1329,13 +1329,58 @@ body[data-ds-dark-theme] .mcud-right-pane,
 
       function detectUiLang() {
         try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            const saved = window.localStorage.getItem('dsh-mcu-docs-lang')
+            if (saved === 'zh' || saved === 'en') return saved
+          }
+        } catch {}
+        try {
           return activeTranslate('tab.viewer') === 'Manual Viewer' ? 'en' : 'zh'
         } catch {
           return 'zh'
         }
       }
 
-      function postThemeToIframe(iframeEl, targetUrl, isDark) {
+      let sharedUiLang = null
+      const langListeners = new Set()
+      function getSharedLang() {
+        if (!sharedUiLang) sharedUiLang = detectUiLang()
+        return sharedUiLang
+      }
+      function setSharedLang(nextLang) {
+        if (nextLang !== 'zh' && nextLang !== 'en') return
+        if (sharedUiLang === nextLang) return
+        sharedUiLang = nextLang
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem('dsh-mcu-docs-lang', nextLang)
+          }
+        } catch {}
+        for (const fn of langListeners) {
+          try { fn(nextLang) } catch {}
+        }
+      }
+      function useSharedLang() {
+        const [lang, setLang] = useState(() => getSharedLang())
+        useEffect(() => {
+          const onLang = (v) => setLang(v)
+          langListeners.add(onLang)
+          setLang(getSharedLang())
+          return () => langListeners.delete(onLang)
+        }, [])
+        return lang
+      }
+
+      function uint8ToBase64(bytes) {
+        let bin = ''
+        const chunk = 0x8000
+        for (let i = 0; i < bytes.length; i += chunk) {
+          bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + chunk, bytes.length)))
+        }
+        return btoa(bin)
+      }
+
+      function postToViewerIframe(iframeEl, targetUrl, payload) {
         try {
           const win = iframeEl && iframeEl.contentWindow
           if (!win) return
@@ -1346,30 +1391,43 @@ body[data-ds-dark-theme] .mcud-right-pane,
               targetOrigin = u.origin
             }
           } catch {}
-          win.postMessage({ type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' }, targetOrigin)
+          win.postMessage(payload, targetOrigin)
         } catch {}
+      }
+
+      function postThemeToIframe(iframeEl, targetUrl, isDark) {
+        postToViewerIframe(iframeEl, targetUrl, { type: 'dsh-theme-change', theme: isDark ? 'dark' : 'light' })
+      }
+
+      function postLangToIframe(iframeEl, targetUrl, lang) {
+        postToViewerIframe(iframeEl, targetUrl, { type: 'dsh-lang-change', lang })
       }
 
       // Right-sidebar docked PDF manual viewer (alongside chat, Antigravity-style)
       function RightSidebarViewerBody(props = {}) {
-        const t = activeTranslate
+        const uiLang = useSharedLang()
+        const tr = (zh, en) => (uiLang === 'en' ? en : zh)
         const boundSessionId = props && props.sessionId
         const boundInputActions = props && props.inputActions
         const [reloadKey, setReloadKey] = useState(0)
         const [promptNotice, setPromptNotice] = useState('')
         const isDark = useDarkMode()
         const initialDarkRef = useRef(isDark)
+        const initialLangRef = useRef(uiLang)
         const iframeRef = useRef(null)
-        const uiLang = detectUiLang()
         const viewerUrl = useMemo(() => {
           const base = apiUrl('/dsh-mcu-docs/viewer')
           const sep = base.includes('?') ? '&' : '?'
-          return `${base}${sep}lang=${uiLang}&theme=${initialDarkRef.current ? 'dark' : 'light'}&v=${reloadKey}`
-        }, [uiLang, reloadKey])
+          return `${base}${sep}lang=${initialLangRef.current}&theme=${initialDarkRef.current ? 'dark' : 'light'}&embed=right&v=${reloadKey}`
+        }, [reloadKey])
 
         useEffect(() => {
           postThemeToIframe(iframeRef.current, viewerUrl, isDark)
         }, [isDark, viewerUrl])
+
+        useEffect(() => {
+          postLangToIframe(iframeRef.current, viewerUrl, uiLang)
+        }, [uiLang, viewerUrl])
 
         useEffect(() => {
           if (typeof window === 'undefined') return
@@ -1382,13 +1440,15 @@ body[data-ds-dark-theme] .mcud-right-pane,
           const onMsg = (ev) => {
             if (!ev || !ev.data || typeof ev.data.type !== 'string') return
             if (iframeRef.current && iframeRef.current.contentWindow && ev.source !== iframeRef.current.contentWindow) return
-            if (ev.data.type === 'dsh-viewer-send' && typeof ev.data.text === 'string') {
+            if (ev.data.type === 'dsh-viewer-lang-change' && (ev.data.lang === 'zh' || ev.data.lang === 'en')) {
+              setSharedLang(ev.data.lang)
+            } else if (ev.data.type === 'dsh-viewer-send' && typeof ev.data.text === 'string') {
               void sendPromptToDshChat(ev.data.text, boundSessionId, { openAside: false }).then((res) => {
-                flash(res && res.ok ? '已直接发送给 AI' : '已复制引用提问词，请 Ctrl+V 发送')
+                flash(res && res.ok ? tr('已直接发送给 AI', 'Sent to AI chat') : tr('已复制提问词，请 Ctrl+V 发送', 'Copied prompt, press Ctrl+V'))
               })
             } else if (ev.data.type === 'dsh-viewer-attach' && typeof ev.data.text === 'string') {
               void attachCitationToDshChat(ev.data, boundSessionId, boundInputActions, { openAside: false }).then((res) => {
-                flash(res && res.ok ? '已插入对话引用胶囊' : '已复制手册上下文，请 Ctrl+V 粘贴')
+                flash(res && res.ok ? tr('已插入对话引用胶囊', 'Attached citation pill') : tr('已复制手册上下文，请 Ctrl+V 粘贴', 'Copied context, press Ctrl+V'))
               })
             }
           }
@@ -1397,7 +1457,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
             window.removeEventListener('message', onMsg)
             if (clearTimer) clearTimeout(clearTimer)
           }
-        }, [boundSessionId, boundInputActions])
+        }, [boundSessionId, boundInputActions, uiLang])
 
         return h(
           'div',
@@ -1410,21 +1470,21 @@ body[data-ds-dark-theme] .mcud-right-pane,
               'span',
               { className: 'mcud-right-title' },
               h(VectorIcon, { name: 'chip', size: 14 }),
-              promptNotice || t('right.tabTitle'),
+              promptNotice || tr('MCU 手册阅读器', 'MCU Manual Viewer'),
             ),
             h(
               'div',
               { className: 'mcud-row', style: { gap: '4px' } },
               h(
                 'button',
-                { type: 'button', className: 'mcud-btn icon-only', onClick: () => setReloadKey((k) => k + 1), title: '刷新阅读器' },
+                { type: 'button', className: 'mcud-btn icon-only', onClick: () => setReloadKey((k) => k + 1), title: tr('刷新阅读器', 'Reload viewer') },
                 h(VectorIcon, { name: 'refresh', size: 13 }),
               ),
               h(
                 'button',
-                { type: 'button', className: 'mcud-btn sm', onClick: () => openWorkbenchMainPanel(), title: '管理手册库与芯片数据' },
+                { type: 'button', className: 'mcud-btn sm', onClick: () => openWorkbenchMainPanel(), title: tr('管理手册库与芯片数据', 'Open library & chips') },
                 h(VectorIcon, { name: 'folder', size: 12 }),
-                '资料库',
+                tr('资料库', 'Library'),
               ),
             ),
           ),
@@ -1433,14 +1493,15 @@ body[data-ds-dark-theme] .mcud-right-pane,
             key: reloadKey,
             className: 'mcud-right-frame',
             src: viewerUrl,
-            title: t('right.tabTitle'),
+            title: tr('MCU 手册阅读器', 'MCU Manual Viewer'),
             allow: 'clipboard-write',
           }),
         )
       }
 
       function McuWorkbenchPage() {
-        const t = activeTranslate
+        const uiLang = useSharedLang()
+        const tr = (zh, en) => (uiLang === 'en' ? en : zh)
         const [tab, setTab] = useState('viewer')
         const [showHelp, setShowHelp] = useState(false)
         const [status, setStatus] = useState(null)
@@ -1449,11 +1510,10 @@ body[data-ds-dark-theme] .mcud-right-pane,
         const [viewerReloadKey, setViewerReloadKey] = useState(0)
         const [rightNotice, setRightNotice] = useState('')
 
-        const [importPath, setImportPath] = useState('')
-        const [importUrlInput, setImportUrlInput] = useState('')
         const [partInput, setPartInput] = useState('')
         const [libBusy, setLibBusy] = useState(false)
         const [libMsg, setLibMsg] = useState(null)
+        const pdfFileInputRef = useRef(null)
 
         const [catalogQuery, setCatalogQuery] = useState('')
         const [catalogVendor, setCatalogVendor] = useState('all')
@@ -1625,11 +1685,11 @@ body[data-ds-dark-theme] .mcud-right-pane,
         }, [loadStatus])
 
         const handleImportUrl = useCallback(async (urlOverride, itemId = '', suggestedName = '') => {
-          const targetUrl = String(urlOverride ?? importUrlInput).trim()
+          const targetUrl = String(urlOverride || '').trim()
           if (!targetUrl) return
           setLibBusy(true)
           setDownloadingId(itemId || 'custom')
-          setLibMsg({ ok: true, text: `正在后台下载并建立行级索引：${suggestedName || targetUrl}（大体积手册可能需要 10~30 秒）...` })
+          setLibMsg({ ok: true, text: tr(`正在后台下载并建立行级索引：${suggestedName || targetUrl}...`, `Downloading and indexing: ${suggestedName || targetUrl}...`) })
           try {
             const res = await fetchJson('/dsh-mcu-docs/import-url', {
               method: 'POST',
@@ -1637,12 +1697,11 @@ body[data-ds-dark-theme] .mcud-right-pane,
               body: JSON.stringify({ url: targetUrl, filename: suggestedName || undefined }),
             })
             if (res.ok) {
-              setLibMsg({ ok: true, text: `下载并索引完成！可在上方「已索引 PDF 手册库」中直接打开。` })
-              if (!urlOverride) setImportUrlInput('')
+              setLibMsg({ ok: true, text: tr('下载并索引完成！可在上方「已索引 PDF 手册库」中直接打开。', 'Downloaded and indexed! Open it from Indexed PDF Manuals above.') })
               setViewerReloadKey((k) => k + 1)
               await loadStatus()
             } else {
-              setLibMsg({ ok: false, text: res.error || res.text || '在线下载失败，请点击「官网下载」后拖入阅读器。' })
+              setLibMsg({ ok: false, text: res.error || res.text || tr('在线下载失败，请点击「官网下载」后选择 PDF 导入。', 'Download failed. Use official link and pick the saved PDF.') })
             }
           } catch (err) {
             setLibMsg({ ok: false, text: String(err) })
@@ -1650,7 +1709,71 @@ body[data-ds-dark-theme] .mcud-right-pane,
             setLibBusy(false)
             setDownloadingId('')
           }
-        }, [importUrlInput, loadStatus])
+        }, [loadStatus, uiLang])
+
+        const handleUploadPdfFiles = useCallback(async (fileList) => {
+          const pdfs = Array.from(fileList || []).filter((f) => f && f.name && f.name.toLowerCase().endsWith('.pdf'))
+          if (pdfs.length === 0) {
+            setLibMsg({ ok: false, text: tr('请选择 .pdf 格式的手册文件。', 'Please choose .pdf manual file(s).') })
+            return
+          }
+          setLibBusy(true)
+          try {
+            const CHUNK_BYTES = 512 * 1024
+            let lastDocId = ''
+            for (const file of pdfs) {
+              const buf = await file.arrayBuffer()
+              const bytes = new Uint8Array(buf)
+              const totalChunks = Math.max(1, Math.ceil(bytes.length / CHUNK_BYTES))
+              const uploadId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+              for (let i = 0; i < totalChunks; i += 1) {
+                setLibMsg({ ok: true, text: tr(`正在导入 ${file.name} (${i + 1}/${totalChunks})...`, `Importing ${file.name} (${i + 1}/${totalChunks})...`) })
+                const slice = bytes.subarray(i * CHUNK_BYTES, Math.min(bytes.length, (i + 1) * CHUNK_BYTES))
+                const rpcRes = await fetchJson('/dsh-mcu-docs/rpc', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: Date.now() + i,
+                    method: 'tools/call',
+                    params: {
+                      name: 'app_import_pdf_chunk',
+                      arguments: {
+                        filename: file.name,
+                        chunk_b64: uint8ToBase64(slice),
+                        chunk_index: i,
+                        total_chunks: totalChunks,
+                        upload_id: uploadId,
+                        lang: uiLang,
+                      },
+                    },
+                  }),
+                })
+                if (rpcRes.error || (rpcRes.result && rpcRes.result.isError)) {
+                  const errText = (rpcRes.error && rpcRes.error.message)
+                    || (rpcRes.result && rpcRes.result.content && rpcRes.result.content[0] && rpcRes.result.content[0].text)
+                    || tr('PDF 导入失败', 'PDF import failed')
+                  throw new Error(errText)
+                }
+                if (i === totalChunks - 1) {
+                  const imp = rpcRes.result && rpcRes.result.structuredContent && rpcRes.result.structuredContent.import_result
+                  if (imp && imp.doc_id) lastDocId = imp.doc_id
+                }
+              }
+            }
+            setLibMsg({ ok: true, text: tr(`已成功导入并建立行级索引（${pdfs.length} 份 PDF）。`, `Imported and indexed ${pdfs.length} PDF file(s).`) })
+            await loadStatus()
+            if (lastDocId) {
+              await openDocInViewer(lastDocId, 1, 'tab')
+            } else {
+              setViewerReloadKey((k) => k + 1)
+            }
+          } catch (err) {
+            setLibMsg({ ok: false, text: String(err && err.message ? err.message : err) })
+          } finally {
+            setLibBusy(false)
+          }
+        }, [loadStatus, uiLang])
 
         const handleCopy = useCallback(async (key, text) => {
           await copyText(text)
@@ -1708,45 +1831,19 @@ body[data-ds-dark-theme] .mcud-right-pane,
           }
         }, [])
 
-        const handleImport = useCallback(async () => {
-          const p = importPath.trim()
-          if (!p) return
-          setLibBusy(true)
-          setLibMsg(null)
-          try {
-            const res = await fetchJson('/dsh-mcu-docs/import', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ path: p }),
-            })
-            if (res.ok) {
-              setLibMsg({ ok: true, text: `已导入并建立行级索引：${p}` })
-              setImportPath('')
-              setViewerReloadKey((k) => k + 1)
-              await loadStatus()
-            } else {
-              setLibMsg({ ok: false, text: res.error || res.text || '导入失败' })
-            }
-          } catch (err) {
-            setLibMsg({ ok: false, text: String(err) })
-          } finally {
-            setLibBusy(false)
-          }
-        }, [importPath, loadStatus])
-
         const handleRescan = useCallback(async () => {
           setLibBusy(true)
           setLibMsg(null)
           try {
             const res = await fetchJson('/dsh-mcu-docs/rescan', { method: 'POST' })
-            setLibMsg({ ok: Boolean(res.ok), text: res.ok ? '工作区 PDF 手册已重新扫描完成。' : (res.error || '扫描失败') })
+            setLibMsg({ ok: Boolean(res.ok), text: res.ok ? tr('工作区 PDF 手册已重新扫描完成。', 'Workspace PDF scan complete.') : (res.error || tr('扫描失败', 'Rescan failed')) })
             await loadStatus()
           } catch (err) {
             setLibMsg({ ok: false, text: String(err) })
           } finally {
             setLibBusy(false)
           }
-        }, [loadStatus])
+        }, [loadStatus, uiLang])
 
         const handleFetchPart = useCallback(async (overridePart) => {
           const part = String(overridePart ?? partInput).trim()
@@ -1760,18 +1857,18 @@ body[data-ds-dark-theme] .mcud-right-pane,
               body: JSON.stringify({ part }),
             })
             if (res.ok) {
-              setLibMsg({ ok: true, text: `已成功拉取并加载 ${part} 官方 SVD 与引脚复用库。` })
+              setLibMsg({ ok: true, text: tr(`已成功拉取并加载 ${part} 官方 SVD 与引脚复用库。`, `Fetched official SVD & Pin-AF data for ${part}.`) })
               if (!overridePart) setPartInput('')
               await loadStatus()
             } else {
-              setLibMsg({ ok: false, text: res.error || res.text || '拉取失败' })
+              setLibMsg({ ok: false, text: res.error || res.text || tr('拉取失败', 'Fetch failed') })
             }
           } catch (err) {
             setLibMsg({ ok: false, text: String(err) })
           } finally {
             setLibBusy(false)
           }
-        }, [partInput, loadStatus])
+        }, [partInput, loadStatus, uiLang])
 
         useEffect(() => {
           if (!showHelp || typeof window === 'undefined') return
@@ -1786,25 +1883,29 @@ body[data-ds-dark-theme] .mcud-right-pane,
           setShowHelp(false)
           const res = await sendPromptToDshChat(prompt, null, { openAside: true })
           if (!res || !res.ok) {
-            setRightNotice('已复制示例提问词，可直接粘贴 (Ctrl+V) 到对话框发送。')
+            setRightNotice(tr('已复制示例提问词，可直接粘贴 (Ctrl+V) 到对话框发送。', 'Copied example prompt; press Ctrl+V in chat.'))
             setTimeout(() => setRightNotice(''), 4000)
           }
-        }, [])
+        }, [uiLang])
 
         const isDark = useDarkMode()
         const initialDarkRef = useRef(isDark)
+        const initialLangRef = useRef(uiLang)
         const viewerIframeRef = useRef(null)
-        const uiLang = detectUiLang()
         const services = useHostServices()
         const viewerUrl = useMemo(() => {
           const base = apiUrl('/dsh-mcu-docs/viewer')
           const sep = base.includes('?') ? '&' : '?'
-          return `${base}${sep}lang=${uiLang}&theme=${initialDarkRef.current ? 'dark' : 'light'}&v=${viewerReloadKey}`
-        }, [uiLang, viewerReloadKey])
+          return `${base}${sep}lang=${initialLangRef.current}&theme=${initialDarkRef.current ? 'dark' : 'light'}&embed=main&v=${viewerReloadKey}`
+        }, [viewerReloadKey])
 
         useEffect(() => {
           postThemeToIframe(viewerIframeRef.current, viewerUrl, isDark)
         }, [isDark, viewerUrl])
+
+        useEffect(() => {
+          postLangToIframe(viewerIframeRef.current, viewerUrl, uiLang)
+        }, [uiLang, viewerUrl])
 
         useEffect(() => {
           if (typeof window === 'undefined') return
@@ -1817,13 +1918,17 @@ body[data-ds-dark-theme] .mcud-right-pane,
           const onMsg = (ev) => {
             if (!ev || !ev.data || typeof ev.data.type !== 'string') return
             if (viewerIframeRef.current && viewerIframeRef.current.contentWindow && ev.source !== viewerIframeRef.current.contentWindow) return
-            if (ev.data.type === 'dsh-viewer-send' && typeof ev.data.text === 'string') {
+            if (ev.data.type === 'dsh-viewer-lang-change' && (ev.data.lang === 'zh' || ev.data.lang === 'en')) {
+              setSharedLang(ev.data.lang)
+            } else if (ev.data.type === 'dsh-viewer-open-library') {
+              setTab('library')
+            } else if (ev.data.type === 'dsh-viewer-send' && typeof ev.data.text === 'string') {
               void sendPromptToDshChat(ev.data.text, null, { openAside: true }).then((res) => {
-                if (!res || !res.ok) flash('已复制手册精确引用提问词，可直接粘贴 (Ctrl+V) 到对话框发送。')
+                if (!res || !res.ok) flash(tr('已复制手册精确引用提问词，可直接粘贴 (Ctrl+V) 到对话框发送。', 'Copied manual citation prompt; press Ctrl+V in chat.'))
               })
             } else if (ev.data.type === 'dsh-viewer-attach' && typeof ev.data.text === 'string') {
               void attachCitationToDshChat(ev.data, null, null, { openAside: true }).then((res) => {
-                if (!res || !res.ok) flash('已复制手册上下文，可直接粘贴 (Ctrl+V) 到对话框。')
+                if (!res || !res.ok) flash(tr('已复制手册上下文，可直接粘贴 (Ctrl+V) 到对话框。', 'Copied manual context; press Ctrl+V in chat.'))
               })
             }
           }
@@ -1832,7 +1937,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
             window.removeEventListener('message', onMsg)
             if (clearTimer) clearTimeout(clearTimer)
           }
-        }, [])
+        }, [uiLang])
 
         const docs = (status && Array.isArray(status.docs)) ? status.docs : []
         const svds = (status && Array.isArray(status.svds)) ? status.svds : []
@@ -1880,15 +1985,15 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   h(
                     'h1',
                     null,
-                    t('header.title'),
+                    tr('MCU 芯片手册与硬件审计', 'MCU Docs & Hardware Auditor'),
                     h('span', { className: 'mcud-ver' }, `v${PLUGIN_VERSION}`),
                     h(
                       'button',
                       {
                         type: 'button',
                         className: 'mcud-info-btn',
-                        title: t('tab.overview'),
-                        'aria-label': t('tab.overview'),
+                        title: tr('功能与用法', 'Guide & Usage'),
+                        'aria-label': tr('功能与用法', 'Guide & Usage'),
                         'aria-expanded': showHelp ? 'true' : 'false',
                         onClick: () => setShowHelp((v) => !v),
                       },
@@ -1909,7 +2014,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       onClick: () => setTab('viewer'),
                     },
                     h(VectorIcon, { name: 'book', size: 13 }),
-                    t('tab.viewer'),
+                    tr('手册阅读器', 'Manual Viewer'),
                     docs.length > 0 ? h('span', { className: 'mcud-count' }, String(docs.length)) : null,
                   ),
                   h(
@@ -1921,7 +2026,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       onClick: () => setTab('library'),
                     },
                     h(VectorIcon, { name: 'folder', size: 13 }),
-                    t('tab.library'),
+                    tr('资料库与芯片', 'Library & Chips'),
                   ),
                 ),
               ),
@@ -1932,11 +2037,21 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   'button',
                   {
                     type: 'button',
+                    className: 'mcud-btn sm',
+                    onClick: () => setSharedLang(uiLang === 'zh' ? 'en' : 'zh'),
+                    title: tr('切换界面语言 (中/EN)', 'Switch language (EN/中)'),
+                  },
+                  uiLang === 'zh' ? '中/EN' : 'EN/中',
+                ),
+                h(
+                  'button',
+                  {
+                    type: 'button',
                     className: 'mcud-btn icon-only',
                     onClick: handleCheckUpdate,
                     disabled: checkingUpdate || isUpdating,
-                    title: checkingUpdate ? '检测中...' : (manualUpdateCheck && hasNewVersion ? `新版本 v${updateInfo.latestVersion}` : '检查更新'),
-                    'aria-label': '检查更新',
+                    title: checkingUpdate ? tr('检测中...', 'Checking...') : (manualUpdateCheck && hasNewVersion ? tr(`新版本 v${updateInfo.latestVersion}`, `New v${updateInfo.latestVersion}`) : tr('检查更新', 'Check updates')),
+                    'aria-label': tr('检查更新', 'Check updates'),
                   },
                   h(VectorIcon, { name: 'download', size: 14 }),
                 ),
@@ -1947,8 +2062,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
                     className: 'mcud-btn icon-only',
                     onClick: loadStatus,
                     disabled: loading,
-                    title: loading ? '检测中...' : t('btn.refresh'),
-                    'aria-label': t('btn.refresh'),
+                    title: loading ? tr('检测中...', 'Checking...') : tr('刷新状态', 'Refresh'),
+                    'aria-label': tr('刷新状态', 'Refresh'),
                   },
                   h(VectorIcon, { name: 'refresh', size: 14 }),
                 ),
@@ -1957,7 +2072,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       'button',
                       { type: 'button', className: 'mcud-btn primary sm', onClick: handleOpenRightSidebar },
                       h(VectorIcon, { name: 'panelRight', size: 13 }),
-                      t('btn.openRight'),
+                      tr('右侧栏并排', 'Dock Right'),
                     )
                   : null,
               ),
@@ -2022,29 +2137,46 @@ body[data-ds-dark-theme] .mcud-right-pane,
               : null,
           ),
 
-          // Main tab body (Viewer default full-bleed, or clean Library)
+          // Main tab body: persistent viewer iframe (never unmounts on tab switch!) + unified Library
           h(
             'div',
             { className: `mcud-body${tab === 'viewer' ? ' viewer-mode' : ''}` },
 
-            // TAB 1 (Default): Full-Page Embedded High-Res PDF Highlight Viewer
-            tab === 'viewer'
-              ? h('iframe', {
-                  ref: viewerIframeRef,
-                  key: viewerReloadKey,
-                  className: 'mcud-viewer-frame',
-                  src: viewerUrl,
-                  title: t('right.tabTitle'),
-                  allow: 'clipboard-write',
-                  style: { border: 'none', borderRadius: 0 },
-                })
-              : null,
+            // TAB 1 (Default, kept mounted so language / page / zoom never reset)
+            h('iframe', {
+              ref: viewerIframeRef,
+              key: viewerReloadKey,
+              className: 'mcud-viewer-frame',
+              src: viewerUrl,
+              title: tr('MCU 手册阅读器', 'MCU Manual Viewer'),
+              allow: 'clipboard-write',
+              style: {
+                display: tab === 'viewer' ? 'block' : 'none',
+                border: 'none',
+                borderRadius: 0,
+              },
+            }),
 
-            // TAB 2: Clean Centered Document Library & Official ST Chip Data
+            // TAB 2: Unified Document Library & Official ST Chip Data (no redundant path/URL input bars)
             tab === 'library'
               ? h(
                   'div',
                   { className: 'mcud-lib-wrap' },
+
+                  h('input', {
+                    ref: pdfFileInputRef,
+                    type: 'file',
+                    accept: '.pdf,application/pdf',
+                    multiple: true,
+                    style: { display: 'none' },
+                    onChange: (e) => {
+                      const files = e.target && e.target.files
+                      if (files && files.length > 0) {
+                        void handleUploadPdfFiles(files)
+                        e.target.value = ''
+                      }
+                    },
+                  }),
 
                   !loading && !backendOk
                     ? h(
@@ -2057,14 +2189,16 @@ body[data-ds-dark-theme] .mcud-right-pane,
                             'h3',
                             null,
                             h(VectorIcon, { name: isInstalling ? 'download' : 'terminal', size: 15 }),
-                            isInstalling ? '正在后台自动安装 Python 阅读器与硬件引擎...' : '本机尚未安装 mcu-docs-mcp Python 引擎',
+                            isInstalling
+                              ? tr('正在后台自动安装 Python 阅读器与硬件引擎...', 'Auto-installing Python manual & hardware engine...')
+                              : tr('本机尚未安装 mcu-docs-mcp Python 引擎', 'Local mcu-docs-mcp Python engine not installed'),
                           ),
                           !isInstalling
                             ? h(
                                 'button',
                                 { type: 'button', className: 'mcud-btn primary sm', onClick: handleAutoInstall },
                                 h(VectorIcon, { name: 'download', size: 13 }),
-                                t('btn.autoInstall'),
+                                tr('自动安装引擎', 'Auto-Install Engine'),
                               )
                             : null,
                         ),
@@ -2072,8 +2206,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
                           'p',
                           null,
                           isInstalling
-                            ? '首次启用已自动触发后台安装，完成后页面将自动切换为就绪状态，无需重启 DSH。'
-                            : '点击右上角「自动安装引擎」即可全自动安装；如果网络受限，也可手动在终端运行以下命令：',
+                            ? tr('首次启用已自动触发后台安装，完成后页面将自动切换为就绪状态，无需重启 DSH。', 'Background install in progress; page will switch to ready automatically.')
+                            : tr('点击右上角「自动安装引擎」即可全自动安装；如果网络受限，也可手动在终端运行以下命令：', 'Click Auto-Install Engine above, or run in terminal:'),
                         ),
                         isInstalling && installLogs.length > 0
                           ? h('pre', { className: 'mcud-pre', style: { marginTop: 0, maxHeight: '140px' } }, installLogs.join('\n'))
@@ -2085,7 +2219,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                 'button',
                                 { type: 'button', className: 'mcud-btn sm', onClick: () => handleCopy('install', installCmd) },
                                 h(VectorIcon, { name: copiedKey === 'install' ? 'check' : 'copy', size: 12 }),
-                                copiedKey === 'install' ? t('btn.copied') : '复制命令',
+                                copiedKey === 'install' ? tr('已复制', 'Copied') : tr('复制命令', 'Copy'),
                               ),
                             ),
                       )
@@ -2099,21 +2233,21 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       { className: 'mcud-pill' },
                       h('span', { className: `mcud-dot ${loading ? '' : backendOk ? 'ok' : isInstalling ? 'pulse' : 'warn'}` }),
                       loading
-                        ? t('status.loading')
+                        ? tr('检测中...', 'Checking...')
                         : backendOk
-                          ? t('status.ready')
+                          ? tr('引擎就绪', 'Engine Ready')
                           : isInstalling
-                            ? t('status.installing')
-                            : t('status.missing'),
+                            ? tr('正在后台安装引擎...', 'Installing...')
+                            : tr('未安装 Python 引擎', 'Engine Missing'),
                     ),
-                    h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), '手册 ', h('strong', null, String(docs.length))),
-                    h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), ' · 引脚 ', h('strong', null, String(pinFiles.length))),
+                    h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'book', size: 12 }), tr('手册 ', 'Manuals '), h('strong', null, String(docs.length))),
+                    h('span', { className: 'mcud-pill' }, h(VectorIcon, { name: 'chip', size: 12 }), 'SVD ', h('strong', null, String(svds.length)), tr(' · 引脚 ', ' · Pins '), h('strong', null, String(pinFiles.length))),
                     uniqueMcus.length > 0
                       ? h(
                           'span',
                           { className: 'mcud-pill' },
                           h(VectorIcon, { name: 'pin', size: 12 }),
-                          '识别芯片 ',
+                          tr('识别芯片 ', 'MCUs '),
                           h('strong', null, uniqueMcus.join(', ')),
                         )
                       : null,
@@ -2122,50 +2256,46 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, h(VectorIcon, { name: 'upload', size: 15 }), '导入本地 PDF 手册（单文件或文件夹）'),
-                    h('p', { className: 'hint' }, '支持任意芯片中英文参考手册、Datasheet、勘误表（STM32 / GD32 / CH32V / ESP32 / 传感器），也可直接拖进阅读器窗口。'),
-                    h(
-                      'div',
-                      { className: 'mcud-row' },
-                      h('input', {
-                        type: 'text',
-                        className: 'mcud-input',
-                        value: importPath,
-                        onChange: (e) => setImportPath(e.target.value),
-                        onKeyDown: (e) => { if (e.key === 'Enter') handleImport() },
-                        placeholder: '粘贴本机 .pdf 文件或目录路径，例如 D:\\datasheets\\RM0090.pdf',
-                      }),
-                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: handleImport, disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'upload', size: 13 }), t('btn.import')),
-                      h('button', { type: 'button', className: 'mcud-btn', onClick: handleRescan, disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'refresh', size: 13 }), t('btn.rescan')),
-                    ),
-                    libMsg ? h('div', { className: `mcud-msg ${libMsg.ok ? 'ok' : 'bad'}` }, libMsg.text) : null,
-                  ),
-
-                  h(
-                    'div',
-                    { className: 'mcud-sec' },
                     h(
                       'div',
                       { className: 'mcud-sec-head' },
-                      h('h3', null, h(VectorIcon, { name: 'book', size: 15 }), `已索引 PDF 手册库（${docs.length}）`),
+                      h('h3', null, h(VectorIcon, { name: 'book', size: 15 }), tr(`已索引 PDF 手册库（${docs.length}）`, `Indexed PDF Manuals (${docs.length})`)),
                       h(
-                        'button',
-                        { type: 'button', className: 'mcud-btn sm', onClick: handleLoadStarter, disabled: libBusy || !backendOk },
-                        h(VectorIcon, { name: 'book', size: 12 }),
-                        '加载开箱示例手册 (RM0440/RM0090)',
+                        'div',
+                        { className: 'mcud-row', style: { gap: '6px' } },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'mcud-btn primary sm',
+                            disabled: libBusy || !backendOk,
+                            onClick: () => {
+                              if (pdfFileInputRef.current) pdfFileInputRef.current.click()
+                            },
+                          },
+                          h(VectorIcon, { name: 'upload', size: 12 }),
+                          tr('选择 PDF 文件', 'Choose PDF Files'),
+                        ),
+                        h(
+                          'button',
+                          { type: 'button', className: 'mcud-btn sm', onClick: handleRescan, disabled: libBusy || !backendOk },
+                          h(VectorIcon, { name: 'refresh', size: 12 }),
+                          tr('重扫工作区', 'Rescan'),
+                        ),
+                        h(
+                          'button',
+                          { type: 'button', className: 'mcud-btn sm', onClick: handleLoadStarter, disabled: libBusy || !backendOk },
+                          h(VectorIcon, { name: 'book', size: 12 }),
+                          tr('加载示例手册', 'Starter Pack'),
+                        ),
                       ),
                     ),
+                    libMsg ? h('div', { className: `mcud-msg ${libMsg.ok ? 'ok' : 'bad'}`, style: { marginBottom: '10px' } }, libMsg.text) : null,
                     docs.length === 0
                       ? h(
                           'div',
                           { className: 'mcud-row', style: { marginTop: '8px' } },
-                          h('p', { className: 'hint', style: { margin: 0 } }, '当前尚未索引任何 PDF 手册。可一键加载内置体验手册，或在下方「主流芯片手册中心」下载/在线导入。'),
-                          h(
-                            'button',
-                            { type: 'button', className: 'mcud-btn primary sm', onClick: handleLoadStarter, disabled: libBusy || !backendOk },
-                            h(VectorIcon, { name: 'book', size: 12 }),
-                            '一键加载开箱示例',
-                          ),
+                          h('p', { className: 'hint', style: { margin: 0 } }, tr('尚未索引任何 PDF 手册。点击右上角「选择 PDF 文件」导入，或从下方官网下载后拖入阅读器。', 'No PDF manuals indexed yet. Click Choose PDF Files above or download from official portals below.')),
                         )
                       : h(
                           'div',
@@ -2178,7 +2308,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                 'div',
                                 null,
                                 h('div', { className: 'mcud-item-title' }, d.title || d.doc_id),
-                                h('div', { className: 'mcud-item-meta' }, `${d.doc_id} · ${d.page_count} 页`),
+                                h('div', { className: 'mcud-item-meta' }, `${d.doc_id} · ${d.page_count} ${tr('页', 'pages')}`),
                               ),
                               h(
                                 'div',
@@ -2188,14 +2318,14 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                       'button',
                                       { type: 'button', className: 'mcud-btn primary sm', onClick: () => openDocInViewer(d.doc_id, 1, 'right') },
                                       h(VectorIcon, { name: 'panelRight', size: 12 }),
-                                      '右侧栏打开',
+                                      tr('右侧栏打开', 'Dock Right'),
                                     )
                                   : null,
                                 h(
                                   'button',
                                   { type: 'button', className: 'mcud-btn sm', onClick: () => openDocInViewer(d.doc_id, 1, 'tab') },
                                   h(VectorIcon, { name: 'book', size: 12 }),
-                                  '当前页打开',
+                                  tr('当前页打开', 'Open'),
                                 ),
                                 docs.length > 1
                                   ? h(
@@ -2206,7 +2336,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                         disabled: libBusy,
                                         onClick: () => handleDeleteDoc(d.doc_id),
                                       },
-                                      '移除',
+                                      tr('移除', 'Remove'),
                                     )
                                   : null,
                               ),
@@ -2218,8 +2348,8 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, h(VectorIcon, { name: 'search', size: 15 }), '主流芯片手册查找与官网下载中心'),
-                    h('p', { className: 'hint' }, '涵盖 STM32 / 兆易 GD32 / 沁恒 CH32V / 乐鑫 ESP32 / RP2040 / NXP / TI / Nordic 与常见传感器。标有「一键在线导入」的可直接后台下载建索引；其余点「官网下载」保存后拖入阅读器即可。'),
+                    h('h3', null, h(VectorIcon, { name: 'search', size: 15 }), tr('主流芯片手册查找与官网下载中心', 'Official Chip Manual Catalog & Download Portals')),
+                    h('p', { className: 'hint' }, tr('涵盖 STM32 / GD32 / CH32V / ESP32 / RP2040 / NXP / TI / Nordic。在官网下载 PDF 后，点击上方「选择 PDF 文件」或直接拖入阅读器即可建索引。', 'Covers STM32 / GD32 / CH32V / ESP32 / RP2040 / NXP / TI / Nordic. Download PDFs from official portals and pick or drop them into the viewer.')),
                     h(
                       'div',
                       { className: 'mcud-row' },
@@ -2228,19 +2358,19 @@ body[data-ds-dark-theme] .mcud-right-pane,
                         className: 'mcud-input',
                         value: catalogQuery,
                         onChange: (e) => setCatalogQuery(e.target.value),
-                        placeholder: '搜芯片或手册编号：RM0440 / G474 / F103 / GD32 / CH32V / ESP32-S3 / RP2040 / DRV8323',
+                        placeholder: tr('搜芯片或手册编号：RM0440 / G474 / F103 / GD32 / CH32V / ESP32-S3 / RP2040', 'Search MCU or manual ID: RM0440 / G474 / F103 / GD32 / CH32V / ESP32-S3'),
                       }),
                     ),
                     h(
                       'div',
                       { className: 'mcud-chip-bar' },
                       [
-                        ['all', '全部'],
+                        ['all', tr('全部', 'All')],
                         ['ST', 'STM32'],
-                        ['Espressif', 'ESP32 (直链)'],
-                        ['Raspberry Pi', 'RP2040/2350 (直链)'],
-                        ['GigaDevice', '兆易 GD32'],
-                        ['WCH', '沁恒 CH32V'],
+                        ['Espressif', tr('ESP32 (直链)', 'ESP32 (Direct)')],
+                        ['Raspberry Pi', tr('RP2040/2350 (直链)', 'RP2040/2350 (Direct)')],
+                        ['GigaDevice', tr('兆易 GD32', 'GD32')],
+                        ['WCH', tr('沁恒 CH32V', 'CH32V')],
                         ['NXP', 'NXP'],
                         ['TI', 'TI'],
                         ['Nordic', 'Nordic'],
@@ -2259,7 +2389,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                       ),
                     ),
                     catalogLoading && !catalogData
-                      ? h('p', { className: 'hint' }, '正在加载主流芯片手册目录...')
+                      ? h('p', { className: 'hint' }, tr('正在加载主流芯片手册目录...', 'Loading official manual catalog...'))
                       : catalogData && Array.isArray(catalogData.items) && catalogData.items.length > 0
                         ? h(
                             'div',
@@ -2276,9 +2406,9 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                     { className: 'mcud-item-title' },
                                     item.id,
                                     h('span', { className: 'mcud-badge' }, `${item.vendor} · ${item.family}`),
-                                    item.starter_included ? h('span', { className: 'mcud-badge' }, '已含体验节选') : null,
+                                    item.starter_included ? h('span', { className: 'mcud-badge' }, tr('已含体验节选', 'Starter Included')) : null,
                                   ),
-                                  h('div', { className: 'mcud-item-meta', style: { fontFamily: 'inherit', marginTop: '2px' } }, item.title_zh),
+                                  h('div', { className: 'mcud-item-meta', style: { fontFamily: 'inherit', marginTop: '2px' } }, uiLang === 'en' ? (item.title_en || item.title_zh) : item.title_zh),
                                 ),
                                 h(
                                   'div',
@@ -2293,7 +2423,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                           onClick: () => handleImportUrl(item.official_url, item.id, `${item.id}.pdf`),
                                         },
                                         h(VectorIcon, { name: 'download', size: 12 }),
-                                        downloadingId === item.id ? '导入中...' : '一键在线导入',
+                                        downloadingId === item.id ? tr('导入中...', 'Importing...') : tr('一键在线导入', 'Direct Import'),
                                       )
                                     : null,
                                   item.cn_url || item.vendor === 'ST' || String(item.official_url || '').includes('st.com')
@@ -2307,7 +2437,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                           onClick: (e) => handleOpenExternal(e, item.cn_url || 'https://www.stmcu.com.cn/Search?keyword=RM0090'),
                                         },
                                         h(VectorIcon, { name: 'external', size: 12 }),
-                                        'ST 中文网',
+                                        tr('ST 中文网', 'ST Portal'),
                                       )
                                     : h(
                                         'a',
@@ -2319,13 +2449,13 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                           onClick: (e) => handleOpenExternal(e, item.official_url),
                                         },
                                         h(VectorIcon, { name: 'external', size: 12 }),
-                                        '官网下载',
+                                        tr('官网下载', 'Download'),
                                       ),
                                 ),
                               ),
                             ),
                           )
-                        : h('p', { className: 'hint' }, '目录中未直接命中该型号，请点击下方官方/立创商城快捷入口检索 PDF：'),
+                        : h('p', { className: 'hint' }, tr('目录中未直接命中该型号，请点击下方官方/立创商城快捷入口检索 PDF：', 'No direct match; search via official portals below:')),
 
                     catalogData && Array.isArray(catalogData.portals)
                       ? h(
@@ -2340,7 +2470,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                 target: '_blank',
                                 rel: 'noopener noreferrer',
                                 className: 'mcud-btn sm',
-                                title: p.name_zh,
+                                title: uiLang === 'en' ? (p.name_en || p.name_zh) : p.name_zh,
                                 onClick: (e) => handleOpenExternal(e, p.resolved_url || p.url),
                               },
                               h(VectorIcon, { name: 'external', size: 11 }),
@@ -2349,32 +2479,13 @@ body[data-ds-dark-theme] .mcud-right-pane,
                           ),
                         )
                       : null,
-
-                    h(
-                      'div',
-                      { className: 'mcud-row', style: { marginTop: '12px' } },
-                      h('input', {
-                        type: 'text',
-                        className: 'mcud-input',
-                        value: importUrlInput,
-                        onChange: (e) => setImportUrlInput(e.target.value),
-                        onKeyDown: (e) => { if (e.key === 'Enter') handleImportUrl() },
-                        placeholder: '或粘贴任意官方 PDF 直链地址（https://.../manual.pdf）一键下载并建索引',
-                      }),
-                      h(
-                        'button',
-                        { type: 'button', className: 'mcud-btn', onClick: () => handleImportUrl(), disabled: libBusy || !backendOk || !importUrlInput.trim() },
-                        h(VectorIcon, { name: 'download', size: 13 }),
-                        downloadingId === 'custom' ? '下载中...' : 'URL 在线导入',
-                      ),
-                    ),
                   ),
 
                   h(
                     'div',
                     { className: 'mcud-sec' },
-                    h('h3', null, h(VectorIcon, { name: 'chip', size: 15 }), 'ST 官方芯片数据（CMSIS-SVD + 引脚复用 XML）'),
-                    h('p', { className: 'hint' }, '自动识别当前工作区 .ioc 芯片型号，或手动输入型号拉取 ST 官方开源寄存器与引脚定义。'),
+                    h('h3', null, h(VectorIcon, { name: 'chip', size: 15 }), tr('ST 官方芯片数据（CMSIS-SVD + 引脚复用 XML）', 'Official STM32 Data (CMSIS-SVD & Pin-AF XML)')),
+                    h('p', { className: 'hint' }, tr('自动识别当前工作区 .ioc 芯片型号，或手动输入型号拉取 ST 官方开源寄存器与引脚定义。', 'Auto-detects .ioc MCU parts in workspace, or fetch official ST SVD & Pin-AF definitions by part number.')),
                     uniqueMcus.length > 0
                       ? h(
                           'div',
@@ -2391,13 +2502,13 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                   'div',
                                   null,
                                   h('div', { className: 'mcud-item-title' }, mcu),
-                                  h('div', { className: 'mcud-item-meta' }, `关联工程：${matchedFiles.join(', ')}`),
+                                  h('div', { className: 'mcud-item-meta' }, `${tr('关联工程：', 'Project: ')}${matchedFiles.join(', ')}`),
                                 ),
                                 h(
                                   'button',
                                   { type: 'button', className: 'mcud-btn primary sm', disabled: libBusy || !backendOk, onClick: () => handleFetchPart(mcu) },
                                   h(VectorIcon, { name: 'download', size: 12 }),
-                                  `拉取 ${mcu}`,
+                                  `${tr('拉取', 'Fetch')} ${mcu}`,
                                 ),
                               )
                             }),
@@ -2413,14 +2524,14 @@ body[data-ds-dark-theme] .mcud-right-pane,
                         value: partInput,
                         onChange: (e) => setPartInput(e.target.value),
                         onKeyDown: (e) => { if (e.key === 'Enter') handleFetchPart() },
-                        placeholder: '输入 STM32 型号，例如 STM32F103C8Tx、STM32G474RETx、STM32H743VITx',
+                        placeholder: tr('输入 STM32 型号，例如 STM32F103C8Tx、STM32G474RETx、STM32H743VITx', 'Enter STM32 part, e.g. STM32F103C8Tx, STM32G474RETx, STM32H743VITx'),
                       }),
-                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: () => handleFetchPart(), disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'download', size: 13 }), t('btn.fetchPart')),
+                      h('button', { type: 'button', className: 'mcud-btn primary', onClick: () => handleFetchPart(), disabled: libBusy || !backendOk }, h(VectorIcon, { name: 'download', size: 13 }), tr('拉取官方数据', 'Fetch Official Data')),
                     ),
                     h(
                       'p',
                       { className: 'hint', style: { marginTop: '10px', marginBottom: 0 } },
-                      `已加载 SVD：${svds.length ? svds.join(', ') : '无'} ｜ 已加载引脚表：${pinFiles.length ? pinFiles.join(', ') : '无'}`,
+                      `${tr('已加载 SVD：', 'Loaded SVDs: ')}${svds.length ? svds.join(', ') : tr('无', 'None')} | ${tr('已加载引脚表：', 'Pin-AF: ')}${pinFiles.length ? pinFiles.join(', ') : tr('无', 'None')}`,
                     ),
                   ),
                 )
@@ -2440,7 +2551,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   className: 'mcud-modal-backdrop',
                   role: 'dialog',
                   'aria-modal': 'true',
-                  'aria-label': t('tab.overview'),
+                  'aria-label': tr('功能与用法', 'Guide & Usage'),
                   onClick: (e) => { if (e.target === e.currentTarget) setShowHelp(false) },
                 },
                 h(
@@ -2449,10 +2560,10 @@ body[data-ds-dark-theme] .mcud-right-pane,
                   h(
                     'div',
                     { className: 'mcud-modal-head' },
-                    h('h2', null, h(VectorIcon, { name: 'info', size: 15 }), `${t('tab.overview')} · 三步闭环`),
+                    h('h2', null, h(VectorIcon, { name: 'info', size: 15 }), tr('功能与用法 · 三步闭环', 'Guide & Usage · 3-Step Workflow')),
                     h(
                       'button',
-                      { type: 'button', className: 'mcud-btn icon-only', onClick: () => setShowHelp(false), title: '关闭 (Esc)', 'aria-label': '关闭' },
+                      { type: 'button', className: 'mcud-btn icon-only', onClick: () => setShowHelp(false), title: tr('关闭 (Esc)', 'Close (Esc)'), 'aria-label': tr('关闭', 'Close') },
                       h(VectorIcon, { name: 'close', size: 15 }),
                     ),
                   ),
@@ -2466,22 +2577,22 @@ body[data-ds-dark-theme] .mcud-right-pane,
                         'div',
                         { className: 'mcud-step' },
                         h('div', { className: 'mcud-step-num' }, '01 / MANUALS'),
-                        h('strong', null, '开箱即用 · 随时导入 PDF'),
-                        h('span', null, '已内置 RM0440 / RM0090 示例手册；可拖入任意芯片 PDF 或在「资料库与芯片」在线导入。'),
+                        h('strong', null, tr('开箱即用 · 随时导入 PDF', 'Ready Out of the Box')),
+                        h('span', null, tr('已内置 RM0440 / RM0090 示例手册；可拖入任意芯片 PDF 或在「资料库与芯片」选择文件导入。', 'Ships with starter manuals; drop any chip PDF or pick files in Library & Chips.')),
                       ),
                       h(
                         'div',
                         { className: 'mcud-step' },
                         h('div', { className: 'mcud-step-num' }, '02 / DIRECT ASK'),
-                        h('strong', null, '选中原文一键直发 AI'),
-                        h('span', null, '在阅读器点击或框选任意行，点「提问 AI」直接发给对话，点「附加上下文」直接插入引用胶囊。'),
+                        h('strong', null, tr('选中原文一键直发 AI', 'One-Click Direct Ask')),
+                        h('span', null, tr('在阅读器点击或框选任意行，点「提问 AI」直接发给对话，点「附加上下文」直接插入引用胶囊。', 'Select lines in the viewer to Ask AI directly or attach an atomic citation pill to chat.')),
                       ),
                       h(
                         'div',
                         { className: 'mcud-step' },
                         h('div', { className: 'mcud-step-num' }, '03 / SIDE-BY-SIDE'),
-                        h('strong', null, '右侧栏并排对照核验'),
-                        h('span', null, '点右上角「右侧栏并排」在对话旁同步高亮 [DocID §章节, P.页码, L.行号]，支持缩放拖拽。'),
+                        h('strong', null, tr('右侧栏并排对照核验', 'Side-by-Side Verification')),
+                        h('span', null, tr('点右上角「右侧栏并排」在对话旁同步高亮 [DocID §章节, P.页码, L.行号]，支持缩放拖拽。', 'Click Dock Right to keep highlighted [DocID §Section, P.Page, L.Line] manuals beside chat.')),
                       ),
                     ),
                     h(
@@ -2516,7 +2627,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                 onClick: () => handleAskExample(card.prompt),
                               },
                               h(VectorIcon, { name: 'send', size: 12 }),
-                              t('btn.sendPrompt'),
+                              tr('直接问 AI', 'Ask AI'),
                             ),
                             h(
                               'button',
@@ -2526,7 +2637,7 @@ body[data-ds-dark-theme] .mcud-right-pane,
                                 onClick: () => handleCopy(`card-${idx}`, card.prompt),
                               },
                               h(VectorIcon, { name: copiedKey === `card-${idx}` ? 'check' : 'copy', size: 12 }),
-                              copiedKey === `card-${idx}` ? t('btn.copied') : t('btn.copyPrompt'),
+                              copiedKey === `card-${idx}` ? tr('已复制', 'Copied') : tr('复制', 'Copy'),
                             ),
                           ),
                         ),
