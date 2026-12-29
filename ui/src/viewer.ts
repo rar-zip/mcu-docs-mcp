@@ -1760,9 +1760,22 @@ function bindPersistentListeners(): void {
   els.btnAsk.addEventListener("click", async () => {
     const sel = getActiveSelection();
     if (!sel.hasSelection) return;
-    const prompt = t("askPromptTemplate")
+    const isRegion = Boolean(selectedRegion && !selectedLine);
+    const snippet = sel.snippet || "";
+    const docId = state?.doc_id || "";
+    let tplKey = "askPromptTemplate";
+    if (isRegion) {
+      tplKey = "askPromptRegion";
+    } else if (/^(?:图|表|Figure|Fig\.|Table)\s*[\dA-Za-z]/i.test(snippet)) {
+      tplKey = "askPromptFigure";
+    } else if (/(?:errata|limitation|workaround|勘误|限制|缺陷|规避)/i.test(snippet) || /^ES\d+/i.test(docId)) {
+      tplKey = "askPromptErrata";
+    } else if (/(?:0x[0-9a-f]+|\bbit\b|\bbits\b|\breg(?:ister)?\b|reset value|寄存器|位域|偏移|清零|置位|复位值|_[A-Z]{2,}\d*)/i.test(snippet)) {
+      tplKey = "askPromptRegister";
+    }
+    const prompt = t(tplKey)
       .replace("{cite}", sel.cite)
-      .replace("{snippet}", sel.snippet);
+      .replace("{snippet}", snippet);
     try {
       await app.sendMessage({
         role: "user",
